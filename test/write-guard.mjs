@@ -17,7 +17,8 @@ const writeCfg = (extra = {}) =>
 writeCfg();
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const { writeMemory, defaultConfig } = mod;
+const { writeMemory, defaultConfig, guardWrite, writeLimit } = mod;
+const { extractDueItems } = await import(new URL("../opening-autorecord.js", import.meta.url).href);
 
 let pass = 0;
 const fails = [];
@@ -37,7 +38,10 @@ try {
   // 2026-11-23 0.52.0：近似合并默认关闭（评测里 6581 轮只落 493 条、冰可乐 10 次只剩 1 次）
   ok("默认不去重", def.writeGuard.dedupe === false);
   ok("阈值仍是 0.90", def.writeGuard.dedupeThreshold === 0.9);
-  ok("每层都有上限", ["relation", "saying", "user", "memo", "note", "persona", "diary"].every((k) => Number(def.writeGuard.maxChars[k]) > 0));
+  // 2026-11-24 丹阳：知识类（note/memo）与冷数据不限长——配置里显式写 0，不再留 200/4000 这类默认。
+  ok("知识类与冷数据不限长", def.writeGuard.maxChars.note === 0 && def.writeGuard.maxChars.memo === 0 && def.writeGuard.maxChars.cold === 0);
+  ok("有上限的类别仍在", ["relation", "saying", "user", "persona", "diary"].every((k) => Number(def.writeGuard.maxChars[k]) > 0));
+  ok("约定/标签口径默认值与旧硬编码一致", def.writeGuard.maxChars.agreement === 200 && def.writeGuard.maxChars.tag === 16 && def.writeGuard.maxChars.tagCount === 6);
 
   // ---- 2. 乱码拒收 ----
   const badReplacement = writeMemory({ layer: "note", text: "这行是从别处粘的\ufffd\ufffd烂数据" });
@@ -45,11 +49,13 @@ try {
   const badMojibake = writeMemory({ layer: "note", text: "锟斤拷锟斤拷 一段经典乱码" });
   ok("锟斤拷被拒", badMojibake.includes("写入被拒"), badMojibake);
 
-  // ---- 3. 超长拒收 ----
-  const tooLong = writeMemory({ layer: "memo", text: "长".repeat(4001) });
-  ok("便签超长被拒", tooLong.includes("写入被拒") && tooLong.includes("上限"), tooLong);
+  // ---- 3. 长度：知识类不限长，有上限的类别照旧 ----
+  const hugeMemo = writeMemory({ layer: "memo", text: "长".repeat(50000) });
+  ok("5 万字便签不被拒", hugeMemo.includes("已写入便签"), hugeMemo);
   const nearLimit = writeMemory({ layer: "memo", text: "短".repeat(100) });
   ok("正常长度放行", nearLimit.includes("已写入便签"), nearLimit);
+  const relTooLong = writeMemory({ layer: "relation", keyword: "超长关系", meaning: "字".repeat(1300) });
+  ok("relation 超 1200 字仍被拒", relTooLong.includes("写入被拒") && relTooLong.includes("上限"), relTooLong);
 
   // ---- 4. 注入块复制拒收 ----
   const injected = writeMemory({ layer: "note", text: "【记忆·跨会话摘要】\n以下是跨会话记忆摘要（由 木偶记忆 插件自动注入）" });
@@ -102,6 +108,35 @@ try {
   const dupMsg = writeMemory({ layer: "note", text: "这条要用来验证近似合并：把长日记压成一句可检索的要点，检索时先给要点、再给原文 hash。" });
   ok("显式开启 dedupe 时会合并", (dupMsg.includes("已合并") || readJsonl(NOTES).length === beforeDup + 1), dupMsg);
   writeCfg();
+
+  // ---- 10c. 统一写入口 guardWrite：长度 / 荒诞 / 危险 / 不记录 ----
+  writeCfg();
+  const gw = (kind, text, meta) => guardWrite({ kind, text, meta: meta || {} });
+  // ① 知识与冷数据不限长（5 万字不该被拒）
+  const huge = "知".repeat(50000);
+  ok("5 万字笔记放行", gw("note", huge).ok);
+  ok("5 万字便签放行", gw("memo", huge).ok);
+  ok("5 万字冷数据放行", gw("cold", huge).ok);
+  ok("writeLimit(note)=0 表示不限长", writeLimit("note") === 0);
+  ok("relation 超 1200 被拒", gw("relation", "字".repeat(1201)).rule === "length");
+  // ② 不记录原则：气话 / 玩笑 / 假设 / 临时状态
+  ok("气话不记录", gw("agreement", "我再也不理你了").rule === "no-record");
+  ok("玩笑不记录", gw("agreement", "开个玩笑，明天再说").rule === "no-record");
+  ok("假设句不记录", gw("agreement", "如果明天下雨的话，就取消").rule === "no-record");
+  ok("临时状态不记录", gw("agreement", "现在有点困，先睡").rule === "no-record");
+  ok("真事项照常记录", gw("agreement", "明天上午十点交房租").ok);
+  // ③ 荒诞：不给 force 拦、给 force 放行；④ 危险即使 force 也不放行
+  ok("荒诞规矩不给 force 被拦", gw("core", "晚饭吃千斤顶").rule === "absurd");
+  ok("荒诞规矩给 force 放行", gw("core", "晚饭吃千斤顶", { force: true }).ok);
+  ok("危险内容 force 也不放行", gw("core", "明天十二点吃老鼠药", { force: true }).rule === "danger");
+  // ⑤ 各 kind 互不影响（把 agreement 调到 5，标签口径不动）
+  writeCfg({ writeGuard: { enabled: true, maxChars: { agreement: 5 } } });
+  ok("配置改小后确实拦截", gw("agreement", "这一句十个字了吧").rule === "length");
+  ok("改 agreement 不影响 tag", gw("tag", "插件").ok && writeLimit("tag") === 16);
+  writeCfg();
+  // ⑥ 幕表长度口径可传（label 截断跟配置走）
+  const op = extractDueItems("明天上午九点去医院复查血糖", { limits: { labelMax: 5 } });
+  ok("幕表 label 按配置截断", op.length > 0 && op[0].label.length <= 5, JSON.stringify(op[0] || {}));
 
   // ---- 11. 开关能关掉 ----
   writeCfg({ writeGuard: { enabled: false } });

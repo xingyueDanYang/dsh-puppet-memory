@@ -58,6 +58,26 @@ const rewriteJsonl = (file, rows) => {
   }
 };
 
+/** 2026-11-28（丹阳）：原文匹配只比中文字符——URL、代码、路径一律不参与 */
+export function zhOnly(text) {
+  return (String(text || "").match(/[\u4e00-\u9fff]+/g) || []).join("");
+}
+
+export function zhGrams(text, n = 4) {
+  const out = new Set();
+  const t = zhOnly(text);
+  if (t.length < n) return out;
+  for (let i = 0; i + n <= t.length; i += 1) out.add(t.slice(i, i + n));
+  return out;
+}
+
+export function zhContain(a, b) {
+  if (!a || !a.size) return 0;
+  let inter = 0;
+  for (const g of a) if (b && b.has(g)) inter += 1;
+  return inter / a.size;
+}
+
 /** 二字词（标签粒度：任何两个字都算，数字/英文不算——丹阳 2026-10-29 定） */
 export function bigramsOf(text) {
   const out = new Set();
@@ -242,7 +262,64 @@ export function createCuePrompter({ memDir, now = () => Date.now() } = {}) {
    * @param {{userText:string, searchFn?:Function, limit?:number}} opts
    * @returns {{candidates:Array<{hash:string,text:string,where:string,kind:string,importantId?:string}>, blocked:number, fromImportant:number, fromNormal:number}}
    */
-  function pickCandidates({ userText, searchFn = null, limit = 7, minSharedTerms = 1 } = {}) {
+  /**
+   * 原文匹配（2026-11-28 丹阳定）：只比中文 4 字窗；已被其它文件引用过的原文（coveredHashes）不再参与。
+   * 与关键词路并行，不替代：关键词管「同义/专名」，原文管「同一段话又出现」。
+   */
+  const diaryDir = path.join(memDir, "behavior", "diary");
+  function diaryFiles(months = 2) {
+    try {
+      return fs.readdirSync(diaryDir)
+        .filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f))
+        .sort()
+        .reverse()
+        .slice(0, months)
+        .map((f) => path.join(diaryDir, f));
+    } catch {
+      return [];
+    }
+  }
+  function coveredHashSet() {
+    const set = new Set();
+    for (const file of diaryFiles(3)) {
+      for (const row of readJsonl(file)) {
+        if (row && row.kind === "auto-summary") {
+          for (const h of row.coveredHashes || []) set.add(String(h));
+        }
+      }
+    }
+    return set;
+  }
+  function rawTurnCandidates(userText, limit = 2) {
+    const q = zhGrams(userText);
+    if (q.size < 4 || zhOnly(userText).length < 8) return [];
+    const covered = coveredHashSet();
+    const rows = [];
+    for (const file of diaryFiles(2)) {
+      for (const row of readJsonl(file)) {
+        if (row && row.kind === "turn" && row.hash && row.user) rows.push(row);
+      }
+    }
+    rows.sort((a, b) => String(b.ts || "").localeCompare(String(a.ts || "")));
+    const scored = [];
+    for (const row of rows.slice(0, 1200)) {
+      if (covered.has(String(row.hash))) continue;
+      const t = zhGrams(String(row.user) + " " + String(row.assistant || ""));
+      const sim = zhContain(q, t);
+      if (sim < 0.6) continue;
+      scored.push({ sim, row });
+    }
+    scored.sort((a, b) => b.sim - a.sim);
+    return scored.slice(0, limit).map(({ sim, row }) => ({
+      hash: String(row.hash),
+      text: "[原文] " + String(row.user).slice(0, 80) + "｜" + String(row.assistant || "").slice(0, 120),
+      where: "behavior/diary",
+      kind: "raw",
+      score: Number(sim.toFixed(2)),
+    }));
+  }
+
+  function pickCandidates({ userText, searchFn = null, limit = 7, minSharedTerms = 1, rawRecall = true } = {}) {
     const userTerms = new Set(termsOf(userText));
     const grams = userTerms; // 兼容旧命名（下面还有分支在用）
     // 触发门槛（丹阳 2026-10-31：「让触发方式是两个匹配的词就行」）：至少 N 个不同的词同时命中，
@@ -325,6 +402,15 @@ export function createCuePrompter({ memDir, now = () => Date.now() } = {}) {
         out.push({ hash: h.hash, text: String(h.text || "").slice(0, 200), where: String(h.where || "search"), kind: "normal" });
       }
     }
+    // ③·5 原文匹配（2026-11-28 丹阳：「只要匹配原文就行」）：中文 4 字窗，跳过已被引用的原文
+    if (rawRecall && out.length < limit) {
+      for (const rc of rawTurnCandidates(userText, 2)) {
+        if (out.length >= limit) break;
+        if (out.some((c) => c.hash === rc.hash)) continue;
+        out.push(rc);
+      }
+    }
+
     // ④ 重要库兜底：常规也空 → 再扫一遍重要（丹阳 2026-10-29：「可以再取」）
     //    need>1 是「两个词都对上才算」的严格档，不再兜底（兜底正是靠单字/单词进去的）
     if (!out.length && need <= 1) {

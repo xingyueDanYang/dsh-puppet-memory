@@ -1,4 +1,4 @@
-import { extractDueItems, stripTime, isDuplicateRow } from '../opening-autorecord.js'
+import { extractDueItems, stripTime, isDuplicateRow, shouldAutoRecord } from '../opening-autorecord.js'
 
 const cases = [
   ['给汤团下单了台猫饮水机 快递后天到驿站 希望它别嫌弃', '2026-09-05T20:17:00+08:00', true, '后天到驿站'],
@@ -19,6 +19,14 @@ const cases = [
   // 2026-11-24：回顾句不登记（真实误登记）
   ['文档不一样是昨天又写了，没发上去，准备今天一起的', '2026-11-24T19:10:00+08:00', false, '过去时回顾'],
   ['昨天我把幕表改完了，明天再测', '2026-11-24T19:10:00+08:00', false, '带昨天的回顾'],
+  // 2026-11-24：第四道门——没有明确未来锚的句子不进幕表（截图里的真实误登记）
+  ['时间提到22点30就行', '2026-11-24T21:30:00+08:00', false, '钟点是在讨论几点，不是事项'],
+  ['时间提到30就行', '2026-11-24T21:30:00+08:00', false, '没有时间锚'],
+  ['下一步：笔记按主体聚合 + 记录册主体分离已在插件里', '2026-11-24T21:30:00+08:00', false, '完成态+没有锚'],
+  ['要在发出去', '2026-11-24T21:30:00+08:00', false, '残句+没有锚'],
+  // 有明确锚的必须照常登记
+  ['明天记得还我钱', '2026-11-24T21:30:00+08:00', true, '明天+记得'],
+  ['下周三还钱', '2026-11-24T21:30:00+08:00', true, '下周三+还'],
 ]
 
 let pass = 0
@@ -62,6 +70,15 @@ console.log(blockedOut.length === 0 && unblockedOut.length > 0 ? 'pass  屏蔽�
 // 写错的规则不能把整段搞挂
 const badPat = extractDueItems('明天下午三点去驿站取快递', { nowMs: Date.parse('2026-11-24T09:00:00+08:00'), blockPatterns: ['[坏('] })
 console.log(badPat.length > 0 ? 'pass  坏规则被忽略' : 'FAIL 坏规则把正常句也挡了')
+// 自动登记开关（2026-11-24）：默认开，显式 false 才关
+const swOn = shouldAutoRecord({})
+const swOff = shouldAutoRecord({ opening: { autoRecord: false } })
+const swDisabled = shouldAutoRecord({ opening: { enabled: false } })
+console.log(swOn === true ? 'pass  开关默认开' : 'FAIL 开关默认值不对')
+console.log(swOff === false ? 'pass  autoRecord=false 时关闭' : 'FAIL 开关没生效')
+console.log(swDisabled === false ? 'pass  opening.enabled=false 时也关闭' : 'FAIL 总开关没生效')
+const gatePass = swOn && swOff === false && swDisabled === false ? 3 : 0
+
 console.log(`
-${pass}/${cases.length} 用例通过`)
-process.exit(pass === cases.length ? 0 : 1)
+${pass}/${cases.length} 用例通过（另有开关判定 ${gatePass}/3）`)
+process.exit(pass === cases.length && gatePass === 3 ? 0 : 1)

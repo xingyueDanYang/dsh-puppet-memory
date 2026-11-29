@@ -29,6 +29,13 @@ const ASK_V_NOT_V = /([\u4e00-\u9fa5])不\1/;
 // 只要句子里出现回顾标记，就先当过去，不进幕表（宁可漏，不挂噪声）。
 // 注意别把「转过去了，下周三记得还我」误伤——单字动词+了 不算回顾标记，只留明确的时间/状态词
 const PAST = /(昨天|前天|上周|上个月|去年|刚刚|刚才|已经|曾经|上次|上回|没发上去|没发|做完了|写完了|改完了|好久|那时候)/;
+// 2026-11-24 第四道门：必须带**明确的未来锚**才登记。
+// 起因（截图里的真实误登记）：「时间提到22点30就行」被当天 22:30 登记成事项——
+// 钟点认出来了，但那是在讨论“几点”，不是在说“那天要做什么”。
+// 明确锚 = 具体日期词（明天/后天/下周X/下个月/月底/N号/N月N日/今天…）
+//        或承诺/到期锚（记得/别忘了/到时候/到时/到期/预约/复诊/挂号）。
+// 只有「下一步」「待办」「下次」这类模糊词、没有具体时间点或动作指向的，不进幕表。
+const FUTURE_ANCHOR = /(明天|后天|大后天|今天|今晚|明晚|明早|明儿|明个|下周[一二三四五六日天]?|下星期[一二三四五六日天]?|下个月|下个?月\d{1,2}\s*[日号]|月底前|月底|月[底末]|初[一二三四五六七八九十]|廿[一二三四五六七八九]?|三十|春节|元宵|清明|端午|中秋|重阳|国庆|元旦|\d{1,2}\s*月\s*\d{1,2}\s*[日号]|\d{1,2}\s*[日号]|记得|别忘了|别忘|到时候|到时|到期|预约|复诊|挂号)/;
 // 只认「句末式的道别」：后面不能再接汉字，否则「后天见客户」会被误伤
 const PHATIC = /^(明天见|明儿见|明晚见|后天见|晚安|早安|再见|回见|拜拜|明天聊|回头聊|改天聊|下次聊|先这样|睡吧|睡了|我睡了|去睡了|早睡|好梦|辛苦了|谢谢|收到了|OK|ok|好的|嗯嗯)(?![\u4e00-\u9fa5])/;
 // 称呼不是事项：把称呼剥掉后不足 2 字，说明这句话里只有人、没有事
@@ -75,10 +82,32 @@ export function stripTime(text) {
  * @param {{nowMs?:number, maxItems?:number, horizonDays?:number}} opt
  * @returns {Array<{date:string, label:string, note:string, at:string}>}
  */
+/**
+ * 自动登记开关的判据（纯函数，方便测试）：
+ * 关掉（config.opening.autoRecord=false）就整段不跑，只能手动 memory_opening add。
+ * 2026-11-24 丹阳：幕表要一个自动登记开关 + 第四道门。
+ * @param {object} cfg 整份配置
+ */
+export function shouldAutoRecord(cfg = {}) {
+  const op = (cfg && cfg.opening) || {};
+  if (op.enabled === false) return false;
+  return op.autoRecord !== false; // 默认 true=保持现状
+}
+
 export function extractDueItems(text, opt = {}) {
   const nowMs = Number.isFinite(opt.nowMs) ? opt.nowMs : Date.now();
   const maxItems = Number.isFinite(opt.maxItems) ? Math.max(1, Math.min(4, opt.maxItems)) : 2;
   const horizonDays = Number.isFinite(opt.horizonDays) ? opt.horizonDays : 60;
+  // 2026-11-24：长度口径由调用方传进来（index.js 从 writeGuard.maxChars 生成）；
+  // 不传就沿用原来的硬编码值，保证单独调用（测试/脚本）行为不变。
+  const lim = {
+    sentenceMin: 4,
+    sentenceMax: 140,
+    labelMax: 26,
+    labelMin: 4,
+    noteMax: 120,
+    ...(opt.limits && typeof opt.limits === "object" ? opt.limits : {}),
+  };
   // 整段文本里出现过的主词（关系层关键字常单独占一行，不在事件句里）——句子内没有就沿用
   const ctxEnt = opt.entities && opt.entities.length ? matchEntity(String(text || ""), opt.entities) : null;
   const today = dayOf(nowMs);
@@ -98,10 +127,11 @@ export function extractDueItems(text, opt = {}) {
     if (out.length >= maxItems) break;
     const s = raw.trim().replace(LEADING, "");
     // 2026-11-23：放宽到 4 字——「初五交房租」这类短句也是有效事项（更短由后面的 label 规则挡）
-    if (s.length < 4 || s.length > 140) continue;
+    if (s.length < lim.sentenceMin || s.length > lim.sentenceMax) continue;
     if (HYPOTHETICAL.test(s) || ASK_TAIL.test(s) || ASK_V_NOT_V.test(s)) continue;
     if (PHATIC.test(s)) continue;
     if (PAST.test(s)) continue;
+    if (!FUTURE_ANCHOR.test(s)) continue;
     if (blocked.length && blocked.some((re) => re.test(s))) continue;
     if (dangerHint(s) || absurdHint(s)) continue;
     if (!ACTION.test(s)) continue;
@@ -126,19 +156,27 @@ export function extractDueItems(text, opt = {}) {
     if (preferCal && wn.label) label = label.split(wn.label).join("").trim();
     // when.js 的标签是「农历初五」，原文写的是「初五」——再按日历词剥一遍
     if (preferCal) label = label.replace(/(初[一二三四五六七八九十]|廿[一二三四五六七八九]?|三十|月底|月末|\d{1,2}\s*天后|[一二三四五六七八九十]{1,3}天后)/g, "").trim();
-    label = label.replace(/^(前|之前|以前|的时候|那天的)/, "").trim().slice(0, 26);
+    label = label.replace(/^(前|之前|以前|的时候|那天的)/, "").trim().slice(0, lim.labelMax);
     // 2026-11-23 丹阳定：幕表要的是「时间 + 事情 + 动作」三样齐全——
     // 时间上面已经算出来了；动作由 ACTION 动词表保证；这里再把动作词和虚词剥掉，
     // 剩下的必须是一件说得出口的「事情」，否则不进幕表。
     const actionWord = (s.match(ACTION) || [])[0] || "";
+    // 2026-11-24：承诺类锚（记得/还/交/到期/预约…）允许更短的事项，
+    // 「下周三还钱」剥掉动作词只剩「钱」，按原来的 2 字门槛会被漏掉。
+    const commitAnchor = /(记得|别忘了|还|交|到期|预约|复诊|挂号)/.test(s);
     const thing = label
       .split(actionWord).join("")
       .replace(/[的了把我你他她它要去来给再又还是就都也请帮叫喊]/g, "")
       .trim();
-    if (thing.length < 2) continue; // 只有动作没有事情：「明天记得」「晚上提醒我」
+    // 「还钱」这种动作和对象粘在一起（ACTION 里有「还钱」整词），剥完会变空——
+    // 承诺类锚下退回用 label 本身，但纯锚词（「记得」）仍然不算事情。
+    const thingEff = thing.length
+      ? thing
+      : (commitAnchor ? label.replace(/(记得|别忘了|别忘)/g, "").trim() : thing);
+    if (thingEff.length < (commitAnchor ? 1 : 2)) continue; // 只有动作没有事情：「明天记得」「晚上提醒我」
     // 2026-11-24：剥掉称呼后还得有事情——「明天见，雪风大人」只剩称呼，不是事项
-    if (thing.replace(ADDRESS, "").trim().replace(/[，,。.！!？?、\s]/g, "").length < 2) continue;
-    if (label.length < (preferCal ? 2 : 4)) continue;
+    if (thingEff.replace(ADDRESS, "").trim().replace(/[，,。.！!？?、\s]/g, "").length < 2) continue;
+    if (label.length < (preferCal || commitAnchor ? 2 : lim.labelMin)) continue;
     // 主语/事项借用记录册主词：sub=谁的事，attr=这件事（副词位）
     const ent = (opt.entities && opt.entities.length ? matchEntity(s, opt.entities) : null) || ctxEnt;
     const sub = ent ? ent.sub : "";
@@ -149,7 +187,7 @@ export function extractDueItems(text, opt = {}) {
     // 2026-11-22 丹阳：「有具体时间的按自动任务，没有的用幕表提醒」——钟点单独存，供计划任务排期
     const time = hour || minute ? String(hour).padStart(2, "0") + ":" + String(minute).padStart(2, "0") : "";
     const at = date + " " + (time || "00:00");
-    out.push({ date, at, time, label, note: s.slice(0, 120), sub, attr });
+    out.push({ date, at, time, label, note: s.slice(0, lim.noteMax), sub, attr });
   }
   return out;
 }

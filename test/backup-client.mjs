@@ -139,27 +139,36 @@ const renderTab = (tab) => {
 };
 
 const tabJoined = renderTab("features").join("|");
-check("合并页五个 tab 都在", ["记忆", "功能开关", "备份", "自动摘要", "会话记忆"].every((t) => tabJoined.includes(t)), tabJoined.slice(0, 160));
+// 2026-11-27：备份并入「插件更新」tab；观察器改名「记忆查看」
+check("合并页六个 tab 都在", ["记忆", "功能开关", "记忆查看", "自动摘要", "会话记忆", "插件更新 / 备份"].every((t) => tabJoined.includes(t)), tabJoined.slice(0, 200));
+check("取词器搬进功能开关", /h\(CuePromptCard\)/.test(src) && src.indexOf("h(CuePromptCard)") < src.indexOf("function BackupPanel"), "cue card 位置");
+check("观察器设置搬进功能开关", /tab === 'features' \? h\('div', null, h\(FeaturesPanel\), h\(ObserverPanel\)\)/.test(src.replace(/\s+/g, " ")), "features 分支");
+check("记忆查看页是 AI 记住的清单", /function MemoryViewerPanel/.test(src) && /tab === 'observer' \? h\(MemoryViewerPanel\)/.test(src) && src.includes("AI 记住的"), "viewer");
 
-const backupText = renderTab("backup");
+check("深度回想切换", /setDeep\(!deep\)/.test(src) && src.includes("深度回想 ✓"), "toggle");
+check("面板搜索按空格分多词", /deep \? \x27\d\.pmb-hint\x27|示例：蓝色星原 露米/.test(src) || src.includes("多个关键词，空格分隔"), "hint");
+check("原文命中不给屏蔽按钮", /it\.type === \x27raw\x27 \? null/.test(src), "raw 无屏蔽");
+check("备份渲染在插件更新 tab 里", /tab === 'update' \? h\('div', null, h\(CompactionBackupCard\), h\(UpdatePanel\), h\(BackupPanel\)\)/.test(src.replace(/\s+/g, " ")), "update 分支");
+// 压缩与备份卡已搬走：组件在，且源码里「累计压缩」只出现一次（不再是 overview + 新组件两份）
+check("压缩与备份卡搬进插件更新", src.indexOf("function CompactionBackupCard") > 0 && (src.match(/累计压缩/g) || []).length === 1, "累计压缩 出现次数=" + (src.match(/累计压缩/g) || []).length);
+
+const backupText = [];
 const autoText = renderTab("summary");
 const sessionText = renderTab("session");
 const sessionJoined = sessionText.join("|");
-const backupJoined = backupText.join("|");
+const backupJoined = src; // 备份页已并入插件更新 tab：断言改看源码，不再单独渲染
 const autoJoined = autoText.join("|");
 
 check("会话记忆页有标题", sessionJoined.includes("会话记忆"));
 check("会话记忆页有会话选择", sessionJoined.includes("当前会话"));
 check("会话记忆页不混入备份按钮", !sessionJoined.includes("立即备份一次"));
 
-// ---- 备份页：只留备份相关 ----
-check("备份页有标题", backupJoined.includes("记忆备份"));
-check("备份页有备份按钮", backupJoined.includes("保存设置") && backupJoined.includes("立即备份一次"));
-check("备份页有状态卡片", backupJoined.includes("当前状态"));
-check("备份页有压缩卡片", backupJoined.includes("上下文压缩"));
-check("备份页有待确认事实卡片", backupJoined.includes("待确认事实"));
-check("备份页不再放自动摘要设置", !backupJoined.includes("保存自动摘要设置") && !backupJoined.includes("保留上限"));
-check("备份页不再放摘要列表", !backupJoined.includes("还没有自动摘要"));
+// ---- 备份（已并入插件更新 tab）：源码里还在、且不再重复注册独立页 ----
+check("备份面板还在", /function BackupPanel\(/.test(backupJoined));
+check("备份按钮还在", backupJoined.includes("立即备份一次") && backupJoined.includes("保存设置"));
+check("备份状态卡片还在", backupJoined.includes("当前状态") && backupJoined.includes("上下文压缩") && backupJoined.includes("待确认事实"));
+check("没再单独注册备份页", !/id: 'puppet-backup'/.test(backupJoined));
+check("取词器不再留在备份页", !/const cueCard = cue/.test(backupJoined));
 
 // ---- 自动摘要页：只留摘要相关 ----
 check("自动摘要页有标题", autoJoined.includes("自动摘要"));
@@ -168,9 +177,11 @@ check("自动摘要页有刷新按钮", autoJoined.includes("刷新"));
 check("自动摘要页不放备份按钮", !autoJoined.includes("立即备份一次") && !autoJoined.includes("保存设置"));
 
 // ---- 按钮在顶部：先于卡片 ----
-const idxBackupBtn = backupText.findIndex((t) => t === "保存设置");
-const idxBackupCard = backupText.findIndex((t) => t === "当前状态");
-check("备份页按钮在卡片前面", idxBackupBtn >= 0 && idxBackupCard >= 0 && idxBackupBtn < idxBackupCard, `${idxBackupBtn} vs ${idxBackupCard}`);
+// 备份并入插件更新后不再单独渲染：改看源码里 Actions 与卡片声明的先后
+const srcFlat = String(src);
+const idxBackupActions = srcFlat.indexOf("const actions = h(");
+const idxBackupCardDecl = srcFlat.indexOf("const statusCard = h(");
+check("备份页按钮在卡片前面", idxBackupActions >= 0 && idxBackupCardDecl >= 0 && idxBackupActions < idxBackupCardDecl, `${idxBackupActions} vs ${idxBackupCardDecl}`);
 const idxAutoBtn = autoText.findIndex((t) => t === "保存自动摘要设置");
 check("自动摘要页按钮在列表前面", idxAutoBtn >= 0 && idxAutoBtn < autoText.length, String(idxAutoBtn));
 

@@ -126,7 +126,7 @@ window.__ModuleLoader__.load({
     }
 
     // 整块屏蔽的键名换成中文，别让人对着 core/state 猜
-    const BLOCK_LABELS = { core: '核心卡', state: '三线状态', social: '社交记忆', persona: '人设' }
+    const BLOCK_LABELS = { core: '核心卡', state: '状态卡', social: '社交记忆', persona: '人设' }
     function blockLabel(key) {
       const k = String(key || '')
       return BLOCK_LABELS[k] ? BLOCK_LABELS[k] + '（' + k + '）' : k
@@ -220,6 +220,12 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = useState(null)
       const [editDraft, setEditDraft] = useState({ label: '', date: '', lunar: '', note: '' })
       const [showAllOpening, setShowAllOpening] = useState(false)
+      // 2026-11-24：幕表自动登记的开关（原来只有 config.opening.autoRecord，面板没入口）
+      const [openingAuto, setOpeningAuto] = useState(null)
+      const [openingMsg, setOpeningMsg] = useState('')
+      // v0.55：幕表「今日」（节日/节气）开关，默认开
+      const [festival, setFestival] = useState(null)
+      const [festivalMsg, setFestivalMsg] = useState('')
 
       const load = useCallback(async () => {
         setError('')
@@ -234,7 +240,37 @@ window.__ModuleLoader__.load({
 
       useEffect(() => {
         load()
+        callApi('opening-view')
+          .then((res) => { if (res && res.ok === true) setOpeningAuto(res) })
+          .catch(() => {})
+        callApi('festival-view')
+          .then((res) => { if (res && res.ok === true) setFestival(res) })
+          .catch(() => {})
       }, [load])
+
+      const toggleOpeningAuto = async (next) => {
+        setOpeningMsg('')
+        try {
+          const res = await callApi('save-opening', { autoRecord: next })
+          if (res && res.ok === true) {
+            setOpeningAuto(res)
+            setOpeningMsg('已生效')
+          } else {
+            setOpeningMsg((res && res.error) || '保存失败')
+          }
+        } catch (err) {
+          setOpeningMsg(err && err.message ? err.message : String(err))
+        }
+      }
+
+      const toggleFestival = async (next) => {
+        setFestivalMsg('')
+        try {
+          const res = await callApi('save-festival', { enabled: next })
+          if (res && res.ok === true) { setFestival(res); setFestivalMsg('已生效') }
+          else setFestivalMsg((res && res.error) || '保存失败')
+        } catch (err) { setFestivalMsg(err && err.message ? err.message : String(err)) }
+      }
 
       if (error) return h('div', { className: 'pmb' }, h('div', { className: 'pmb-error' }, error))
       if (!data) return h('div', { className: 'pmb' }, h('div', { className: 'pmb-hint' }, '读取中…'))
@@ -263,7 +299,7 @@ window.__ModuleLoader__.load({
       }
       return h('div', { className: 'pmb' },
         h('div', { className: 'pmb-title' }, '记忆'),
-        h('div', { className: 'pmb-hint' }, '这台机器上的记忆现在长什么样。三张常驻卡的额度、各层条目数、压缩与备份的状态都在这儿。'),
+        h('div', { className: 'pmb-hint' }, '这台机器上的记忆现在长什么样。三张常驻卡的额度、各层条目数都在这儿；压缩与备份在「插件更新 / 备份」页。'),
         h('div', { className: 'pmb-card' },
           h('div', { className: 'pmb-title' }, '常驻卡'),
           h('div', { className: 'pmb-grid' },
@@ -340,6 +376,36 @@ window.__ModuleLoader__.load({
         ),
         h('div', { className: 'pmb-card' },
           h('div', { className: 'pmb-title' }, '开幕表'),
+          h('div', { className: 'pmb-kv' },
+            h('div', { className: 'pmb-k' }, '自动登记'),
+            h('div', { className: 'pmb-v' },
+              h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(openingAuto && openingAuto.autoRecord),
+                  disabled: !openingAuto,
+                  onChange: (e) => toggleOpeningAuto(e.target.checked),
+                }),
+                // 2026-11-24：读不到状态时不要假装是「关」——那会误导（当时接口只在 POST 分支，GET 404 就显示成关）
+                h('span', null, openingAuto ? (openingAuto.autoRecord ? '开' : '关') : '读取失败'))),
+          ),
+          h('div', { className: 'pmb-kv' },
+            h('div', { className: 'pmb-k' }, '节日提醒（幕表）'),
+            h('div', { className: 'pmb-v' },
+              h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(festival && festival.enabled),
+                  disabled: !festival,
+                  onChange: (e) => toggleFestival(e.target.checked),
+                }),
+                h('span', null, festival ? (festival.enabled ? '开' : '关') : '读取失败')),
+              festival && festival.today ? h('div', { className: 'pmb-hint' }, festival.today) : null,
+              festivalMsg ? h('div', { className: 'pmb-hint' }, festivalMsg) : null),
+          ),
+          h('div', { className: 'pmb-hint', style: { marginTop: -2, marginBottom: 6 } },
+            '关掉后只有 memory_opening add 才写进来。',
+            openingMsg ? '　' + openingMsg : ''),
           (data.opening && data.opening.length)
             ? (() => {
                 // 近的排前面：有日期的按日期升序，农历放最后；最多显示 10 条，其余折叠
@@ -380,22 +446,102 @@ window.__ModuleLoader__.load({
             : h('div', { className: 'pmb-hint' }, '表是空的（用 memory_opening add 加一条特殊日子）。'),
           h('div', { className: 'pmb-sub' }, '每天第一次打开时读一次；到点提醒一次。'),
         ),
-        h('div', { className: 'pmb-card' },
-          h('div', { className: 'pmb-title' }, '压缩与备份'),
-          h('div', { className: 'pmb-grid' },
-            h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '累计压缩'), h('div', { className: 'pmb-v' }, String(data.compactions || 0) + ' 次')),
-            h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '上次压缩'), h('div', { className: 'pmb-v' }, data.lastCompactionAt ? fmtLocal(data.lastCompactionAt) : '（还没触发过）')),
-            h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '最近备份'), h('div', { className: 'pmb-v' }, backup.lastAt ? fmtLocal(backup.lastAt) : '（还没备份）')),
-            h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '保留'), h('div', { className: 'pmb-v' }, (backup.keepDays || '-') + ' 天')),
-          ),
-          h('div', { className: 'pmb-sub' }, '数据目录：' + (data.dir || '') + (backup.dir ? '　｜　备份：' + backup.dir : '')),
-        ),
       )
     }
 
     // 2026-11-22 丹阳定：观察器的「省 token」设置从值班台搬到记忆设置（独立 tab）。
     // 这里同时留一个开放接口：extras（自定义查看项，一行一条「名称=提示」），
     // 别人或别的插件想加「需要时常查看的内容」，往 settings.json 的 extras 里加即可。
+    // ---- A（2026-11-27 丹阳）：记忆查看 =「AI 记住的」——对我是记忆，对人是清单 ----
+    function MemoryViewerPanel() {
+      const { useState, useEffect, useCallback } = React
+      const [type, setType] = useState('all')
+      const [q, setQ] = useState('')
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const [msg, setMsg] = useState('')
+      const [busy, setBusy] = useState(false)
+      const [deep, setDeep] = useState(false)
+      // 2026-11-28：按月份筛（空 = 全部）
+      const [month, setMonth] = useState('')
+      const TYPES = [['all', '全部'], ['wiki', '认识页'], ['records', '记录'], ['events', '事件'], ['notes', '笔记'], ['relations', '关系'], ['sayings', '常言'], ['memo', '便签']]
+      const load = useCallback(async () => {
+        setError('')
+        try {
+          const res = await callApi('browse', undefined, { type, q, voided: '1', deep: deep ? '1' : '', month })
+          if (!res || res.ok !== true) throw new Error((res && res.error) || '读取失败')
+          setData(res)
+        } catch (err) { setError(err && err.message ? err.message : String(err)) }
+      }, [type, q, deep, month])
+      useEffect(() => { load() }, [load])
+      const remove = async (item) => {
+        const why = typeof window !== 'undefined' && window.prompt ? window.prompt('为什么屏蔽这条？（可随时解除；原文不删）') : ''
+        if (!why) return
+        setBusy(true); setMsg('')
+        try {
+          const res = await callApi('browse-void', { type: item.type, id: item.id, reason: why })
+          if (res && res.ok === true) { setMsg('已屏蔽（原文还在，可解除）'); await load() } else setError((res && res.error) || '屏蔽失败')
+        } catch (err) { setError(err && err.message ? err.message : String(err)) }
+        finally { setBusy(false) }
+      }
+      const restore = async (item) => {
+        setBusy(true); setMsg('')
+        try {
+          const res = await callApi('browse-restore', { type: item.type, id: item.id })
+          if (res && res.ok === true) { setMsg('已解除屏蔽'); await load() } else setError((res && res.error) || '解除失败')
+        } catch (err) { setError(err && err.message ? err.message : String(err)) }
+        finally { setBusy(false) }
+      }
+      const counts = (data && data.counts) || {}
+      return h('div', { className: 'pmb' },
+        h('div', { className: 'pmb-title' }, 'AI 记住的'),
+        h('div', { className: 'pmb-hint' }, '这些是雪风记住的东西。对我是记忆，对你是清单——每条都能看，也能屏蔽；屏蔽随时可以解除，原文不删。'),
+        h('div', { className: 'pmb-actions' },
+          TYPES.map(([id, label]) => h('button', {
+            key: id,
+            className: type === id ? 'pmb-btn pmb-btn-on' : 'pmb-btn',
+            onClick: () => setType(id),
+          }, label + (counts[id] ? ` ${counts[id]}` : ''))),
+          h('button', {
+            key: 'voided',
+            className: type === 'voided' ? 'pmb-btn pmb-btn-on' : 'pmb-btn',
+            onClick: () => setType('voided'),
+          }, '已屏蔽' + (data && data.voidedTotal ? ` ${data.voidedTotal}` : '')),
+        ),
+        deep ? h('div', { className: 'pmb-hint' }, '深度回想：多个关键词按空格分开，必须在同一段 2–3 轮对话里同时出现（只匹配原文）。') : null,
+        data && data.months && Object.keys(data.months).length ? h('div', { className: 'pmb-actions' },
+          [['', '全部']].concat(Object.keys(data.months).sort().reverse().map((m) => [m, m.slice(5) + '月']))
+            .map(([mid, label]) => h('button', {
+              key: 'm' + mid,
+              className: month === mid ? 'pmb-btn pmb-btn-on' : 'pmb-btn',
+              onClick: () => setMonth(mid),
+            }, label + (mid && data.months[mid] ? ' ' + data.months[mid] : ''))),
+        ) : null,
+        h('div', { className: 'pmb-row' },
+          h('input', { className: 'pmb-input', style: { flex: 1 }, placeholder: deep ? '多个关键词，空格分隔（例：蓝色星原 露米）' : '搜内容（留空看全部）', value: q, onChange: (ev) => setQ(ev.target.value) }),
+          h('button', { className: 'pmb-btn' + (deep ? ' pmb-btn-on' : ''), disabled: busy, onClick: () => setDeep(!deep) }, deep ? '深度回想 ✓' : '深度回想'),
+          h('button', { className: 'pmb-btn', disabled: busy, onClick: load }, '刷新'),
+        ),
+        error ? h('div', { className: 'pmb-error' }, error) : null,
+        msg ? h('div', { className: 'pmb-hint' }, msg) : null,
+        !data ? h('div', { className: 'pmb-hint' }, '读取中…')
+          : data.items.length === 0 ? h('div', { className: 'pmb-hint' }, type === 'voided' ? '没有已屏蔽的条目。' : '这一类还是空的。')
+          : h('div', { className: 'pmb-list' }, data.items.map((it) => h('div', { key: it.type + ':' + it.id, className: 'pmb-card' },
+              h('div', { className: 'pmb-row' },
+                h('div', { style: { flex: 1 } },
+                  h('div', { className: 'pmb-k' }, (it.title || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? '　〔已屏蔽〕' : '')),
+                  h('div', { className: 'pmb-hint' }, it.text || ''),
+                  it.meta ? h('div', { className: 'pmb-sub' }, it.meta) : null,
+                ),
+                it.type === 'raw' ? null : it.voided
+                  ? h('button', { className: 'pmb-btn', disabled: busy, onClick: () => restore(it) }, '解除屏蔽')
+                  : h('button', { className: 'pmb-btn', disabled: busy, onClick: () => remove(it) }, '屏蔽'),
+              ),
+            ))),
+        h('div', { className: 'pmb-sub' }, '屏蔽只加一个标记：检索与注入不再带它，文件里那一行不动。'),
+      )
+    }
+
     function ObserverPanel() {
       const { useState, useEffect, useCallback } = React
       const [qw, setQw] = useState(null)
@@ -480,21 +626,20 @@ window.__ModuleLoader__.load({
       const { useState } = React
       // initialTab 只给测试用（宿主不传）；页面仍按点 tab 切换
       const [tab, setTab] = useState((props && props.initialTab) || 'features')
+      // 2026-11-27（丹阳）：备份并进「插件更新」；观察器改名「记忆查看」（后面做 A：看自己记了什么）
       const tabs = [
         ['overview', '记忆'],
         ['features', '功能开关'],
-        ['backup', '备份'],
+        ['observer', '记忆查看'],
         ['summary', '自动摘要'],
         ['session', '会话记忆'],
-        ['observer', '观察器'],
-        ['update', '插件更新'],
+        ['update', '插件更新 / 备份'],
       ]
       const body = tab === 'overview' ? h(OverviewPanel)
-        : tab === 'features' ? h(FeaturesPanel)
-        : tab === 'backup' ? h(BackupPanel)
+        : tab === 'features' ? h('div', null, h(FeaturesPanel), h(ObserverPanel))
         : tab === 'summary' ? h(AutoSummaryPanel)
-        : tab === 'observer' ? h(ObserverPanel)
-        : tab === 'update' ? h(UpdatePanel)
+        : tab === 'observer' ? h(MemoryViewerPanel)
+        : tab === 'update' ? h('div', null, h(CompactionBackupCard), h(UpdatePanel), h(BackupPanel))
         : h(SessionMemoryPanel)
       return h('div', { className: 'pmb' },
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--dsw-alias-border-l1)', paddingBottom: 8 } },
@@ -623,6 +768,7 @@ window.__ModuleLoader__.load({
             ),
         h(RecallCard),
         h(NowHintCard),
+        h(CuePromptCard),
       )
     }
 
@@ -855,12 +1001,96 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------
     // 页 2：记忆备份（备份策略 + 状态 + 压缩 + 待确认事实）
     // ---------------------------------------------------------------
+    // 2026-11-27（丹阳）：取词器/提词器从「备份」页搬到「功能开关」页——它本来就是一份开关
+    function CuePromptCard() {
+      const { useState, useEffect, useCallback } = React
+      const [cue, setCue] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const res = await callApi('cueprompt')
+          if (res && res.ok === true) setCue(res)
+          else setCue({ ok: false, enabled: false, mode: 'assist', error: (res && res.error) || '接口不可用' })
+        } catch (err) { setCue({ ok: false, enabled: false, mode: 'assist', error: err && err.message ? err.message : String(err) }) }
+      }, [])
+      useEffect(() => { load() }, [load])
+      const saveCue = async (patch) => {
+        setBusy(true)
+        setError('')
+        try {
+          const cur = cue && cue.ok ? { enabled: cue.enabled, mode: cue.mode } : { enabled: false, mode: 'assist' }
+          const res = await callApi('save-cueprompt', { ...cur, ...patch })
+          if (!res || res.ok !== true) throw new Error((res && res.error) || '保存失败')
+          setCue(res)
+        } catch (err) { setError(err && err.message ? err.message : String(err)) }
+        finally { setBusy(false) }
+      }
+      if (!cue) return null
+      return h('div', { className: 'pmb-card' },
+        h('div', { className: 'pmb-title' }, '取词器 / 提词器'),
+        cue.ok === false ? h('div', { className: 'pmb-err' }, cue.error || '接口不可用') : null,
+        error ? h('div', { className: 'pmb-err' }, error) : null,
+        h(Row, { label: '总开关' },
+          h(Check, {
+            checked: cue.enabled === true,
+            disabled: busy,
+            text: cue.enabled === true ? '开（每回合取词 + 小模型判读）' : '关（完全不启动：不取词、不判读、不调模型）',
+            onChange: (v) => saveCue({ enabled: v }),
+          }),
+        ),
+        h(Row, { label: '运行模式' },
+          h('select', {
+            className: 'pmb-input',
+            style: { minWidth: '22rem', maxWidth: '100%' },
+            value: cue.mode || 'assist',
+            disabled: busy || cue.enabled !== true,
+            onChange: (ev) => saveCue({ mode: ev.target.value }),
+          },
+            h('option', { value: 'assist' }, 'assist（照常注入提示，默认）'),
+            h('option', { value: 'shadow' }, 'shadow（只审计不注入：观察用）'),
+            h('option', { value: 'enforce' }, 'enforce（只注入高置信 ≥0.7）'),
+          ),
+        ),
+        h('div', { className: 'pmb-note' },
+          '关掉之后下一轮就生效（配置每轮热读，不用重启）：取词、判读、写事件全停，一分钱模型调用都不花。'
+          + 'shadow 是「照跑但不往上下文里塞」，适合先看它一天会抛几次。'),
+      )
+    }
+
+    // 2026-11-27（丹阳）：压缩与备份的概览卡从「记忆」页搬到「插件更新 / 备份」页
+    function CompactionBackupCard() {
+      const { useState, useEffect, useCallback } = React
+      const [data, setData] = useState(null)
+      const [error, setError] = useState('')
+      const load = useCallback(async () => {
+        try {
+          const res = await callApi('overview')
+          if (res && res.ok === true) setData(res)
+          else setError((res && res.error) || '读取失败')
+        } catch (err) { setError(err && err.message ? err.message : String(err)) }
+      }, [])
+      useEffect(() => { load() }, [load])
+      if (error) return h('div', { className: 'pmb-card' }, h('div', { className: 'pmb-error' }, error))
+      if (!data) return h('div', { className: 'pmb-card' }, h('div', { className: 'pmb-hint' }, '读取中…'))
+      const backup = data.backup || {}
+      return h('div', { className: 'pmb-card' },
+        h('div', { className: 'pmb-title' }, '压缩与备份'),
+        h('div', { className: 'pmb-grid' },
+          h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '累计压缩'), h('div', { className: 'pmb-v' }, String(data.compactions || 0) + ' 次')),
+          h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '上次压缩'), h('div', { className: 'pmb-v' }, data.lastCompactionAt ? fmtLocal(data.lastCompactionAt) : '（还没压缩过）')),
+          h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '最近备份'), h('div', { className: 'pmb-v' }, backup.lastAt ? fmtLocal(backup.lastAt) : '（还没备份）')),
+          h('div', { className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, '保留'), h('div', { className: 'pmb-v' }, (backup.keepDays || '-') + ' 天')),
+        ),
+        h('div', { className: 'pmb-sub' }, '数据目录：' + (data.dir || '') + (backup.dir ? '　｜　备份：' + backup.dir : '')),
+      )
+    }
+
     function BackupPanel() {
       const { useState, useEffect, useCallback } = React
       const [data, setData] = useState(null)
       const [form, setForm] = useState(null)
       const [facts, setFacts] = useState(null)
-      const [cue, setCue] = useState(null) // 取词器/提词器开关与模式
       const [busy, setBusy] = useState(false)
       const [notice, setNotice] = useState('')
       const [error, setError] = useState('')
@@ -869,14 +1099,12 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
-          const [res, factRes, cueRes] = await Promise.all([callApi('status'), callApi('fact-candidates'), callApi('cueprompt')])
+          const [res, factRes] = await Promise.all([callApi('status'), callApi('fact-candidates')])
           if (!res || res.ok !== true) throw new Error((res && res.error) || '读取备份策略失败')
           setData(res)
           setForm(formFromConfig(res.config))
           if (factRes && factRes.ok === true) setFacts(factRes)
           else setFacts({ ok: false, items: [], pending: 0, error: (factRes && factRes.error) || '接口不可用' })
-          if (cueRes && cueRes.ok === true) setCue(cueRes)
-          else setCue({ ok: false, enabled: false, mode: 'assist', error: (cueRes && cueRes.error) || '接口不可用' })
         } catch (err) {
           setError(err && err.message ? err.message : String(err))
         } finally {
@@ -941,23 +1169,6 @@ window.__ModuleLoader__.load({
         }
       }
 
-      const saveCue = async (patch) => {
-        setBusy(true)
-        setError('')
-        setNotice('')
-        try {
-          const cur = cue && cue.ok ? { enabled: cue.enabled, mode: cue.mode } : { enabled: false, mode: 'assist' }
-          const res = await callApi('save-cueprompt', { ...cur, ...patch })
-          if (!res || res.ok !== true) throw new Error((res && res.error) || '保存失败')
-          setCue(res)
-          setNotice(res.message || '已保存')
-        } catch (err) {
-          setError(err && err.message ? err.message : String(err))
-        } finally {
-          setBusy(false)
-        }
-      }
-
       const runtime = (data && data.runtime) || {}
       const config = (data && data.config) || {}
 
@@ -968,40 +1179,6 @@ window.__ModuleLoader__.load({
         h('button', { className: 'pmb-btn', disabled: busy, onClick: backupNow }, '立即备份一次'),
         h('button', { className: 'pmb-btn', disabled: busy, onClick: load }, '刷新'),
       )
-
-      const cueCard = cue
-        ? h(
-            'div',
-            { className: 'pmb-card' },
-            h('div', { className: 'pmb-title' }, '取词器 / 提词器'),
-            cue.ok === false ? h('div', { className: 'pmb-err' }, cue.error || '接口不可用') : null,
-            h(Row, { label: '总开关' },
-              h(Check, {
-                checked: cue.enabled === true,
-                disabled: busy,
-                text: cue.enabled === true ? '开（每回合取词 + 小模型判读）' : '关（完全不启动：不取词、不判读、不调模型）',
-                onChange: (v) => saveCue({ enabled: v }),
-              }),
-            ),
-            h(Row, { label: '运行模式' },
-              h('select', {
-                className: 'pmb-input',
-                // 截图里「assist（照常注…」被截断：下拉框要给够宽度，四个模式说明才看得全
-                style: { minWidth: '22rem', maxWidth: '100%' },
-                value: cue.mode || 'assist',
-                disabled: busy || cue.enabled !== true,
-                onChange: (ev) => saveCue({ mode: ev.target.value }),
-              },
-                h('option', { value: 'assist' }, 'assist（照常注入提示，默认）'),
-                h('option', { value: 'shadow' }, 'shadow（只审计不注入：观察用）'),
-                h('option', { value: 'enforce' }, 'enforce（只注入高置信 ≥0.7）'),
-              ),
-            ),
-            h('div', { className: 'pmb-note' },
-              '关掉之后下一轮就生效（配置每轮热读，不用重启）：取词、判读、写事件全停，一分钱模型调用都不花。'
-              + 'shadow 是「照跑但不往上下文里塞」，适合先看它一天会抛几次。'),
-          )
-        : null
 
       const statusCard = h(
         'div',
@@ -1138,7 +1315,6 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'pmb-ok' }, notice) : null,
         actions,
         statusCard,
-        cueCard,
         policyCard,
         compactionCard,
         factCard,

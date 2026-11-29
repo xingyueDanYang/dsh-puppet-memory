@@ -43,8 +43,43 @@ function textOf(v) {
   return String(v ?? "").trim();
 }
 
-/** 纯函数：一条记忆条目 → 一条授权记录（无副作用，测试直接用它） */
-export function grantOfEntry(entry = {}) {
+// 证据分档（2026-11-24 丹阳）：cite/share 的判据只写在这一处，守卫与 grants 不再各写一份。
+//   strong  库内门牌（8 位以上十六进制 hash，可 memory_locate 回原文）或本地资产（assets/ 路径且文件在盘上）
+//   weak    外链 URL——能点开，但我们没存证，链接会失效/被改
+//   none    state=heard / 没有 source / 只有「据说」这类模糊说法
+const STRONG_HASH_ANY = /#[0-9a-f]{8,}/i;
+const STRONG_HASH_ONLY = /^[0-9a-f]{8,}$/i;
+const ASSET_PATH = /(^|[\\/])assets[\\/]/i;
+const VAGUE_SOURCE = /^(据说|听说|好像|大概|不确定|记不清|网传|群里说)/;
+
+function assetExistsOnDisk(rel) {
+  const base = process.env.DSH_MEMORY_DIR || "";
+  if (!base) return false;
+  try { return fs.existsSync(path.join(base, String(rel || "").replace(/^\.?[\\/]/, ""))); } catch { return false; }
+}
+
+/** 纯函数：一条记忆条目 → 证据强度 strong | weak | none（旧数据按 source 文本推断，不报错） */
+export function sourceStrength(entry = {}) {
+  const state = textOf(entry.state);
+  const source = textOf(entry.source);
+  if (state === "heard") return "none";
+  if (!source) return "none";
+  if (VAGUE_SOURCE.test(source)) return "none";
+  if (STRONG_HASH_ONLY.test(source) || STRONG_HASH_ANY.test(source)) return "strong";
+  if (ASSET_PATH.test(source)) return assetExistsOnDisk(source) ? "strong" : "weak";
+  // 自由文本出处（「2026-10-20 人设变更」「用户要求」这类）：可 cite，不可 share。
+  // 2026-11-24 实测：存量 235 条带 source 的条目全是自由文本，若判 none 会导致引用几乎全废。
+  return "weak";
+}
+
+/**
+ * 纯函数：一条记忆条目 → 一条授权记录（无副作用，测试直接用它）
+ * @param {object} entry 记忆条目
+ * @param {{requireStrongForShare?:boolean}} opts share 是否只认强出处（默认 true，可配置放宽）
+ */
+export function grantOfEntry(entry = {}, opts = {}) {
+  const requireStrongForShare = opts.requireStrongForShare !== false;
+  const strength = sourceStrength(entry);
   const hash = String(entry.hash || "").toLowerCase();
   const kind = String(entry.kind || "");
   const source = textOf(entry.source);
@@ -59,14 +94,16 @@ export function grantOfEntry(entry = {}) {
     inject: voided
       ? { allow: false, reason: `已标废${voided.reason ? `：${String(voided.reason).slice(0, 40)}` : ""}` }
       : { allow: true, reason: "未被标废，可进注入" },
-    cite: source
-      ? { allow: true, reason: quote === "verbatim" ? "有出处，可全文引用" : "有出处，只能转述引用" }
-      : { allow: false, reason: "没有出处，只能内部用，不许对外引用" },
+    cite: strength === "strong"
+      ? { allow: true, reason: quote === "verbatim" ? "强出处（库内门牌/资产），可全文引用" : "强出处，只能转述引用" }
+      : strength === "weak"
+        ? { allow: true, reason: "外链，未存证：可转述引用，不能原样发" }
+        : { allow: false, reason: state === "heard" ? "听说的、未验证，不许对外引用" : "没有可核对的出处，不许对外引用" },
     share: (() => {
-      if (!source) return { allow: false, reason: "没有出处" };
+      if (strength === "none") return { allow: false, reason: state === "heard" ? "标记为听说/未验证，不能原样发" : "没有可核对的出处" };
       if (quote !== "verbatim") return { allow: false, reason: "只能转述，不能原样发" };
-      if (state === "heard") return { allow: false, reason: "标记为听说/未验证，不能原样发" };
-      return { allow: true, reason: "有出处 + 原文照抄 + 已验证" };
+      if (strength === "weak" && requireStrongForShare) return { allow: false, reason: "外链未存证，不能原样发（writeGuard.requireStrongForShare=false 可放宽）" };
+      return { allow: true, reason: "强出处 + 原文照抄 + 已验证" };
     })(),
   };
 
@@ -77,14 +114,14 @@ export function grantOfEntry(entry = {}) {
     layer: KIND_LAYER[kind] || "other",
     audience,
     title: textOf(entry.keyword) || textOf(entry.text).slice(0, 40) || textOf(entry.meaning).slice(0, 40),
-    basis: { source: source ? source.slice(0, 80) : "", quote, state },
+    basis: { source: source ? source.slice(0, 80) : "", quote, state, strength },
     actions,
     touched: textOf(entry.ts),
   };
 }
 
 /** 纯函数：条目数组 → 授权记录数组（跳过没有 hash 的行；同一个 hash 只留一条） */
-export function buildGrants(entries = []) {
+export function buildGrants(entries = [], opts = {}) {
   const seen = new Set();
   const out = [];
   for (const e of entries) {
@@ -93,7 +130,7 @@ export function buildGrants(entries = []) {
     if (!hash) continue;
     if (seen.has(hash)) continue;
     seen.add(hash);
-    out.push(grantOfEntry(e));
+    out.push(grantOfEntry(e, opts));
   }
   return out;
 }
@@ -139,7 +176,7 @@ export function formatGrantRow(r) {
   return `${r.short} 〔${r.kind || "?"}·${who}〕 ${r.title || "(无标题)"}　允许:${allow}　拒:${deny}`;
 }
 
-export function createGrants({ memDir }) {
+export function createGrants({ memDir, requireStrongForShare = true }) {
   const behavior = path.join(memDir, "behavior");
   const deep = path.join(memDir, "deep");
   const diaryDir = path.join(behavior, "diary");
@@ -211,7 +248,7 @@ export function createGrants({ memDir }) {
     if (cache.sig === sig && cache.rows.length && fs.existsSync(index)) return cache.rows;
     const entries = [];
     for (const f of sourceFiles()) for (const e of readJsonl(f)) entries.push(e);
-    const rows = buildGrants(entries);
+    const rows = buildGrants(entries, { requireStrongForShare });
     cache = { sig, rows };
     writeIndex(rows);
     return rows;

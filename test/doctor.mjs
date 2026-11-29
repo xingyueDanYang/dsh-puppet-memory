@@ -57,7 +57,8 @@ try {
   ok("自检有若干项", checks.length >= 8, String(checks.length));
   ok("记忆目录判定可写", find("记忆目录可写")?.level === "ok");
   ok("备份目录（回退中）给出提醒", find("备份目录（已回退）")?.level === "warn", JSON.stringify(find("备份目录（已回退）") || null));
-  ok("剩余空间有结果", ["ok", "warn"].includes(find("剩余空间")?.level), JSON.stringify(find("剩余空间") || null));
+  const spaceRows = checks.filter((c) => String(c.name || "").startsWith("剩余空间"));
+  ok("剩余空间有结果（记忆盘 + 快照盘）", spaceRows.length >= 1 && spaceRows.every((c) => ["ok", "warn"].includes(c.level)), JSON.stringify(spaceRows));
   ok("插件版本读到了", find("插件版本")?.level === "ok" && /\d+\.\d+\.\d+/.test(find("插件版本").detail), JSON.stringify(find("插件版本") || null));
   ok("沙箱说明不是插件写不了的原因", String(find("会话沙箱")?.detail || "").includes("插件读写"), JSON.stringify(find("会话沙箱") || null));
   ok("子目录检查覆盖 social/state", checks.some((c) => c.name === "social/") && checks.some((c) => c.name === "state/"));

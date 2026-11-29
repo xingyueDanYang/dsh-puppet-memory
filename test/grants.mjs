@@ -13,13 +13,13 @@ writeFile("config.json", JSON.stringify({ enabled: true }));
 
 const rows = [
   // 有出处 + 原文照抄 → cite/share 都允许
-  { hash: "aaa11111aaaaaaaa", kind: "relation", keyword: "出处齐全", meaning: "有出处", source: "UP主@BV1xx", quote: "verbatim", ts: "2026-11-01T00:00:00.000Z" },
+  { hash: "aaa11111aaaaaaaa", kind: "relation", keyword: "出处齐全", meaning: "有出处", source: "丹阳 #abbd8e6dbd3d6428", quote: "verbatim", ts: "2026-11-01T00:00:00.000Z" },
   // 有出处但只是转述 → cite 允许，share 拒
-  { hash: "bbb22222bbbbbbbb", kind: "relation", keyword: "只转述", meaning: "转述", source: "某文", quote: "paraphrase", ts: "2026-11-01T00:00:01.000Z" },
+  { hash: "bbb22222bbbbbbbb", kind: "relation", keyword: "只转述", meaning: "转述", source: "https://example.com/some-article", quote: "paraphrase", ts: "2026-11-01T00:00:01.000Z" },
   // 没出处 → cite/share 都拒
   { hash: "ccc33333cccccccc", kind: "note", text: "我自己的判断，没有出处", ts: "2026-11-01T00:00:02.000Z" },
   // 听说 + 原文 → share 拒
-  { hash: "ddd44444dddddddd", kind: "relation", keyword: "听说的事", meaning: "x", source: "群里", quote: "verbatim", state: "heard", ts: "2026-11-01T00:00:03.000Z" },
+  { hash: "ddd44444dddddddd", kind: "relation", keyword: "听说的事", meaning: "x", source: "丹阳 #abbd8e6dbd3d6428", quote: "verbatim", state: "heard", ts: "2026-11-01T00:00:03.000Z" },
   // 已标废 → inject 拒
   { hash: "eee55555eeeeeeee", kind: "relation", keyword: "废掉的", meaning: "y", source: "旧文", quote: "verbatim", voided: { at: "2026-11-01T01:00:00.000Z", reason: "被推翻" }, ts: "2026-11-01T00:00:04.000Z" },
   // 坏行（没 hash）会被跳过
@@ -32,7 +32,7 @@ writeFile("user.jsonl", JSON.stringify({ hash: "99977777", kind: "user", text: "
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const direct = await import(new URL("../grants.js", import.meta.url).href);
-const { grantOfEntry, buildGrants, grantsStats, createGrants, GRANT_ACTIONS, formatGrantRow } = direct;
+const { grantOfEntry, buildGrants, grantsStats, createGrants, sourceStrength, GRANT_ACTIONS, formatGrantRow } = direct;
 
 let pass = 0;
 const fails = [];
@@ -57,13 +57,29 @@ try {
   ok("没出处 → share 拒", g3.actions.share.allow === false);
 
   const g4 = grantOfEntry(rows[3]);
-  ok("听说 → cite 允许（有出处）", g4.actions.cite.allow === true);
+  // 2026-11-24 改动：听说（state=heard）即使有强出处，也不能对外引用
+  ok("听说 → cite 拒（未验证）", g4.actions.cite.allow === false, g4.actions.cite.reason);
   ok("听说 → share 拒", g4.actions.share.allow === false, g4.actions.share.reason);
 
   const g5 = grantOfEntry(rows[4]);
   ok("标废 → inject 拒", g5.actions.inject.allow === false, g5.actions.inject.reason);
   ok("标废 → read 仍允许（读不设卡）", g5.actions.read.allow === true);
 
+  // 自由文本出处（谁说的/哪天）算弱：能 cite，不能 share
+  ok("自由文本来源 → weak", sourceStrength({ source: "2026-10-20 人设变更" }) === "weak", sourceStrength({ source: "2026-10-20 人设变更" }));
+  // ---- 证据分档（2026-11-24）：强 / 弱 / 无 ----
+  ok("分档：hash → strong", sourceStrength({ source: "丹阳 #abbd8e6dbd3d6428" }) === "strong");
+  ok("分档：单独 hash → strong", sourceStrength({ source: "abbd8e6dbd3d6428" }) === "strong");
+  ok("分档：外链 → weak", sourceStrength({ source: "https://example.com/x" }) === "weak");
+  ok("分档：空 → none", sourceStrength({ source: "" }) === "none");
+  ok("分档：heard → none", sourceStrength({ source: "丹阳 #abbd8e6dbd3d6428", state: "heard" }) === "none");
+  ok("分档：模糊说法 → none", sourceStrength({ source: "据说老王说的" }) === "none");
+  const weakRow = grantOfEntry({ hash: "ffff0000ffff0000", kind: "note", source: "https://example.com/a", quote: "verbatim" });
+  ok("外链可 cite（标注未存证）", weakRow.actions.cite.allow === true && /未存证/.test(weakRow.actions.cite.reason), weakRow.actions.cite.reason);
+  ok("外链 share 被拒", weakRow.actions.share.allow === false, weakRow.actions.share.reason);
+  const relaxedRow = grantOfEntry({ hash: "ffff9999ffff9999", kind: "note", source: "https://example.com/a", quote: "verbatim" }, { requireStrongForShare: false });
+  ok("配置放宽后外链可 share", relaxedRow.actions.share.allow === true, relaxedRow.actions.share.reason);
+  ok("证据强度写进 basis", g1.basis.strength === "strong" && weakRow.basis.strength === "weak", JSON.stringify([g1.basis.strength, weakRow.basis.strength]));
   const gDiary = grantOfEntry({ hash: "12345678", kind: "diary", text: "日记" });
   ok("diary 的读者是 self", gDiary.audience === "self", gDiary.audience);
 
@@ -91,8 +107,10 @@ try {
 
   const s = grantsStats(all);
   ok("统计总数对", s.total === 7, String(s.total));
-  ok("cite 允许数 = 4（有出处的 4 条）", s.byAction.cite.allow === 4, String(s.byAction.cite.allow));
-  ok("share 允许数 = 2（原文+未听说+未废）", s.byAction.share.allow === 2, String(s.byAction.share.allow));
+  // 2026-11-24 分档后：强出处 1 + 外链 1 + 自由文本 1（"旧文"）能 cite；听说/模糊/无出处都拒
+  // 自由文本判 weak 是实测决定的：存量 235 条 source 全是自由文本，判 none 会让引用几乎全废
+  ok("cite 允许数 = 3（强 1 + 外链 1 + 自由文本 1）", s.byAction.cite.allow === 3, String(s.byAction.cite.allow));
+  ok("share 允许数 = 1（只有强出处+原文照抄那条）", s.byAction.share.allow === 1, String(s.byAction.share.allow));
   ok("没出处计数 > 0", s.noSource >= 2, String(s.noSource));
   ok("标废计数 = 1", s.voided === 1, String(s.voided));
 

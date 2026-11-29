@@ -104,7 +104,7 @@ import { harvestTodo } from "./self-promote.js";
 import { pickCandidates } from "./session-digest.js";
 import { appendCandidates } from "./session-pool.js";
 import { judgePending as judgePoolPending } from "./session-pool-judge.js";
-import { extractDueItems, isDuplicateRow } from "./opening-autorecord.js";
+import { extractDueItems, isDuplicateRow, shouldAutoRecord } from "./opening-autorecord.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./relation-extract.js";
 import { loadCalendar, resolveAll } from "./when.js";
 import { judgePromiseDue } from "./promise-due.js";
@@ -162,9 +162,14 @@ const PATHS = {
   // v0.33：规则单独一份（说话/红线/约定）。它跟状态分开算指纹——状态变不会把规则再提醒一遍；
   // 规则只在「内容改过」或「压缩后」各注入一次。
   coreRules: path.join(MEM_DIR, "behavior", "core-rules.md"),
-  // v0.23 三线状态：工作/陪伴/学习的连续权重与轨迹（只写 state/）
+  // state/：原「三线状态」（工作/陪伴/学习）已于 2026-11-21 整体删除，目录只剩状态卡与运行时文件
   stateDir: path.join(MEM_DIR, "state"),
   relations: path.join(MEM_DIR, "behavior", "relations.jsonl"),
+  // 2026-11-26：事件册主册——主题（角色/梗/项目/新闻）的历程摘要，副册在 behavior/cold/event-<主题>.md
+  events: path.join(MEM_DIR, "behavior", "events.jsonl"),
+  // 2026-11-26：认识页（wiki）——我自己写的、按主体成页的知识；jsonl 供检索，md 供人读
+  wiki: path.join(MEM_DIR, "behavior", "wiki.jsonl"),
+  wikiDir: path.join(MEM_DIR, "behavior", "wiki"),
   user: path.join(MEM_DIR, "behavior", "user.jsonl"),
   memo: path.join(MEM_DIR, "behavior", "memo.jsonl"),
   archive: path.join(MEM_DIR, "behavior", "archive"),
@@ -173,6 +178,8 @@ const PATHS = {
   sources: path.join(MEM_DIR, "behavior", "sources.jsonl"),
   // 2026-11-23 丹阳：关系只当索引，正文放外置冷数据（一行一个文件），需要时再读
   cold: path.join(MEM_DIR, "behavior", "cold"),
+  // 2026-11-25 丹阳：工作日志——记录每次改动一行（不是记忆条目，不进检索、不注入）
+  worklogDir: path.join(MEM_DIR, "behavior", "worklog"),
   diaryDir: path.join(MEM_DIR, "behavior", "diary"),
   deep: path.join(MEM_DIR, "deep"),
   sayings: path.join(MEM_DIR, "deep", "sayings.jsonl"),
@@ -795,7 +802,29 @@ function ensureDirs() {
 }
 
 // v0.34（B-52）：写入守卫的默认上限（字数）。只拦明显超长的粘贴，不拦正常条目。
-const WRITE_GUARD_DEFAULT_MAX = { relation: 1200, saying: 1200, user: 800, memo: 4000, note: 8000, persona: 1200, diary: 4000 };
+// 2026-11-24：写入侧散落的硬编码长度/条数全部收进这张表——一处配置、一个入口。
+// 默认值＝原来的硬编码值（行为不变），只有下面注释里写明「不限长」的几类改成 0＝不限。
+// 0 表示不限长（知识类 note/memo、冷数据 cold 按丹阳 2026-11-24 的要求不限长）。
+const WRITE_LIMIT_UNLIMITED = 0;
+const WRITE_GUARD_DEFAULT_MAX = {
+  // 层正文上限（writeGuardCheck / guardWrite 用）
+  relation: 1200, saying: 1200, user: 800, persona: 1200, diary: 4000,
+  memo: WRITE_LIMIT_UNLIMITED, // 不限长：便签是知识类长内容，不再按 4000 字截
+  note: WRITE_LIMIT_UNLIMITED, // 不限长：笔记是知识类长内容，不再按 8000 字截
+  cold: WRITE_LIMIT_UNLIMITED, // 不限长：冷数据/邮件往来本来就长（原 200000 字的上限也取消）
+  // 以下为各处写入口径（默认值＝旧硬编码）
+  agreement: 200, // 非工作原文收进约定收藏前的单句上限（原: 超过 200 字丢弃）
+  opening: 140, // 幕表自动登记：单句长度上限（原: s.length > 140 跳过）
+  openingMin: 4, // 幕表自动登记：单句长度下限（原: s.length < 4 跳过）
+  openingLabel: 26, // 幕表：事项词上限（原: label.slice(0, 26)）
+  openingNote: 120, // 幕表：原文备注上限（原: s.slice(0, 120)）
+  tag: 16, // 单个标签长度（原: tag.length > 16 丢弃）
+  tagCount: 6, // 每条最多几个标签（原: MAX_TAGS = 6）
+  alias: 16, // 单个别名长度（原: slice(0, 16)）
+  aliasCount: 8, // 每条最多几个别名（原: MAX_ALIASES = 8）
+  customTag: 8, // 单个自定义标签长度（原: CUSTOM_TAG_LEN = 8）
+  customTagCount: 3, // 每条最多几个自定义标签（原: CUSTOM_TAG_MAX = 3）
+};
 
 function defaultConfig() {
   return {
@@ -812,6 +841,11 @@ function defaultConfig() {
       minStrong: 2,
       maxLines: 3,
       showWeak: true,
+      // 流程提醒（笔记绑 tools）用：拿不到运行时工具清单时的兜底；默认空＝不触发
+      availableTools: [],
+      // 2026-11-25：钩子索引（实验，默认关）——长条目注入时只留一行「- N12 ｜ 标题 ｜ 400字」，
+      // 正文用 memory_locate ref=N12 取回。关着时行为与旧版完全一致。
+      hooks: false,
       activeProfile: "",
       profiles: {},
     },
@@ -912,6 +946,9 @@ function defaultConfig() {
       // 字符二元组 Jaccard 相似度下限；开 dedupe 时才生效
       dedupeThreshold: 0.9,
       maxChars: WRITE_GUARD_DEFAULT_MAX,
+      // 2026-11-24 丹阳：证据分档——share（原样发出）只认强出处（库内门牌/本地资产）。
+      // 放宽成 false 时，外链 URL 也能原样发（仍要求 quote=verbatim）。
+      requireStrongForShare: true,
     },
     // v0.34（B-52）：要点层。检索结果顶部先给几条「要点 + hash」速览，扫一眼就知道要不要读原文。
     // 抽取式：只取第一句，不调模型、不花 token，也没有额外存储。
@@ -1052,6 +1089,89 @@ function writeGuardOf(cfg = null) {
     dedupe: wg.dedupe !== false,
     dedupeThreshold: Number.isFinite(threshold) ? Math.min(1, Math.max(0.5, threshold)) : base.dedupeThreshold,
     maxChars: { ...base.maxChars, ...(wg.maxChars && typeof wg.maxChars === "object" ? wg.maxChars : {}) },
+    requireStrongForShare: wg.requireStrongForShare !== false,
+  };
+}
+
+// 不记录原则（2026-11-24 丹阳）：气话、玩笑、临时状态、假设句不该落库。
+// 只收「说得出来、能复现」的句式；判不准一律放行（宁可少拦，不可误杀）。
+const NO_RECORD_RULES = [
+  { re: /(再也不|以后不|从今以后不)(理|管|信|用|见|说话)/, why: "气话（再也不…）" },
+  { re: /^(开个玩笑|开玩笑的|说着玩|逗你的|不是真的|随口一说)/, why: "玩笑（自己说不是真的）" },
+  { re: /(如果|要是|万一|假设|假如)[^。！？；]{0,8}(的话)?[，,]?\s*(就|那就)/, why: "假设句（不是已定的事）" },
+  { re: /(现在|此刻|这会儿)(有点|有些|特别|挺)?(烦|累|困|饿|难受|气)/, why: "临时状态（此刻的感受）" },
+  { re: /(气死我了|烦死了)/, why: "气话（气死我了）" },
+];
+
+function noRecordHint(text) {
+  const s = String(text || "");
+  for (const rule of NO_RECORD_RULES) if (rule.re.test(s)) return rule.why;
+  return null;
+}
+
+// 取某个写入口径的上限（配置优先；0＝不限长）
+function writeLimit(kind, guard = null) {
+  const g = guard || writeGuardOf();
+  const key = String(kind || "");
+  const configured = Number(g && g.maxChars ? g.maxChars[key] : NaN);
+  if (Number.isFinite(configured) && configured >= 0) return configured;
+  const fallback = Number(WRITE_GUARD_DEFAULT_MAX[key]);
+  return Number.isFinite(fallback) && fallback >= 0 ? fallback : 0;
+}
+
+// 条数口径：n 是「已经收了几个」，full=true 表示到上限，调用方该停
+function guardWriteCount(kind, n, guard = null) {
+  const limit = writeLimit(kind, guard);
+  return { limit, full: limit > 0 && Number(n) >= limit };
+}
+
+/**
+ * 写入侧的唯一判据入口（2026-11-24）：长度 / 荒诞 / 危险 / 不记录，四类都从这里过。
+ * @param {{kind?:string, layer?:string, text?:string, meta?:object}} input
+ *   meta.guard 复用已读的配置；meta.force=true 放行荒诞与不记录（危险线永远不放行）；
+ *   meta.rules 只跑指定规则（如 memory_core 只要 ["absurd"]）；meta.absurdOf 换荒诞判据；
+ *   meta.noRecord=false 关掉不记录；meta.min 覆盖长度下限。
+ * @returns {{ok:boolean, text:string, reason:string, rule:""|"length"|"absurd"|"danger"|"no-record"}}
+ */
+function guardWrite(input = {}) {
+  const text = String(input.text ?? "");
+  const kind = String(input.kind || input.layer || "note");
+  const meta = input.meta || {};
+  const guard = meta.guard || writeGuardOf();
+  const force = meta.force === true;
+  const only = Array.isArray(meta.rules) ? new Set(meta.rules) : null;
+  const on = (r) => !only || only.has(r);
+  // 不记录原则默认只作用于「记录事实」的路径（约定/幕表）；显式写笔记时不拦，避免误伤。
+  const noRecordOn = meta.noRecord === true || (meta.noRecord !== false && (kind === "agreement" || kind === "opening"));
+  if (on("danger")) {
+    const danger = dangerHint(text);
+    if (danger) return { ok: false, text, rule: "danger", reason: "内容里有危险行为（" + danger + "），不入记忆——这类记错会真出事，要记也请写成明确的安全说明。" };
+  }
+  if (on("absurd")) {
+    const absurd = meta.absurdOf ? meta.absurdOf(text) : absurdHint(text);
+    if (absurd && !force) return { ok: false, text, rule: "absurd", reason: "内容像荒诞句（" + absurd + "），不入记忆。真实的事再来；用户当场要求可带 force 重来。" };
+  }
+  if (on("no-record") && noRecordOn) {
+    const nr = noRecordHint(text);
+    if (nr && !force) return { ok: false, text, rule: "no-record", reason: "这句属于" + nr + "，按「不记录原则」不落库（气话/玩笑/临时状态/假设句）。" };
+  }
+  if (on("length")) {
+    const min = Number.isFinite(meta.min) ? Number(meta.min) : 0;
+    const limit = writeLimit(kind, guard);
+    if (min > 0 && text.trim().length < min) return { ok: false, text, rule: "length", reason: "太短：" + text.trim().length + " 字，" + kind + " 至少 " + min + " 字" };
+    if (limit > 0 && text.length > limit) return { ok: false, text, rule: "length", reason: "太长：" + text.length + " 字，" + kind + " 上限 " + limit + " 字" };
+  }
+  return { ok: true, text, rule: "", reason: "" };
+}
+
+// 幕表自动登记要用的口径集合（opening-autorecord.js 是独立模块，配置从这里传进去）
+function openingLimitsOf(guard = null) {
+  return {
+    sentenceMin: writeLimit("openingMin", guard),
+    sentenceMax: writeLimit("opening", guard),
+    labelMax: writeLimit("openingLabel", guard),
+    labelMin: Math.max(2, writeLimit("openingMin", guard)),
+    noteMax: writeLimit("openingNote", guard),
   };
 }
 
@@ -1059,10 +1179,8 @@ function writeGuardOf(cfg = null) {
 function writeGuardCheck(text, layer, guard) {
   const body = String(text ?? "");
   if (!body.trim()) return null;
-  const limit = Number(guard?.maxChars?.[layer]) || 0;
-  if (limit > 0 && body.length > limit) {
-    return `内容太长：${body.length} 字，${layer} 上限 ${limit} 字。拆成几条更小的，或只留要点。`;
-  }
+  const gate = guardWrite({ kind: layer, text: body, meta: { guard, rules: ["length", "absurd", "danger"], noRecord: false } });
+  if (!gate.ok) return gate.rule === "length" ? gate.reason + "。拆成几条更小的，或只留要点。" : gate.reason;
   if (body.includes("\ufffd")) return "内容里含替换字符（�），像是粘贴或编码坏了。给一份干净的文本再来。";
   for (const sign of MOJIBAKE_SIGNS) {
     if (body.includes(sign)) return `内容里出现乱码片段「${sign}」，多半是编码错了。给一份干净的文本来。`;
@@ -1117,34 +1235,41 @@ function findNearDuplicate(rows, text, threshold, textOf) {
 
 // v0.35（B-56）别名：用户可能用的其他说法，写进条目一起参与检索。
 // 和 tags 的区别——tags 是分类（固定词表），aliases 是「同一个东西的不同叫法」（自由词）。
-const MAX_ALIASES = 8;
+// 2026-11-24：别名长度/个数改走 writeGuard.maxChars（alias / aliasCount），默认值与旧硬编码一致。
+const MAX_ALIASES = WRITE_GUARD_DEFAULT_MAX.aliasCount;
 function aliasesOf(value) {
+  const guard = writeGuardOf();
+  const aliasMax = writeLimit("alias", guard);
   const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[，,、;；\s]+/) : [];
   const out = [];
   for (const item of raw) {
-    const v = String(item || "").trim().slice(0, 16);
+    const v = String(item || "").trim().slice(0, aliasMax);
     if (v && !out.includes(v)) out.push(v);
-    if (out.length >= MAX_ALIASES) break;
+    if (guardWriteCount("aliasCount", out.length, guard).full) break;
   }
   return out;
 }
 function mergeAliases(a, b) {
-  return [...new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])])].slice(0, MAX_ALIASES);
+  const merged = [...new Set([...(Array.isArray(a) ? a : []), ...(Array.isArray(b) ? b : [])])];
+  return merged.slice(0, writeLimit("aliasCount"));
 }
 
 // 标签：人工给的分类标签（比自动关键词稳定，可跨层检索），最多 6 个、每个 ≤16 字。
 // 兼容字符串入参（按 ，,、;；空格 切分）和数组入参；逐个去空白、去重。
-const MAX_TAGS = 6;
+// 2026-11-24：标签长度/个数改走 writeGuard.maxChars（tag / tagCount），默认值与旧硬编码一致。
+const MAX_TAGS = WRITE_GUARD_DEFAULT_MAX.tagCount;
 function tagsOf(value, fallback = []) {
+  const guard = writeGuardOf();
   const raw = Array.isArray(value) ? value : typeof value === "string" ? value.split(/[，,、;；\s]+/) : [];
   const out = [];
   for (const item of raw) {
     const tag = String(item ?? "").replace(/\s+/g, "").trim();
-    if (!tag || tag.length > 16) continue;
+    if (!tag || !guardWrite({ kind: "tag", text: tag, meta: { guard, rules: ["length"] } }).ok) continue;
     if (!out.includes(tag)) out.push(tag);
-    if (out.length >= MAX_TAGS) break;
+    if (guardWriteCount("tagCount", out.length, guard).full) break;
   }
-  return out.length ? out : Array.isArray(fallback) ? fallback.slice(0, MAX_TAGS) : [];
+  if (out.length) return out;
+  return Array.isArray(fallback) ? fallback.slice(0, writeLimit("tagCount", guard)) : [];
 }
 
 // 固定标签词表（2026-10-21 用户拍板：写记忆只认这些词，防同义碎片；过时的梗归「常言」层）
@@ -1162,8 +1287,8 @@ const TAG_ALIASES = {
 // 丹阳 2026-10-27：「以后标签会变多，主要是存一些冷门标签」。冷门标签的价值是「我自己知道这个入口」，
 // 所以必须能存；但完全自由的词表一年后必烂（"语音2""语音_重要"），所以限死：
 // 每条最多 3 个、每个最多 8 字、只做归一不做语义合并（"星露谷"与"星露谷物语"算两个，猜错合并代价更大）。
-const CUSTOM_TAG_MAX = 3;
-const CUSTOM_TAG_LEN = 8;
+const CUSTOM_TAG_MAX = WRITE_GUARD_DEFAULT_MAX.customTagCount;
+const CUSTOM_TAG_LEN = WRITE_GUARD_DEFAULT_MAX.customTag;
 // 条数 ≤ 这个数的自定义标签算「冷门」，进标签卡（连搜三次不相关时才去读）
 const RARE_TAG_MAX_COUNT = 2;
 
@@ -1181,6 +1306,9 @@ function isVocabTag(tag) {
 // 校验标签：别名归一 → 词表内保留 → 词表外当自定义（限个数与长度）→ 超限的丢弃并报给调用方。
 // -标签/!标签 删除标记原样放行（只在更新合并时有意义）。
 function validateTags(tags) {
+  const guard = writeGuardOf();
+  const customTagLen = writeLimit("customTag", guard);
+  const customTagMax = writeLimit("customTagCount", guard);
   const kept = [];
   const dropped = [];
   let customs = 0;
@@ -1202,7 +1330,7 @@ function validateTags(tags) {
       continue;
     }
     // 自定义冷门标签
-    if ([...tag].length > CUSTOM_TAG_LEN || customs >= CUSTOM_TAG_MAX) {
+    if ([...tag].length > customTagLen || customs >= customTagMax) {
       dropped.push(raw);
       continue;
     }
@@ -1210,7 +1338,7 @@ function validateTags(tags) {
     customs += 1;
     kept.push(tag);
   }
-  return { tags: kept.slice(0, MAX_TAGS), dropped };
+  return { tags: kept.slice(0, writeLimit("tagCount", guard)), dropped };
 }
 
 // 新条目落盘前去掉删除标记（删除标记只在更新合并时有意义）
@@ -1224,7 +1352,7 @@ function checkedTags(value) {
   const customs = tags.filter((t) => !isVocabTag(t) && !t.startsWith("-") && !t.startsWith("!"));
   const parts = [];
   if (customs.length) parts.push(`自定义标签已收：${customs.join("、")}（会进冷门标签卡）`);
-  if (dropped.length) parts.push(`丢弃：${dropped.join("、")}（自定义最多 ${CUSTOM_TAG_MAX} 个、每个 ≤${CUSTOM_TAG_LEN} 字）`);
+  if (dropped.length) parts.push("丢弃：" + dropped.join("、") + "（自定义最多 " + writeLimit("customTagCount") + " 个、每个 ≤" + writeLimit("customTag") + " 字）");
   return { tags, note: parts.length ? `（${parts.join("；")}）` : "" };
 }
 
@@ -1243,7 +1371,7 @@ function mergeTags(next, old) {
     const tag = String(t || "").trim();
     if (!tag || removed.has(tag) || out.includes(tag)) continue;
     out.push(tag);
-    if (out.length >= MAX_TAGS) break;
+    if (guardWriteCount("tagCount", out.length).full) break;
   }
   // 合并后的标签同样要过词表（旧数据里可能有词表外的词，顺手清理）
   return validateTags(out).tags;
@@ -1346,6 +1474,50 @@ function findSessionFile(sessionId, sessionDir = SESSION_DIR) {
 // ---------------------------------------------------------------------------
 
 // 关系注入行：超预算时保留最新条目完整，被裁掉的旧条目的文本返回给调用方（用于转存深层引导）
+// 2026-11-28 丹阳：一跳关联——不打图、不加存储，只让注入里出现「A ↔ B」这种边线索。
+// 判据：命中条目里的短名字，在其它 relations/notes 条目正文里再次出现，就算一条边（最多 limit 条，宁缺不滥）。
+function relationNeighborLines(relations, limit = 3) {
+  const names = new Set();
+  for (const r of relations || []) {
+    const kw = String((r && r.keyword) || '').trim();
+    if (kw && kw.length <= 12) names.add(kw);
+  }
+  if (!names.size) return [];
+  const seen = new Set();
+  const out = [];
+  const norm = (s) => String(s || '').replace(/[（(][^）)]*[）)]/g, '').replace(/\s+/g, '').toLowerCase();
+  const pushEdge = (left, right) => {
+    if (!left || !right || out.length >= limit) return;
+    const a = norm(left);
+    const b = norm(right);
+    if (!a || !b || a === b || a.includes(b) || b.includes(a)) return;
+    const key = left + '|' + right;
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push('⤷ ' + left + ' ↔ ' + right);
+  };
+  for (const r of readJsonl(PATHS.relations)) {
+    if (!r || r.voided || out.length >= limit) continue;
+    const kw = String(r.keyword || '').trim();
+    const text = kw + ' ' + String(r.meaning || '');
+    for (const n of names) {
+      if (kw && kw !== n && text.includes(n)) pushEdge(kw, n);
+    }
+  }
+  if (out.length < limit) {
+    for (const r of readJsonl(PATHS.notes)) {
+      if (!r || r.voided || out.length >= limit) continue;
+      const t = String(r.title || '') + ' ' + String(r.text || '');
+      const title = String(r.title || '');
+      for (const n of names) {
+        if (!t.includes(n)) continue;
+        if (title && title.includes(n)) continue; // 标题里已经有这个名字，不算新边
+        pushEdge(n, '笔记「' + clip(title || String(r.text || ''), 16) + '」');
+      }
+    }
+  }
+  return out;
+}
 function relationInjectionLines(cfg, ratio = 0.55, suppressed = new Set(), extraQueryText = "", excludeHashes = null) {
   const maxChars = Math.max(200, Number(cfg?.inject?.maxChars) || DEFAULT_INJECT_MAX);
   const budget = Math.round(maxChars * Math.max(0.3, Math.min(0.8, Number(ratio) || 0.55)));
@@ -1391,6 +1563,7 @@ function relationInjectionLines(cfg, ratio = 0.55, suppressed = new Set(), extra
     const a = audioLabelsOf(r).length;
     return `${tagsPrefixOf(r)}${r.keyword || "?"}＝${clip(r.meaning, 70)}${n ? `[图${n}]` : ""}${a ? `[音${a}]` : ""}`;
   });
+  const neighborLines = relationNeighborLines(relations);
   const dropped = [];
   const droppedEntries = [];
   let idx = 0;
@@ -1399,7 +1572,7 @@ function relationInjectionLines(cfg, ratio = 0.55, suppressed = new Set(), extra
     droppedEntries.push(relations[idx]);
     idx += 1;
   }
-  return { kept: relLines, dropped, droppedEntries, budget };
+  return { kept: neighborLines.length ? relLines.concat(neighborLines) : relLines, dropped, droppedEntries, budget };
 }
 
 // 把注入装不下的旧关系转存到深层引导（带时间标注，便于 memory_search layer=deep 回查）
@@ -1633,6 +1806,116 @@ function buildHandoffInjection(cfg, { nowMs = Date.now() } = {}) {
  * v0.37（B-84）：事件触发取记忆——按用户这句话里的关键词，从 relations / user / notes 里取回几条要点。
  * 零模型调用；命中才注入；总长 ≤300 字；靠 briefOf 给一行要点，细节仍要 memory_search。
  */
+// 2026-11-25 丹阳定：借 dsh-memory-loom 的「钩子 + 展开」思路——
+// 长条目在注入里只留一行「- N12 ｜ 标题 ｜ 400字」，正文用 memory_locate ref=... 取回。
+// ref = 层首字母 + 当日序号（N12）；同一个 hash 在同一天内 ref 不变，跨天重编。
+const HOOK_MIN_CHARS = 300;
+const HOOK_LAYER_PREFIX = { relation: "R", user: "U", note: "N", diary: "D", saying: "S", memo: "P" };
+const HOOK_REF_RE = /^([A-Za-z])(\d+)$/;
+
+function hooksFilePath() {
+  return path.join(PATHS.deep, "hooks.json");
+}
+
+function readHookState() {
+  try {
+    const j = JSON.parse(readText(hooksFilePath()));
+    return j && typeof j === "object" ? j : {};
+  } catch {
+    return {};
+  }
+}
+
+function writeHookState(state) {
+  try {
+    fs.mkdirSync(PATHS.deep, { recursive: true });
+    fs.writeFileSync(hooksFilePath(), JSON.stringify(state, null, 2), "utf8");
+  } catch {}
+}
+
+function hooksEnabled(cfg) {
+  return Boolean(cfg && cfg.recall && cfg.recall.hooks === true);
+}
+
+// 给一个条目分配/复用当日 ref。没有 hash 的条目没法稳定引用，直接不生成钩子。
+function hookRefFor(entry, layer, nowMs = Date.now()) {
+  const hash = String((entry && entry.hash) || "").trim().toLowerCase();
+  if (!hash) return "";
+  const day = localDayKey(nowMs);
+  const state = readHookState();
+  const byHash = state.byHash && typeof state.byHash === "object" ? state.byHash : {};
+  const old = byHash[hash];
+  if (old && old.day === day && old.ref) return old.ref;
+  const prefix = HOOK_LAYER_PREFIX[String(layer || "")] || "X";
+  const counters = state.counters && typeof state.counters === "object" ? state.counters : {};
+  const n = Math.max(0, Number(counters[prefix]) || 0) + 1;
+  const ref = prefix + n;
+  state.byHash = { ...byHash, [hash]: { ref, day, layer: String(layer || "") } };
+  state.byRef = { ...(state.byRef || {}), [ref]: { hash, day, layer: String(layer || "") } };
+  state.counters = { ...counters, [prefix]: n };
+  writeHookState(state);
+  return ref;
+}
+
+// 长条目 → 一行钩子；短条目或没有 hash 的条目返回空串（调用方保持原样）。
+function hookLineOf(entry, layer, body, { nowMs = Date.now(), max = 20 } = {}) {
+  const text = String(body || "");
+  if (text.length <= HOOK_MIN_CHARS) return "";
+  const ref = hookRefFor(entry, layer, nowMs);
+  if (!ref) return "";
+  const rawTitle = String((entry && (entry.keyword || entry.title || entry.brief)) || text).replace(/\s+/g, " ").trim();
+  const title = clip(rawTitle, max);
+  return `- ${ref} ｜ ${title} ｜ ${text.length}字`;
+}
+
+// 按 ref 取回全文，支持分页（page / limit 按字数切）。
+function locateByRef(refArg, opts = {}) {
+  const ref = String(refArg || "").trim().toUpperCase();
+  const state = readHookState();
+  const hit = state.byRef && state.byRef[ref] ? state.byRef[ref] : null;
+  if (!hit || !hit.hash) {
+    return `ref ${ref} 不存在：没有这个编号（钩子只对当天注入过的长条目生效）。改用 hash 或 keyword 定位。`;
+  }
+  const today = localDayKey(Date.now());
+  if (hit.day && hit.day !== today) {
+    return `ref ${ref} 已过期：它是 ${hit.day} 的编号，钩子每天重编。改用 hash（${String(hit.hash).slice(0, 12)}）或 keyword 定位。`;
+  }
+  const hash = String(hit.hash).toLowerCase();
+  let found = null;
+  for (const file of searchTargets("all")) {
+    if (!fs.existsSync(file)) continue;
+    const lines = readText(file).split(/\r?\n/);
+    for (let i = 0; i < lines.length; i += 1) {
+      if (!lines[i].trim()) continue;
+      const e = parseJsonlLine(lines[i]);
+      const h = String((e && e.hash) || "").toLowerCase();
+      if (h && (h === hash || (hash.length >= 8 && h.startsWith(hash)))) {
+        found = { file, line: i + 1, entry: e };
+        break;
+      }
+    }
+    if (found) break;
+  }
+  if (!found) return `ref ${ref} 指向的条目已不在库里（hash ${hash.slice(0, 12)}），可能被删或归档。`;
+  const entry = found.entry || {};
+  const body = String(entry.text || entry.meaning || entry.user || entry.assistant || entry.keyword || "");
+  const total = body.length;
+  const limit = Math.max(200, Math.min(8000, Math.floor(Number(opts.limit) || 2000)));
+  const page = Math.max(1, Math.floor(Number(opts.page) || 1));
+  const from = (page - 1) * limit;
+  const chunk = body.slice(from, from + limit);
+  const head = `${ref} ｜ ${rel(found.file)}:${found.line} ｜ 全文 ${total} 字 ｜ 第 ${page} 页（每页 ${limit} 字）`;
+  const lines = [head];
+  if (!total) {
+    lines.push("（这条没有正文，只有元数据；原始 JSONL 用 memory_locate hash=" + hash.slice(0, 12) + " 取）");
+  } else {
+    lines.push(chunk);
+    const next = from + limit < total ? page + 1 : 0;
+    lines.push(next ? `（还有 ${total - from - limit} 字：memory_locate ref=${ref} page=${next}）` : `（已到末尾）`);
+  }
+  return lines.join("\n");
+}
+
 function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {}) {
   // v0.42：先解析"当前用哪套参数"——activeProfile 指向 profiles 里的某一份，
   // 换人/换场景只需改 config.json 的 recall.activeProfile（下一轮生效，不用重启）。
@@ -2002,8 +2285,10 @@ function autoRegisterOpening(text, { source = "", nowMs = Date.now() } = {}) {
   try {
     const cfg = loadConfig();
     const op = cfg.opening || {};
-    if (op.enabled === false || op.autoRecord === false) return 0;
-    const items = extractDueItems(text, { nowMs, entities: dueEntities(), blockPatterns: op.blockPatterns });
+    // 2026-11-24：开关判据收进 opening-autorecord.shouldAutoRecord（默认 true=保持现状）
+    if (!shouldAutoRecord(cfg)) return 0;
+    // 2026-11-24：幕表的长度口径也走配置（limits 由 writeGuard.maxChars 生成）
+    const items = extractDueItems(text, { nowMs, entities: dueEntities(), blockPatterns: op.blockPatterns, limits: openingLimitsOf() });
     if (!items.length) return 0;
     let rows = [];
     try { rows = readOpeningRows(); } catch { rows = []; }
@@ -2121,6 +2406,78 @@ function ensureOpeningLunarRows({ persist = true, nowMs = Date.now() } = {}) {
   return { added: added.length, pruned };
 }
 
+// v0.55（2026-11-28 丹阳）：幕表「今日」——传统节日 / 24 节气 / 自定义节日。默认开，设置可关。
+// 农历走 ICU 中文历（Intl en-u-ca-chinese，不用内嵌历表）；节气用 Meeus 太阳视黄经，误差 <1 天；
+// 自定义节日走开幕表：label 以「节日」开头、按年（yearly）或农历（lunar）重复的那几条。
+const FESTIVAL_TERMS = ['春分','清明','谷雨','立夏','小满','芒种','夏至','小暑','大暑','立秋','处暑','白露','秋分','寒露','霜降','立冬','小雪','大雪','冬至','小寒','大寒','立春','雨水','惊蛰'];
+function solarLongitudeApp(jd) {
+  const T = (jd - 2451545.0) / 36525;
+  const L0 = 280.46646 + 36000.76983 * T + 0.0003032 * T * T;
+  const M = ((357.52911 + 35999.05029 * T - 0.0001537 * T * T) * Math.PI) / 180;
+  const C = (1.914602 - 0.004817 * T - 0.000014 * T * T) * Math.sin(M) + (0.019993 - 0.000101 * T) * Math.sin(2 * M) + 0.000289 * Math.sin(3 * M);
+  const om = ((125.04 - 1934.136 * T) * Math.PI) / 180;
+  const lam = L0 + C - 0.00569 - 0.00478 * Math.sin(om);
+  return ((lam % 360) + 360) % 360;
+}
+function solarTermOn(ymd) {
+  try {
+    const a = solarLongitudeApp(Date.parse(ymd + 'T00:00:00+08:00') / 86400000 + 2440587.5);
+    const b = solarLongitudeApp(Date.parse(ymd + 'T23:59:59+08:00') / 86400000 + 2440587.5);
+    const ia = Math.floor(a / 15);
+    const ib = Math.floor(b / 15);
+    return ia === ib ? '' : FESTIVAL_TERMS[((ib % 24) + 24) % 24];
+  } catch { return ''; }
+}
+function lunarOf(dateObj) {
+  try {
+    const parts = new Intl.DateTimeFormat('en-u-ca-chinese', { month: 'numeric', day: 'numeric', timeZone: 'Asia/Shanghai' }).formatToParts(dateObj);
+    const m = (parts.find((x) => x.type === 'month') || {}).value || '';
+    const d = (parts.find((x) => x.type === 'day') || {}).value || '';
+    const mi = parseInt(m, 10);
+    const di = parseInt(d, 10);
+    if (!Number.isFinite(mi) || !Number.isFinite(di)) return null;
+    return { month: mi, day: di, leap: /bis/i.test(String(m)) };
+  } catch { return null; }
+}
+function todayFestivalLine(cfg, nowMs = Date.now()) {
+  if (cfg && cfg.inject && cfg.inject.festivals === false) return '';
+  const pad = (n) => String(n).padStart(2, '0');
+  const d = new Date(nowMs);
+  const ymd = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
+  const names = [];
+  const lt = lunarOf(d);
+  const LUNAR_FEST = { '1-1': '春节', '1-15': '元宵', '5-5': '端午', '8-15': '中秋', '9-9': '重阳' };
+  if (lt && !lt.leap) {
+    const f = LUNAR_FEST[lt.month + '-' + lt.day];
+    if (f) names.push(f);
+  }
+  const tmr = lunarOf(new Date(nowMs + 86400000));
+  if (tmr && !tmr.leap && tmr.month === 1 && tmr.day === 1) names.push('除夕');
+  const term = solarTermOn(ymd);
+  if (term && names.indexOf(term) < 0) names.push(term);
+  try {
+    for (const r of readOpeningRows()) {
+      if (!r || r.voided) continue;
+      const lbl = String(r.label || '').trim();
+      if (!/^节日/.test(lbl)) continue;
+      const nm = lbl.replace(/^节日[·:：\s]*/, '').trim();
+      if (!nm) continue;
+      if (r.lunar) {
+        const mm = String(r.lunar).split('-');
+        if (lt && !lt.leap && parseInt(mm[0], 10) === lt.month && parseInt(mm[1], 10) === lt.day) names.push(nm);
+      } else if (r.repeat === 'yearly' && r.date) {
+        if (String(r.date).slice(5) === ymd.slice(5)) names.push(nm);
+      }
+    }
+  } catch { /* 自定义节日读失败不影响内置 */ }
+  const uniq = names.filter((x, i) => x && names.indexOf(x) === i);
+  return uniq.length ? '今日：' + uniq.join(' / ') : '';
+}
+function festivalView() {
+  const cfg = loadConfig();
+  const off = !!(cfg && cfg.inject && cfg.inject.festivals === false);
+  return { ok: true, enabled: !off, today: todayFestivalLine(cfg) };
+}
 function buildOpeningInjection(cfg, { nowMs = Date.now(), persist = true } = {}) {
   const opt = Object.assign({ enabled: true, lookaheadDays: 7, maxItems: 5 }, cfg?.opening || {});
   if (opt.enabled === false) return "";
@@ -2427,6 +2784,60 @@ function buildRelationCue(userText) {
   return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_search 查（不整层注入）。";
 }
 
+// 2026-11-25 丹阳：流程提醒类笔记绑定工具（方案 A —— 按会话可用工具触发，不按每轮实际调用）
+// 用法：memory_write 时给 tools:["run_code","edit"]；命中时才注入，一个会话只出现一次。
+const TOOL_NOTE_MAX = 6;
+const TOOL_NOTE_LINE_MAX = 200;
+function clampToolsList(raw) {
+  const arr = Array.isArray(raw) ? raw : String(raw || "").split(/[,，、\s]+/);
+  const out = [];
+  for (const x of arr) {
+    const t = String(x || "").trim().toLowerCase().slice(0, 40);
+    if (t && !out.includes(t)) out.push(t);
+    if (out.length >= TOOL_NOTE_MAX) break;
+  }
+  return out;
+}
+// 会话可用工具清单：优先插件运行时（ctx.tools.schemas()）；拿不到才用配置兜底。
+// 以后拿到真实清单就换掉 cfg.recall.availableTools 这条路，别伪造清单。
+function availableToolNames(ctx, cfg = {}) {
+  let names = [];
+  try {
+    const list = ctx && ctx.tools && typeof ctx.tools.schemas === "function" ? ctx.tools.schemas() : null;
+    if (Array.isArray(list)) names = list.map((s) => String((s && s.name) || "").toLowerCase()).filter(Boolean);
+  } catch {}
+  if (!names.length) {
+    const fb = cfg && cfg.recall && Array.isArray(cfg.recall.availableTools) ? cfg.recall.availableTools : [];
+    names = fb.map((x) => String(x || "").trim().toLowerCase()).filter(Boolean);
+  }
+  return names;
+}
+function toolMatchOf(names, want) {
+  const w = String(want || "").trim().toLowerCase();
+  if (!w) return false;
+  return names.some((n) => n === w || n.startsWith(w));
+}
+function buildToolNotesInjection(cfg = {}, toolNames = []) {
+  const names = (Array.isArray(toolNames) ? toolNames : []).map((x) => String(x || "").toLowerCase()).filter(Boolean);
+  if (!names.length) return "";
+  const picked = [];
+  const scan = (file, render) => {
+    let rows = [];
+    try { rows = readJsonl(file); } catch { return; }
+    for (const r of rows) {
+      if (!r || r.voided || !Array.isArray(r.tools) || !r.tools.length) continue;
+      if (!r.tools.some((t) => toolMatchOf(names, t))) continue;
+      const line = String(render(r) || "").replace(/\s+/g, " ").trim().slice(0, TOOL_NOTE_LINE_MAX);
+      if (line && !picked.includes(line)) picked.push(line);
+    }
+  };
+  scan(PATHS.notes, (r) => r.text);
+  scan(PATHS.relations, (r) => `${r.keyword || ""}：${r.meaning || ""}`);
+  if (!picked.length) return "";
+  const lines = picked.slice(0, TOOL_NOTE_MAX).map((x) => "· " + x);
+  return ["【流程提醒】下面几条是跟本次可用工具绑定的流程（按工具触发，一个会话只出现一次）：", ...lines, "不相关可以忽略。"].join("\n");
+}
+
 function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
   const total = Math.max(200, Number(cfg?.inject?.maxChars) || DEFAULT_INJECT_MAX);
   // 核心记忆先占预算，剩下的才给「人设+关系+笔记+日记」——避免开了核心卡，注入总量变长
@@ -2489,10 +2900,28 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
     .filter((n) => !suppressed.has(String(n?.hash || "")) && !n?.voided && !isWorkLog(n) && !(excludeNotes && excludeNotes.has(String(n?.hash || ""))))
     .slice(-6);
   if (notes.length && want("notes")) {
+    // 2026-11-25：开 hooks 时，超过 300 字的笔记只占一行钩子，正文用 memory_locate ref= 取。
+    const useHooks = !compact && hooksEnabled(cfg);
+    const hookRefs = [];
+    const notePieces = [];
+    for (const n of (compact ? notes.slice(0, 2) : notes)) {
+      const text = String(n?.text || "");
+      const hook = useHooks ? hookLineOf(n, "note", text) : "";
+      if (hook) {
+        const m = hook.match(/^- (\S+) ｜/);
+        if (m) hookRefs.push(m[1]);
+        notePieces.push(hook);
+      } else {
+        notePieces.push(compact ? clip(text, 40) : text);
+      }
+    }
     const noteBody = compact
-      ? notes.slice(0, 2).map((n) => clip(n.text, 40)).join("；")
-      : clip(notes.map((n) => n.text).join("；"), primary === "learning" ? 420 : 320);
+      ? notePieces.join("；")
+      : clip(notePieces.join("；"), primary === "learning" ? 420 : 320);
     parts.push(`【最近笔记】${noteBody}`);
+    if (hookRefs.filter(Boolean).length) {
+      parts.push(`（笔记正文用 memory_locate ${hookRefs.filter(Boolean).map((r) => "ref=" + r).join(" / ")} 取回）`);
+    }
   }
 
   // v0.23：工作取向时把最近一条便签（工作交接/待办）提前给出来，别让模型抓瞎
@@ -2552,12 +2981,54 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
 
 
 // v0.26：把配置里的 {provider, model} 解析成路由；缺字段就当没配（不猜、不半截生效）
+// 2026-11-26：路由支持「直连 OpenAI 兼容端点」——provider 可以是 "local"/"ollama"/任意名字，
+// 只要给了 baseUrl，就不经过宿主 llm 服务，插件自己 HTTP 调（本地 llama.cpp / Ollama / 自建网关都行）。
 function modelRouteOf(value) {
   if (!value || typeof value !== "object") return null;
   const provider = String(value.provider || "").trim();
   const model = String(value.model || "").trim();
   if (!provider || !model) return null;
+  const rawBase = String(value.baseUrl || value.endpoint || "").trim();
+  const baseUrl = rawBase || (provider === "ollama" ? "http://127.0.0.1:11434/v1" : provider === "local" ? "http://127.0.0.1:11435/v1" : "");
+  if (baseUrl) {
+    return {
+      provider,
+      model,
+      direct: { baseUrl: baseUrl.replace(/\/+$/, ""), model, apiKey: String(value.apiKey || "").trim() },
+    };
+  }
   return { provider, model };
+}
+
+// 直连一次 chat/completions；失败抛错，由调用方决定是否回退宿主模型
+async function directChatOnce({ baseUrl, model, apiKey }, prompt, { maxTokens = 600, timeoutMs = 20000 } = {}) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), Math.max(3000, Number(timeoutMs) || 20000));
+  try {
+    const res = await fetch(baseUrl + "/chat/completions", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        ...(apiKey ? { Authorization: "Bearer " + apiKey } : {}),
+      },
+      body: JSON.stringify({
+        model,
+        messages: [{ role: "user", content: prompt }],
+        max_tokens: Math.max(120, Number(maxTokens) || 600),
+        temperature: 0,
+        stream: false,
+        chat_template_kwargs: { enable_thinking: false },
+      }),
+      signal: controller.signal,
+    });
+    if (!res.ok) throw new Error("HTTP " + res.status + " " + (await res.text()).slice(0, 120));
+    const json = await res.json();
+    const text = String(json?.choices?.[0]?.message?.content || "").trim();
+    if (!text) throw new Error("直连模型返回空正文");
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function trimToBudget(text, maxChars) {
@@ -2879,6 +3350,30 @@ function pruneOldWorkArchives(dir, keep, justWritten = "") {
   return removed;
 }
 
+// 2026-11-28：跨进程备份锁——同一时刻只允许一个实例写快照。
+// 起因：22:02 多次重启，同一秒里 4 个实例各自起了一次自动备份（state 里留下 -3 后缀），
+// 之后那份快照在磁盘上消失。这里加锁 + 同秒跳过，从源头避免并发写同一个目录。
+const BACKUP_LOCK_MAX_AGE_MS = 30 * 60 * 1000;
+function acquireBackupLock(dir) {
+  const lock = path.join(dir, '.backup.lock');
+  try {
+    const st = fs.statSync(lock);
+    if (Date.now() - st.mtimeMs < BACKUP_LOCK_MAX_AGE_MS) return null;
+    fs.rmSync(lock, { force: true }); // 过期锁（崩溃残留）允许接管
+  } catch { /* 没有锁文件 */ }
+  try {
+    const fd = fs.openSync(lock, 'wx');
+    fs.writeSync(fd, JSON.stringify({ pid: process.pid, at: nowISO() }));
+    fs.closeSync(fd);
+    return lock;
+  } catch {
+    return null;
+  }
+}
+function releaseBackupLock(lock) {
+  if (!lock) return;
+  try { fs.rmSync(lock, { force: true }); } catch { /* 忽略 */ }
+}
 function backupNow(reason, options = {}) {
   const cfg = loadConfig();
   const backup = cfg.backup || {};
@@ -2896,12 +3391,17 @@ function backupNow(reason, options = {}) {
     return skip;
   }
 
+  const lock = acquireBackupLock(dir);
+  if (!lock) {
+    diag('备份跳过：另一个实例正在备份（.backup.lock 还在）');
+    return '备份跳过：另一个实例正在备份';
+  }
   backupInFlight = true;
   try {
     // 注意：不能留下结尾的 "."（Windows 对带尾点的目录名处理异常）
     const stamp = new Date().toISOString().slice(0, 19).replace(/[-:T]/g, "");
     let dest = path.join(dir, `snapshot-${stamp}`);
-    // 同一秒内重复触发时加序号，绝不覆盖旧快照
+    // 同一秒内重复触发时加序号，绝不覆盖旧快照（并发由上面的 .backup.lock 挡，这里只处理串行撞名）
     let seq = 1;
     while (fs.existsSync(dest)) {
       dest = path.join(dir, `snapshot-${stamp}-${seq}`);
@@ -2978,11 +3478,13 @@ function backupNow(reason, options = {}) {
     const removed = pruneOldSnapshots(dir, keepDays);
     const tail = removed ? `，清理 ${removed} 个过期快照（保留 ${keepDays} 天）` : "";
     log("info", `备份完成（${reason || "manual"}）→ ${dest}${tail}${workTail}`);
+    diag(`备份完成（${reason || "manual"}）→ ${path.basename(dest)}${tail}`);
     return `备份完成：${dest}${tail}${workTail}${resolved.note ? `（${resolved.note}）` : ""}`;
   } catch (err) {
     log("warn", `备份失败：${err?.message || err}`);
     return `备份失败：${err?.message || err}`;
   } finally {
+    releaseBackupLock(lock);
     backupInFlight = false;
   }
 }
@@ -3106,6 +3608,58 @@ function updateRequestIsLoopback(req) {
   } catch { return false; }
 }
 
+// 2026-11-25：面板接口统一来源校验（市场维护者 fkysly 在条目简介里公开披露的缺口——
+// 路由 /dsh-puppet-memory-api 原先只验 Host 是否回环，任意网页都能向 127.0.0.1 发请求）。
+// 规则：
+//   ① Host 必须是回环字面量（带端口可以）；缺失按兼容放行（本机 CLI / 无 Host 的隧道）。
+//      ← 防 DNS rebinding：evil.example 解析到 127.0.0.1 时 Host 仍是 evil.example
+//   ② Origin 缺失 → 放行（curl / 本机 CLI 不带 Origin）
+//      Origin 存在 → 必须与本请求 Host 同源（http/https + host:port 全等）；"null" 一律拒
+//   ③ 响应不加 Access-Control-Allow-Origin（读也不给跨站读 body）
+// 2026-11-26（市场维护者 fkysly 指出）：面板路由应接 DSH 自己的连接准入检查，
+// 而不只是 Host/Origin 自检。宿主注入 requestRejection 时先用它；没有就退回本地校验。
+let connectionTrustOf = null;
+
+// 测试与宿主注入用：传函数接上 DSH 准入检查，传 null 断开
+function setConnectionTrust(fn) {
+  connectionTrustOf = typeof fn === "function" ? fn : null;
+}
+
+function panelGuard(req) {
+  if (typeof connectionTrustOf === "function") {
+    try {
+      const rejection = connectionTrustOf(req);
+      if (typeof rejection === "number") {
+        return { ok: false, status: rejection, error: "拒绝：未通过 DSH 连接准入检查（凭据 / Peer）" };
+      }
+    } catch {
+      /* 宿主实现异常时不阻断本地校验 */
+    }
+  }
+  const rawHost = String((req && req.headers && req.headers.host) || "");
+  if (rawHost) {
+    const name = rawHost.startsWith("[") ? rawHost.slice(0, rawHost.indexOf("]") + 1) : rawHost.split(":")[0];
+    if (!LOOPBACK_HOSTS.has(name.toLowerCase())) {
+      return { ok: false, status: 403, error: "拒绝：Host 不是本机回环地址（防 DNS rebinding）" };
+    }
+  }
+  const origin = req && req.headers ? req.headers.origin : undefined;
+  if (origin === undefined) return { ok: true };
+  if (typeof origin !== "string" || !origin || origin === "null") {
+    return { ok: false, status: 403, error: "拒绝：Origin 不可用于本机接口（null / 非法值）" };
+  }
+  let url;
+  try { url = new URL(origin); } catch { return { ok: false, status: 403, error: "拒绝：Origin 不是合法 URL" }; }
+  const protocol = req.socket && req.socket.encrypted ? "https:" : "http:";
+  if (url.protocol !== protocol) return { ok: false, status: 403, error: "拒绝：Origin 协议与本请求不一致" };
+  if (url.origin !== origin) return { ok: false, status: 403, error: "拒绝：Origin 不是纯来源（带路径或附加部分）" };
+  const host = String((req && req.headers && req.headers.host) || "").toLowerCase();
+  if (host && url.host.toLowerCase() !== host) {
+    return { ok: false, status: 403, error: "拒绝：Origin 与本请求 Host 不同源（跨站调用）" };
+  }
+  return { ok: true };
+}
+
 // 数一数备份目录里有多少快照、最新的是哪份（备份盘不在线时返回 0）
 function backupSnapshotStats(dir) {
   let snapshots = 0;
@@ -3226,6 +3780,34 @@ function updateCuePrompt(body = {}) {
     ? `取词器已开（${cfg.cueprompt.mode}）：下一轮起照常取词`
     : "取词器已关：下一轮起完全不启动——不取词、不判读、不调模型";
   return { ok: true, ...cuepromptView(), message };
+}
+
+// 2026-11-24：幕表面板开关（autoRecord）。判据仍在 opening-autorecord.shouldAutoRecord，这里只负责读/写配置，
+// 面板加个入口——之前只有 config.opening.autoRecord，没有 UI，等于改了也看不见。
+function openingAutoRecordView(cfg = null) {
+  const c = cfg || loadConfig();
+  const op = { ...defaultConfig().opening, ...((c && c.opening) || {}) };
+  return {
+    ok: true,
+    autoRecord: op.autoRecord !== false,
+    enabled: op.enabled !== false,
+    count: readOpeningRows().length,
+  };
+}
+
+function updateOpeningAutoRecord(body = {}) {
+  const patch = body && typeof body === "object" ? body : {};
+  if (patch.autoRecord === undefined) return { ok: false, error: "autoRecord 必填（true / false）" };
+  const cfg = loadConfig();
+  cfg.opening = { ...defaultConfig().opening, ...(cfg.opening || {}), autoRecord: Boolean(patch.autoRecord) };
+  saveConfig(cfg);
+  diag(`面板：幕表自动登记 ${cfg.opening.autoRecord ? "开" : "关"}`);
+  return {
+    ...openingAutoRecordView(cfg),
+    message: cfg.opening.autoRecord
+      ? "自动登记已开：说话里带时间锚的事项会自动进幕表"
+      : "自动登记已关：只有 memory_opening add 才写得进来",
+  };
 }
 
 // 设置页保存：只认白名单字段，逐项校验，非法输入整次拒绝（不写半份配置）
@@ -3619,6 +4201,119 @@ function qqInPeak(settings, when = new Date()) {
   return false;
 }
 
+// ---- 记忆查看（A，2026-11-27 丹阳）：把「记了什么」摊开给人看，可看、可删 ----
+const BROWSE_TYPES = {
+  wiki: () => readJsonl(PATHS.wiki).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'wiki', id: e.id || e.hash, ts: e.ts, title: e.subject || '（无主体）', text: e.text || '', meta: e.source ? '出处：' + e.source : '', canDelete: true })),
+  events: () => readJsonl(PATHS.events).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'events', id: e.hash || e.id, ts: e.ts, title: e.subject || e.topic || '（无主题）', text: e.text || e.what || '', meta: e.source || '', canDelete: true })),
+  records: () => latestRecordRows().map((r) => ({ voided: !!r.voided, type: 'records', id: r.hash, ts: r.ts, title: `${r.sub} ｜ ${r.attr}`, text: String(r.value || ''), meta: r.source || '', canDelete: true })),
+  notes: () => readJsonl(PATHS.notes).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'notes', id: e.hash, ts: e.ts, title: e.title || e.label || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true })),
+  relations: () => readJsonl(PATHS.relations).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title: e.person || e.title || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true })),
+  sayings: () => readJsonl(PATHS.sayings).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'sayings', id: e.hash, ts: e.ts, title: e.term || e.title || (e.text || '').slice(0, 30), text: e.text || e.meaning || '', meta: e.source || '', canDelete: true })),
+  memo: () => readJsonl(PATHS.memo).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'memo', id: e.hash, ts: e.ts, title: (e.text || '').slice(0, 30), text: e.text || '', meta: '', canDelete: true })),
+};
+
+function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, month = '') {
+  const want = String(type || 'all');
+  const onlyVoid = want === 'voided';
+  const needle = String(q || '').trim().toLowerCase();
+  const monthWant = String(month || '').trim();
+  const months = {};
+  const voidMonths = {};
+  const out = [];
+  const voids = [];
+  const countVoided = () => {
+    let n = 0;
+    for (const nm of Object.keys(BROWSE_TYPES)) {
+      let rows = [];
+      try { rows = BROWSE_TYPES[nm](); } catch { rows = []; }
+      for (const r of rows) {
+        if (!r || !r.voided) continue;
+        if (r.text != null && /^\s*$/.test(r.text) && /^\s*$/.test(String(r.title || ''))) continue;
+        if (needle && !(`${r.title || ''} ${r.text || ''} ${r.meta || ''}`.toLowerCase().includes(needle))) continue;
+        n += 1;
+      }
+    }
+    return n;
+  };
+  const names = (want === 'all' || onlyVoid) ? Object.keys(BROWSE_TYPES) : (BROWSE_TYPES[want] ? [want] : []);
+  for (const name of names) {
+    let rows = [];
+    try { rows = BROWSE_TYPES[name](); } catch { rows = []; }
+    for (const r of rows) {
+      if (r && r.text != null && /^\s*$/.test(r.text) && /^\s*$/.test(String(r.title || ''))) continue;
+      if (needle && !(`${r.title || ''} ${r.text || ''} ${r.meta || ''}`.toLowerCase().includes(needle))) continue;
+      const ym = String(r.ts || '').slice(0, 7);
+      if (r && r.voided) { voids.push(r); if (ym) voidMonths[ym] = (voidMonths[ym] || 0) + 1; continue; }
+      if (ym) months[ym] = (months[ym] || 0) + 1;
+      if (monthWant && ym !== monthWant) continue;
+      out.push(r);
+    }
+  }
+  out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  const counts = {};
+  for (const r of out) counts[r.type] = (counts[r.type] || 0) + 1;
+  const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
+  voids.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  const voidedTotal = (want === 'all' || onlyVoid) ? voids.length : countVoided();
+  if (onlyVoid) {
+    const shown = monthWant ? voids.filter((r) => String(r.ts || '').slice(0, 7) === monthWant) : voids;
+    return { ok: true, total: shown.length, counts: { voided: voids.length }, months: voidMonths, items: shown.slice(0, cap), voided: [], voidedTotal };
+  }
+  return { ok: true, total: out.length, counts, months, items: out.slice(0, cap), voided: [], voidedTotal };
+}
+
+
+function browseRestore(type, id) {
+  const t = String(type || '').trim();
+  const want = String(id || '').trim();
+  if (!want) return { ok: false, error: '缺 id' };
+  if (t === 'records') return { ok: true, message: unvoidRecord(want) };
+  const layerOf = { notes: 'behavior', relations: 'behavior', sayings: 'deep', memo: 'memo' };
+  if (layerOf[t]) return { ok: true, message: voidMemory({ action: 'unvoid', hash: want, layer: layerOf[t] }) };
+  const file = t === 'wiki' ? PATHS.wiki : t === 'events' ? PATHS.events : null;
+  if (!file) return { ok: false, error: '这类条目暂不支持从面板恢复' };
+  const rows = readJsonl(file);
+  let hit = null;
+  const next = rows.map((r) => {
+    const rid = String(r.id || r.hash || '');
+    if (!rid || !rid.startsWith(want)) return r;
+    if (!r.voided) return r;
+    hit = r;
+    const rest = { ...r };
+    delete rest.voided;
+    delete rest.voidReason;
+    delete rest.voidAt;
+    return rest;
+  });
+  if (!hit) return { ok: false, error: '没找到标废的这条' };
+  writeJsonl(file, next);
+  return { ok: true, message: '已恢复：' + (hit.subject || hit.id || want) };
+}
+
+function browseVoid(type, id, reason) {
+  const t = String(type || '').trim();
+  const want = String(id || '').trim();
+  const why = String(reason || '').trim();
+  if (!want) return { ok: false, error: '缺 id' };
+  if (!why) return { ok: false, error: '标废必须给原因（以后能查回来）' };
+  if (t === 'records') return { ok: true, message: voidRecord(want, why) };
+  const layerOf = { notes: 'behavior', relations: 'behavior', sayings: 'deep', memo: 'memo' };
+  if (layerOf[t]) return { ok: true, message: voidMemory({ hash: want, reason: why, layer: layerOf[t] }) };
+  // 认识页 / 事件册：自己的文件，按 id 标废（不删行，可追溯）
+  const file = t === 'wiki' ? PATHS.wiki : t === 'events' ? PATHS.events : null;
+  if (!file) return { ok: false, error: '这类条目暂不支持从这里标废' };
+  const rows = readJsonl(file);
+  let hit = null;
+  const next = rows.map((r) => {
+    const rid = String(r.id || r.hash || '');
+    if (!rid || !rid.startsWith(want)) return r;
+    if (!hit) hit = r;
+    return { ...r, voided: true, voidReason: clip(why, 120), voidAt: nowISO() };
+  });
+  if (!hit) return { ok: false, error: '没找到这条（可能已被标废）' };
+  writeJsonl(file, next);
+  return { ok: true, message: `已标废：${hit.subject || hit.id || want}` };
+}
 function qqWatchView() {
   const settings = readQqWatchSettings();
   const peak = Boolean(settings.peakHalf) && qqInPeak(settings);
@@ -3667,6 +4362,9 @@ function registerBackupApi(service) {
   const handler = async (req, res) => {
     try {
       if (!hostIsLoopback(req)) return sendJson(res, { ok: false, error: "拒绝：只接受本机（回环地址）请求" }, 403);
+      // 2026-11-25：统一来源校验（所有 action 生效，含只读 GET）
+      const guard = panelGuard(req);
+      if (!guard.ok) return sendJson(res, { ok: false, error: guard.error }, guard.status);
       const url = new URL(req.url || "/", "http://localhost");
       const action = url.searchParams.get("action") || "status";
       if (["update-state", "update-configure", "update-check"].includes(action) && !updateRequestIsLoopback(req)) {
@@ -3691,6 +4389,12 @@ function registerBackupApi(service) {
         if (action === "duty-board") return sendJson(res, dutyBoardData());
         if (action === "features") return sendJson(res, featuresView());
         if (action === "overview") return sendJson(res, memoryOverview());
+        if (action === "browse") {
+          const bq = url.searchParams.get("q") || "";
+          const bmonth = url.searchParams.get("month") || "";
+          if (url.searchParams.get("deep") === "1") return sendJson(res, deepRecallItems(bq, Number(url.searchParams.get("limit") || 50), 3, bmonth));
+          return sendJson(res, browseItems(url.searchParams.get("type") || "all", bq, Number(url.searchParams.get("limit") || 200), url.searchParams.get("voided") === "1", bmonth));
+        }
         if (action === "now") return sendJson(res, nowView());
         if (action === "update-state") return sendJson(res, { ok: true, repo: UPDATE_REPO, ...updateChecker.state() });
         if (action === "persona-hint") return sendJson(res, { ok: true, personaHint: memoryOverview().personaHint });
@@ -3717,6 +4421,9 @@ function registerBackupApi(service) {
         // 2026-11-23：客户端 callApi('recall-view') 走的是 GET，宿主原来只在 POST 分支处理，
         // 面板因此显示「未知 action：recall-view」、开关也画不出来。这里补一条 GET。
         if (action === "recall-view") return sendJson(res, recallView());
+        // 2026-11-24：客户端读幕表开关走 GET，只写在 POST 分支会让面板显示「未知 action」
+        if (action === "opening-view") return sendJson(res, openingAutoRecordView());
+        if (action === "festival-view") return sendJson(res, festivalView());
         return sendJson(res, { ok: false, error: `未知 action：${action}` }, 404);
       }
       if (req.method !== "POST") return sendJson(res, { ok: false, error: "只支持 GET / POST" }, 405);
@@ -3729,6 +4436,14 @@ function registerBackupApi(service) {
         if (result.ok) return sendJson(res, { ok: true, message: result.message, candidate: result.candidate, ...factCandidateStats() }, 200);
         const missing = /没有这条/.test(String(result.error || ""));
         return sendJson(res, { ok: false, error: result.error }, missing ? 404 : 400);
+      }
+      if (action === "browse-restore") {
+        const r3 = browseRestore(String(body.type || ""), String(body.id || ""));
+        return sendJson(res, r3, r3.ok ? 200 : 400);
+      }
+      if (action === "browse-void") {
+        const r2 = browseVoid(String(body.type || ""), String(body.id || ""), String(body.reason || ""));
+        return sendJson(res, r2, r2.ok ? 200 : 400);
       }
       if (action === "opening-update") {
         const r = openingUpdate(body || {});
@@ -3812,6 +4527,19 @@ function registerBackupApi(service) {
       }
       if (action === "save-autosummary") {
         const result = updateAutoSummaryPolicy(body);
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (action === "opening-view") return sendJson(res, openingAutoRecordView());
+      if (action === "save-festival") {
+        const cfg = loadConfig();
+        const inject = Object.assign({}, (cfg && cfg.inject) || {});
+        inject.festivals = !(body && body.enabled === false);
+        cfg.inject = inject;
+        saveConfig(cfg);
+        return sendJson(res, { ok: true, enabled: inject.festivals, today: todayFestivalLine(cfg) });
+      }
+      if (action === "save-opening") {
+        const result = updateOpeningAutoRecord(body);
         return sendJson(res, result, result.ok ? 200 : 400);
       }
       if (action === "backup") {
@@ -3988,7 +4716,8 @@ function queueNonWork(sessionId, userText, tools = []) {
   for (const text of collectNonWorkTurns(userText)) {
     // 2026-11-21 丹阳：「太长的超过 200 字，不算约定记录」——整段粘贴（小说、相声、资料）
     // 塞进来只会变成一堆永远判不完的垃圾，采集这一步就挡掉。
-    if (String(text).length > 200) continue;
+    // 2026-11-24：上限与「不记录原则」都走 guardWrite（长度键 writeGuard.maxChars.agreement，默认仍是 200）。
+    if (!guardWrite({ kind: "agreement", text }).ok) continue;
     if (!rows.some((r) => r.text === text)) rows.push({ at: new Date().toISOString(), text });
   }
   if (rows.length) inboxPending.set(sessionId, rows.slice(-80));
@@ -4308,6 +5037,8 @@ function searchTargets(layer) {
   const behavior = [
     PATHS.persona,
     PATHS.relations,
+    PATHS.events,
+    PATHS.wiki,
     PATHS.notes,
     ...dirJsonl(PATHS.diaryDir),
   ];
@@ -5154,7 +5885,10 @@ function formatSearchHit(doc, srcIdx) {
   const voidMark = entry?.voided ? `〔已标废：${clip(String(entry.voided.reason || ""), 40)}${supMark}〕` : "";
   // v0.37（B-74）：已结束的条目照样能查回，但必须标出来——「真但过期」不是「假的」
   const endedMark = doc.ended ? `〔已结束：${clip(String(doc.ended.reason || ""), 30)}${doc.ended.at ? ` · ${String(doc.ended.at).slice(0, 10)}` : ""}〕` : "";
-  return `${where}:${doc.lineNo}  ${endedMark}${voidMark}${statePrefixOf(entry)}${clip(displayTextOf(entry), 300)}${hs}${suffix}${provenance ? `  ${provenance}` : ""}`;
+  // 2026-11-25 关系往来：主册命中时附最近几条往来（副册只给摘要行，不整篇注入）
+  const ledgerTail = entry?.ledger ? ledgerTailLines(entry, LEDGER_TAIL_SHOWN) : [];
+  const ledgerPart = ledgerTail.length ? `\n    ${ledgerLabelOf(entry)}： ${ledgerTail.join(" ｜ ")}` : "";
+  return `${where}:${doc.lineNo}  ${endedMark}${voidMark}${statePrefixOf(entry)}${clip(displayTextOf(entry), 300)}${hs}${suffix}${provenance ? `  ${provenance}` : ""}${ledgerPart}`;
 }
 
 // v0.37（B-77）：规则册实例。模块级单例，apply 里复用同一份，检索/工具都走它。
@@ -5167,7 +5901,12 @@ function rulesForSearch() {
 // v0.40（B-97）授权索引：只读派生，不拦任何动作
 let grantsSingleton = null;
 function grantsForSearch() {
-  if (!grantsSingleton) grantsSingleton = createGrants({ memDir: MEM_DIR });
+  // 2026-11-24：share 是否只认强出处，跟 writeGuard.requireStrongForShare 走；配置变了就重建引擎。
+  const strong = writeGuardOf().requireStrongForShare !== false;
+  if (!grantsSingleton || grantsSingleton.requireStrongForShare !== strong) {
+    grantsSingleton = createGrants({ memDir: MEM_DIR, requireStrongForShare: strong });
+    grantsSingleton.requireStrongForShare = strong;
+  }
   return grantsSingleton;
 }
 
@@ -5227,7 +5966,7 @@ function conflictLayer() {
   return conflictSingleton;
 }
 
-const SEARCH_LAYERS = ["behavior", "diary", "deep", "array", "user", "memo"];
+const SEARCH_LAYERS = ["behavior", "diary", "deep", "array", "user", "memo", "raw"];
 const SEARCH_STATUS = ["done", "failed", "heard"];
 
 /** 解析 YYYY-MM-DD / ISO 成毫秒；endOfDay=true 时补到当天 23:59:59.999（本机时区） */
@@ -5244,6 +5983,113 @@ function parseTimeBound(value, endOfDay = false) {
   }
   const t = Date.parse(raw);
   return Number.isNaN(t) ? NaN : t;
+}
+
+/** 深度回想的条目版（面板用）：返回命中窗口 + 结局，结构与 browse 的 items 对齐 */
+function deepRecallItems(query, limit = 20, windowSize = 3, month = '') {
+  const tokens = String(query || "").toLowerCase().split(/[\s,，、;；|/]+/).filter(Boolean);
+  if (!tokens.length) return { ok: true, deep: true, total: 0, counts: {}, items: [] };
+  const dir = PATHS.diaryDir;
+  let files = [];
+  try { files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort().slice(-3); } catch { files = []; }
+  const bySession = new Map();
+  for (const f of files) {
+    for (const row of readJsonl(path.join(dir, f))) {
+      if (!row || row.kind !== "turn" || !row.user) continue;
+      const sid = String(row.session || "unknown");
+      if (!bySession.has(sid)) bySession.set(sid, []);
+      bySession.get(sid).push(row);
+    }
+  }
+  const hits = [];
+  for (const [sid, rows] of bySession) {
+    rows.sort((a, b) => String(a.ts || "").localeCompare(String(b.ts || "")));
+    let lastEnd = -1;
+    for (let i = 0; i + windowSize <= rows.length; i += 1) {
+      const seg = rows.slice(i, i + windowSize);
+      const text = seg.map((r) => String(r.user) + " " + String(r.assistant || "")).join(" ");
+      const low = text.toLowerCase();
+      if (!tokens.every((t) => low.includes(t))) continue;
+      if (i <= lastEnd) continue;
+      lastEnd = i + windowSize - 1;
+      const pos = low.indexOf(tokens[0]);
+      const start = Math.max(0, pos - 50);
+      const snippet = (start > 0 ? "…" : "") + text.slice(start, pos + 90).replace(/\s+/g, " ") + "…";
+      const next = rows[i + windowSize] || null;
+      hits.push({ sid, ts: String(seg[0].ts || ""), snippet, next });
+    }
+  }
+  hits.sort((a, b) => String(b.ts).localeCompare(String(a.ts)));
+  const months = {};
+  for (const h of hits) { const ym = String(h.ts || '').slice(0, 7); if (ym) months[ym] = (months[ym] || 0) + 1; }
+  const monthWant = String(month || '').trim();
+  const kept = monthWant ? hits.filter((h) => String(h.ts || '').slice(0, 7) === monthWant) : hits;
+  const cap = Math.max(1, Math.min(100, Number(limit) || 20));
+  const items = kept.slice(0, cap).map((h, idx) => ({
+    type: "raw",
+    id: "raw-" + h.ts + "-" + idx,
+    ts: h.ts.slice(0, 10),
+    title: "深度回想 " + h.ts.slice(0, 10) + "（" + h.sid.slice(-6) + "）",
+    text: "命中：" + tokens.join(" + ") + "｜" + h.snippet,
+    meta: h.next ? "↳ 之后：你「" + String(h.next.user || "").slice(0, 40) + "」/ 我「" + String(h.next.assistant || "").slice(0, 50) + "」" : "",
+    canDelete: false,
+  }));
+  return { ok: true, deep: true, total: kept.length, counts: { raw: kept.length }, months, items };
+}
+
+/**
+ * 深度回想（2026-11-28 丹阳）：多个关键词必须在同一段「2–3 轮对话窗口」里同时出现。
+ * 找的是原始对话，返回那段「之后发生了什么」（结局）。零模型、纯本地；中文按子串匹配。
+ */
+function deepRecallRaw(query, limit = 8, windowSize = 3) {
+  const tokens = String(query || "").toLowerCase().split(/[\s,，、;；|/]+/).filter((t) => t.length >= 1);
+  if (!tokens.length) return "深度回想需要一个或多个关键词（例：蓝色星原 露米）。";
+  const dir = PATHS.diaryDir;
+  let files = [];
+  try {
+    files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort().slice(-3);
+  } catch {
+    files = [];
+  }
+  const bySession = new Map();
+  for (const f of files) {
+    for (const row of readJsonl(path.join(dir, f))) {
+      if (!row || row.kind !== "turn" || !row.user) continue;
+      const sid = String(row.session || "unknown");
+      if (!bySession.has(sid)) bySession.set(sid, []);
+      bySession.get(sid).push(row);
+    }
+  }
+  const hits = [];
+  for (const [sid, rows] of bySession) {
+    rows.sort((a, b) => String(a.ts || "").localeCompare(String(b.ts || "")));
+    let lastEnd = -1;
+    for (let i = 0; i + windowSize <= rows.length; i += 1) {
+      const seg = rows.slice(i, i + windowSize);
+      const text = seg.map((r) => String(r.user) + " " + String(r.assistant || "")).join(" ").toLowerCase();
+      if (!tokens.every((t) => text.includes(t))) continue;
+      if (i <= lastEnd) continue;
+      lastEnd = i + windowSize - 1;
+      hits.push({ sid, ts: seg[0].ts, seg, next: rows[i + windowSize] || null });
+    }
+  }
+  if (!hits.length) {
+    return "深度回想：「" + query + "」在最近 3 个月的原始对话里没有同时出现。" + String.fromCharCode(10) + "（只匹配原文，同义改写和代词指代抓不到；可以少给一个词再试。）";
+  }
+  hits.sort((a, b) => String(b.ts || "").localeCompare(String(a.ts || "")));
+  const shown = hits.slice(0, Math.max(1, Math.min(30, Number(limit) || 8)));
+  const clip2 = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
+  const linesOut = shown.map((h, idx) => {
+    const head = (idx + 1) + ". " + String(h.ts || "").slice(0, 10) + "（" + h.sid.slice(-6) + "）";
+    const full = h.seg.map((r) => String(r.user) + " " + String(r.assistant || "")).join(" ").replace(/\s+/g, " ");
+    const pos = full.toLowerCase().indexOf(tokens[0]);
+    const start = Math.max(0, pos - 50);
+    const snip = (pos >= 0 ? (start > 0 ? "…" : "") + full.slice(start, pos + 90) : full.slice(0, 120)) + "…";
+    const body = "   命中：" + tokens.join(" + ") + "｜" + snip;
+    const tail = h.next ? "   ↳ 之后：你「" + clip2(h.next.user, 40) + "」/ 我「" + clip2(h.next.assistant, 50) + "」" : "";
+    return [head, body, tail].filter(Boolean).join(String.fromCharCode(10));
+  });
+  return "深度回想：「" + query + "」命中 " + hits.length + " 段（最近 3 个月，" + windowSize + " 轮窗口）" + String.fromCharCode(10) + linesOut.join(String.fromCharCode(10));
 }
 
 function searchMemory(query, layer, limit, tag, includeVoided = false, minScore = 0, includeEnded = false, extra = {}) {
@@ -5275,6 +6121,12 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     return layered.length ? layered : ["all"];
   })();
   // A-145：记录册单独一路（不掺进五层的排序合并），分别检索、共用钩子
+  if (layerList.includes("raw")) {
+    const rest = layerList.filter((l) => l !== "raw");
+    const rawText = deepRecallRaw(q, max);
+    if (!rest.length) return rawText;
+    return rawText + "\n\n" + searchMemory(q, rest.join(","), max, tag, includeVoided, minScore, includeEnded, { ...opts, layers: rest });
+  }
   if (layerList.includes("records")) {
     const hits = searchRecords(q, max);
     if (!hits.length) return `记录册里没有匹配「${q}」的条目（共 ${recordRows().length} 条）。`;
@@ -5499,6 +6351,15 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     layerList.some((l) => l !== "all") ? `layers=${layerList.join(",")}` : "",
   ].filter(Boolean).join("、");
   if (!candidatesD.length && !charCandD.length) {
+    // 2026-11-24：关键词一条都没中，但问句点名了某个主体 —— 主体聚合仍应给答案
+    if (layerList.includes("all") && q) {
+      try {
+        const agg = subjectNoteLines(q, 6);
+        if (agg.sub && agg.items.length) {
+          return ["【按主体「" + agg.sub + "」带出的笔记（关键词没命中，按人/物整块捞的）】", ...agg.items.map((x) => x.line)].join("\n");
+        }
+      } catch { /* 忽略 */ }
+    }
     const suffix = filterNote ? `（加了过滤：${filterNote}）` : "";
     if (q) return `没有找到包含「${q}」${tagNeedle ? `且带标签「${tagQuery}」` : ""}的记忆${suffix}。`;
     return `没有找到带标签「${tagQuery}」的记忆${suffix}。`;
@@ -5636,6 +6497,23 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     const ctxTag = Math.random().toString(36).slice(2, 6).toUpperCase().padStart(4, "0");
     lines.push(`（另有 ${inCtxDocs.length} 条命中属于当前会话压缩后的对话，内容还在上文里，不展开${tags ? "：" + tags : ""}）〔上下文内·#${ctxTag}〕`);
   }
+  // 2026-11-24：问句点名某个主体（人/物）时，把提到 ta 的笔记整块放最前面。
+  // 只在 all 分支、且已有结果时才做；命不中主体或没有相关笔记时行为完全不变。
+  if (layerList.includes("all") && q) {
+    try {
+      const agg = subjectNoteLines(q, 6);
+      if (agg.sub && agg.items.length) {
+        // 同一条笔记如果普通检索也命中，就只保留聚合块里那份（移到最前，不重复渲染）
+        const subKeys = new Set(agg.items.map((x) => x.key));
+        const rest = lines.filter((l) => !subKeys.has((String(l).match(/^\S*:\d+/) || [""])[0]));
+        if (rest.length !== lines.length || lines.length === 0) {
+          const cap = Math.max(max, max * 2);
+          const head = ["【按主体「" + agg.sub + "」带出的笔记（先看这些）】", ...agg.items.map((x) => x.line), ""];
+          return head.concat(rest).slice(0, cap + 1).join("\n");
+        }
+      }
+    } catch { /* 主体聚合失败不影响正常检索 */ }
+  }
   return lines.join("\n");
 }
 
@@ -5741,12 +6619,175 @@ function beijingStampOf(entry) {
   return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())} ${p(d.getUTCHours())}:${p(d.getUTCMinutes())}:${p(d.getUTCSeconds())}`;
 }
 
+// 2026-11-25（丹阳同意）：按 keyword 定位时，把同一 keyword 的所有版本一并列出。
+// 只对有版本语义的层生效（关系/笔记/常言/便签/记录册）；其它层与 hash 定位完全走老路径。
+const VERSION_FILES = () => [PATHS.relations, PATHS.notes, PATHS.sayings, PATHS.memo, PATHS.records];
+const VERSION_MAX = 10;
+
+function versionSummaryOf(entry) {
+  if (entry && entry.sub) return [entry.sub, entry.attr, entry.state].filter(Boolean).join(" ｜ ");
+  const raw = String((entry && (entry.meaning || entry.text || entry.note || entry.value)) || "").trim();
+  return raw.replace(/\s+/g, " ").slice(0, 80);
+}
+
+function versionDateOf(entry) {
+  const raw = String((entry && (entry.ts || entry.at || entry.until || (entry.voided && entry.voided.at))) || "");
+  const ms = Date.parse(raw);
+  if (!Number.isFinite(ms)) return "日期未知";
+  const d = new Date(ms + 8 * 3600 * 1000);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getUTCFullYear()}-${p(d.getUTCMonth() + 1)}-${p(d.getUTCDate())}`;
+}
+
+/**
+ * keyword 定位 → 同 keyword 的全部版本。
+ * 返回 { handled: false } 表示这里没有版本可列，调用方回落到旧逻辑。
+ */
+function locateVersions(keyword, layer) {
+  // 层 → 版本文件：records 不在 searchTargets 的 deep 列表里，所以要单独映射
+  const byLayer = {
+    all: VERSION_FILES(),
+    behavior: [PATHS.relations, PATHS.notes],
+    deep: [PATHS.sayings, PATHS.records],
+    memo: [PATHS.memo],
+    user: [],
+    array: [],
+    diary: [],
+  };
+  const files = byLayer[layer] || byLayer.all;
+  if (!files.length) return { handled: false };
+  const groups = new Map();
+  for (const file of files) {
+    if (!fs.existsSync(file)) continue;
+    readText(file)
+      .split(/\r?\n/)
+      .forEach((line, index) => {
+        if (!line.trim()) return;
+        const entry = parseJsonlLine(line);
+        if (!entry) return;
+        const keyRaw = entry.sub ? `${entry.sub}|${entry.attr || ""}` : String(entry.keyword || "");
+        const lowKey = keyRaw.toLowerCase();
+        const hit =
+          (lowKey && lowKey.includes(keyword)) ||
+          (entry.sub && String(entry.sub).toLowerCase().includes(keyword)) ||
+          (entry.attr && String(entry.attr).toLowerCase().includes(keyword));
+        if (!hit) return;
+        if (!groups.has(keyRaw)) groups.set(keyRaw, { key: keyRaw, where: rel(file), rows: [] });
+        groups.get(keyRaw).rows.push({ entry, file, index });
+      });
+  }
+  const shown = [...groups.values()].filter((g) => g.rows.length);
+  if (!shown.length) return { handled: false };
+  const total = shown.reduce((s, g) => s + g.rows.length, 0);
+  // 2026-11-25：版本列表之后还要按方向展开「最新那条」的全文，所以把它的位置带出去
+  let firstPos = null;
+  const lines = [];
+  for (const g of shown) {
+    // 在用的按时间正序在前，已标废的排在最后（丹阳 2026-11-25：标废的标出来但排最后）
+    const tsOf = (r) => Date.parse(String(r.entry.ts || r.entry.at || "")) || 0;
+    g.rows.sort((a, b) => {
+      const va = a.entry.voided ? 1 : 0;
+      const vb = b.entry.voided ? 1 : 0;
+      return va - vb || tsOf(a) - tsOf(b) || a.index - b.index;
+    });
+    const live = g.rows.filter((r) => !r.entry.voided);
+    const latest = live[live.length - 1] || null;
+    if (!firstPos && latest) firstPos = { file: latest.file, index: latest.index, line: latest.entry && String(latest.entry.text || latest.entry.meaning || latest.entry.keyword || "") };
+    lines.push(`${g.key}（${g.where}，${g.rows.length} 个版本）`);
+    for (const r of g.rows.slice(0, VERSION_MAX)) {
+      const e = r.entry;
+      const hashText = String(e.hash || "无");
+      const status = e.voided
+        ? `已标废${e.voided.supersededBy ? ` → 被 #${String(e.voided.supersededBy).slice(0, 8)} 取代` : ""}`
+        : latest && r === latest
+          ? "最新生效"
+          : "旧版（未标废）";
+      lines.push(`  ${versionDateOf(e)}  #${hashText}  〔${status}〕  ${versionSummaryOf(e)}`);
+    }
+    if (g.rows.length > VERSION_MAX) lines.push(`  … 共 ${g.rows.length} 个版本，已列前 ${VERSION_MAX}`);
+    // 2026-11-25 关系往来：版本列表之后附最近几条往来（只给摘要行）
+    if (latest?.entry?.ledger) {
+      const tail = ledgerTailLines(latest.entry, LEDGER_TAIL_SHOWN);
+      if (tail.length) lines.push(`  ${ledgerLabelOf(latest.entry)}： ${tail.join(" ｜ ")}`);
+    }
+  }
+  const fallbackPos = firstPos || (() => {
+    const g0 = shown[0];
+    const r0 = g0.rows[0];
+    return r0 ? { file: r0.file, index: r0.index, line: String(r0.entry && (r0.entry.text || r0.entry.meaning || r0.entry.keyword) || "") } : null;
+  })();
+  return {
+    handled: true,
+    first: fallbackPos,
+    text: `共 ${total} 个版本（${shown.length} 组）\n${lines.join("\n")}\n\n全文用 memory_locate hash=<上面任一 hash> 加 before/after 展开`,
+  };
+}
+
+// 2026-11-25：按方向展开命中行附近的原文（before=往前找原因，after=往后找解释）
+function expandAround(file, index, hitLine, before, after, dirNote = "") {
+  const allLines = readText(file).split(/\r?\n/);
+  const from = Math.max(0, index - before);
+  const to = Math.min(allLines.length - 1, index + after);
+  const rows = [];
+  for (let i = from; i <= to; i++) {
+    const isHit = i === index;
+    // 文件末尾常有空行（split 出来的尾巴），不是上下文，跳过
+    if (!isHit && !String(allLines[i] || "").trim()) continue;
+    const text = isHit ? clip(hitLine, 800) : clip(allLines[i], 200);
+    rows.push(`${isHit ? "→" : " "} ${i + 1}  ${text}`);
+  }
+  const head = before > 0 && after > 0
+    ? (before === after ? `── 前后各 ${before} 条${dirNote ? "（" + dirNote + "）" : ""} ──` : `── 往前 ${before} 条、往后 ${after} 条 ──`)
+    : before > 0
+      ? `── 往前 ${before} 条${dirNote ? "（" + dirNote + "）" : ""} ──`
+      : `── 往后 ${after} 条${dirNote ? "（" + dirNote + "）" : ""} ──`;
+  return `  ${head}\n${rows.join("\n")}`;
+}
+
 function locateMemory(args) {
+  // 2026-11-25：钩子 ref（如 N12）→ 按 ref 取全文，支持 page/limit 分页。
+  const refArg = String(args?.ref || "").trim();
+  if (refArg) return locateByRef(refArg, args || {});
   const hash = String(args?.hash || "").trim().toLowerCase();
   const keyword = String(args?.keyword || "").trim().toLowerCase();
   const layer = String(args?.layer || "all");
-  if (!hash && !keyword) return "需要 hash 或 keyword 参数";
-  const out = [];
+  // 2026-11-25：取证上下文带方向——找原因往前（before）、找解释往后（after）。
+  // 优先级：before/after 显式给 > context 对称 > 按 keyword 文本自动判方向。
+  const step10 = (v) => {
+    if (v === undefined || v === null || v === "") return null;
+    const n = Number(v);
+    return Number.isFinite(n) ? Math.max(0, Math.min(10, Math.floor(n))) : null;
+  };
+  const beforeArg = step10(args?.before);
+  const afterArg = step10(args?.after);
+  const ctxArg = step10(args?.context);
+  const CAUSE_RE = /为什么|原因|怎么来的|当时|之前|哪来的|起因/;
+  const FOLLOW_RE = /后来|之后|结果|最后|现在|改成了|修好|解决/;
+  let before = beforeArg ?? (ctxArg ?? 0);
+  let after = afterArg ?? (ctxArg ?? 0);
+  let dirNote = "";
+  if (beforeArg === null && afterArg === null && ctxArg === null) {
+    if (!hash && keyword) {
+      const isCause = CAUSE_RE.test(keyword);
+      const isFollow = FOLLOW_RE.test(keyword);
+      if (isCause && !isFollow) { before = 3; after = 0; dirNote = "找原因"; }
+      else if (isFollow && !isCause) { before = 0; after = 3; dirNote = "找后续"; }
+      else { before = 1; after = 1; }
+    }
+  }
+  if (!hash && !keyword) return "需要 ref / hash / keyword 参数（ref 来自注入里的钩子行，如 N12）";
+  // keyword 定位优先走「同 keyword 全部版本」；没有版本可列时回落旧逻辑
+  if (keyword && !hash) {
+    const vres = locateVersions(keyword, layer);
+    if (vres.handled) {
+      if (before <= 0 && after <= 0) return vres.text;
+      const pos = vres.first;
+      if (!pos) return vres.text;
+      const exp = expandAround(pos.file, pos.index, pos.line, before, after, dirNote);
+      return `${vres.text}\n\n${exp}`;
+    }
+  }
+  const hits = [];
   const srcIdx = sourceIndex();
   for (const file of searchTargets(layer)) {
     if (!fs.existsSync(file)) continue;
@@ -5779,16 +6820,22 @@ function locateMemory(args) {
               ? `\n  门牌：只知道会话 ${entry.session}，序号未知（回原文：memory_recall session=${entry.session}，别猜位置）`
               : `\n  门牌：位置未知（这条没记会话/序号，不猜；可用 memory_search 找相邻记录）`;
         const stamp = beijingStampOf(entry);
-        out.push(
-          `${where}:${index + 1}  [${kind}${entry?.keyword ? ` · ${entry.keyword}` : ""}]  hash=${entry?.hash || "无"}${provenance ? `  ${provenance}` : ""}${voidNote}${stamp ? `\n  时间：${stamp}（北京时间）` : ""}${gate}\n  ${clip(line, 800)}`,
-        );
+        const ledgerTail = entry?.ledger ? ledgerTailLines(entry, LEDGER_TAIL_SHOWN) : [];
+        const ledgerPart = ledgerTail.length ? `\n  ${ledgerLabelOf(entry)}： ${ledgerTail.join(" ｜ ")}` : "";
+        const block = `${where}:${index + 1}  [${kind}${entry?.keyword ? ` · ${entry.keyword}` : ""}]  hash=${entry?.hash || "无"}${provenance ? `  ${provenance}` : ""}${voidNote}${stamp ? `\n  时间：${stamp}（北京时间）` : ""}${gate}\n  ${clip(line, 800)}${ledgerPart}`;
+        hits.push({ file, index, line, block });
       });
   }
-  if (!out.length) {
+  if (!hits.length) {
     const what = [hash ? `hash=${hash}` : "", keyword ? `keyword=${keyword}` : ""].filter(Boolean).join(" ");
     return `没有找到 ${what} 的原文`;
   }
-  return out.slice(0, 10).join("\n");
+  const blocks = hits.slice(0, 10).map((h) => h.block);
+  if (before <= 0 && after <= 0) return blocks.join("\n");
+  // 展开第一处命中的附近原文（方向由 before/after 决定，命中行标 →）
+  const first = hits[0];
+  const more = hits.length > 1 ? `\n\n共 ${hits.length} 处命中，已展开第 1 处` : "";
+  return `${first.block}\n${expandAround(first.file, first.index, first.line, before, after, dirNote)}${more}`;
 }
 
 // 标签汇总：所有带 tags 的记忆条目按标签计数，给 memory_stats 用
@@ -6669,13 +7716,26 @@ function doctorReport(options = {}) {
   else if (bk.note) add("warn", "备份目录（已回退）", `${bk.dir} —— ${bk.note}`, "把备份目录改成这个回退路径，避免每次回退");
   else add("ok", "备份目录", bk.dir);
 
-  // 4. 剩余空间
+  // 4. 剩余空间 —— 记忆在 memDir（通常 C:），快照在备份目录（通常别的盘），**两块盘分别报**
+  const freeOf = (p) => {
+    const st = fs.statfsSync(p);
+    return Math.round((Number(st.bavail) * Number(st.bsize)) / 1024 / 1024);
+  };
   try {
-    const st = fs.statfsSync(memDir);
-    const freeMB = Math.round((Number(st.bavail) * Number(st.bsize)) / 1024 / 1024);
-    add(freeMB < 100 ? "warn" : "ok", "剩余空间", `${freeMB} MB`, freeMB < 100 ? "清理磁盘：记忆和快照都在这块盘上" : "");
+    const memFree = freeOf(memDir);
+    const memDrive = String(memDir).slice(0, 2).toUpperCase();
+    add(memFree < 100 ? "warn" : "ok", "剩余空间（记忆）", `${memFree} MB @ ${memDrive}`, memFree < 100 ? "清理磁盘：记忆库在这块盘上" : "");
   } catch (err) {
-    add("warn", "剩余空间", `读不到（${err?.message || err}）`);
+    add("warn", "剩余空间（记忆）", `读不到（${err?.message || err}）`);
+  }
+  if (bk && bk.dir) {
+    try {
+      const bkFree = freeOf(bk.dir);
+      const bkDrive = String(bk.dir).slice(0, 2).toUpperCase();
+      add(bkFree < 500 ? "warn" : "ok", "剩余空间（快照）", `${bkFree} MB @ ${bkDrive}`, bkFree < 500 ? "清理磁盘：备份快照在这块盘上" : "");
+    } catch (err) {
+      add("warn", "剩余空间（快照）", `读不到（${err?.message || err}）`);
+    }
   }
 
   // 5. 关键文件
@@ -6715,7 +7775,7 @@ function doctorReport(options = {}) {
     add("warn", "会话沙箱", `读不到（${err?.message || err}）`);
   }
 
-  // 9. 多人记忆 / 三线状态开关
+  // 9. 多人记忆开关（三线状态已在 2026-11-21 删除，这里只剩 social）
   try {
     const socialCfg = cfg.social || {};
     add("ok", "多人记忆", socialCfg.enabled ? "已开启注入" : "关闭（工具仍可用）");
@@ -7574,7 +8634,8 @@ function recordKey(sub, attr) {
 }
 
 function formatRecordRow(r) {
-  const star = r.prev ? `（先前：${r.prev}）` : "";
+  // 2026-11-26：改口/纠正要看得出来——「改口；先前：X」而不是普通的「先前：X」
+  const star = r.prev ? (r.corrected ? `（改口；先前：${r.prev}）` : `（后改；先前：${r.prev}）`) : r.corrected ? "〔改口〕" : "";
   const meta = [r.at ? "@" + r.at : "", r.certainty ? "〔" + r.certainty + "〕" : "", r.source ? "(来源:" + r.source + ")" : ""].filter(Boolean).join(" ");
   const cls = r.cls ? `〔${r.cls}〕` : "";
   return `${r.sub} ｜ ${r.attr} ｜ ${r.state}${star}${r.note ? `（${r.note}）` : ""}${cls}${meta ? " " + meta : ""}  #${String(r.hash || "").slice(0, 8)}`;
@@ -7606,10 +8667,13 @@ function addRecord(line, opts = {}) {
   const srcWho = clip(String((opts && opts.source) || "").trim(), 40);
   const atRaw = String((opts && opts.at) || "").trim();
   const at = /^\d{4}-\d{2}-\d{2}$/.test(atRaw) ? atRaw : "";
+  const CORRECT_PAT = /不是.{0,12}(是|而是)|改成|改为|说错|记错|纠正|更正|改口|变卦|不算数/;
+  const corrected = (opts && opts.corrected === true) || CORRECT_PAT.test(String(state || "")) || CORRECT_PAT.test(String(note || ""));
   const subKind = inferSubjectKind(sub, cls, (opts && opts.kind) || "");
   const row = {
     kind: "record",
     ts: nowISO(),
+    ...(corrected ? { corrected: true } : {}),
     subKind,
     ...(cls ? { cls } : {}),
     ...(prev ? { prev: clip(prev, RECORD_STATE_MAX), prevHash: current.hash } : {}),
@@ -7721,6 +8785,54 @@ function matchSubjectInQuery(query, map) {
     }
   }
   return best ? { sub: best.sub, kind: recordSubjectKind({ sub: best.sub }, map) } : null;
+}
+
+// 2026-11-24：问句点名某个主体时，把「正文里提到这个人/物的笔记」成块带出来。
+// 记录册只收三元组，bench/真实使用里大量事实其实躺在 behavior/notes.jsonl 的自由文本里；
+// 只按关键词命中会零散，这里按主体名+别名整块捞。日记只取 kind!=="turn" 的（对话流水不算笔记）。
+function subjectNoteLines(query, limit = 6) {
+  const q = String(query || "").trim();
+  if (!q) return { sub: "", items: [] };
+  let map;
+  try { map = subjectMap() } catch { return { sub: "", items: [] } }
+  const named = matchSubjectInQuery(q, map);
+  if (!named) return { sub: "", items: [] };
+  const words = new Set([String(named.sub).toLowerCase()]);
+  for (const r of latestRecordRows()) {
+    if (String(r.sub || "").trim() !== named.sub) continue;
+    for (const a of recordAliasesOf(r, map)) {
+      const w = String(a || "").toLowerCase();
+      if (w) words.add(w);
+    }
+  }
+  const needles = [...words].filter((w) => w.length >= 2);
+  if (!needles.length) return { sub: named.sub, items: [] };
+  const out = [];
+  const seen = new Set();
+  const scan = (file, skipTurn) => {
+    if (!fs.existsSync(file)) return;
+    const rows = readText(file).split(/\r?\n/);
+    rows.forEach((line, i) => {
+      if (!line.trim()) return;
+      let entry;
+      try { entry = JSON.parse(line) } catch { return }
+      if (!entry || entry.voided) return;
+      if (skipTurn && String(entry.kind || "") === "turn") return;
+      const text = String(displayTextOf(entry) || "");
+      if (!text) return;
+      const low = text.toLowerCase();
+      if (!needles.some((w) => low.includes(w))) return;
+      const key = rel(file) + ":" + (i + 1);
+      if (seen.has(key)) return;
+      seen.add(key);
+      const ts = Date.parse(String(entry.ts || ""));
+      out.push({ key, ts: Number.isFinite(ts) ? ts : 0, line: key + "  " + clip(text, 300) });
+    });
+  };
+  scan(PATHS.notes, false);
+  for (const f of dirJsonl(PATHS.diaryDir)) scan(f, true);
+  out.sort((a, b) => b.ts - a.ts);
+  return { sub: named.sub, items: out.slice(0, Math.max(1, Math.min(6, Number(limit) || 6))) };
 }
 
 // 某个主体的全部最新记录，按时间倒序取最多 max 条
@@ -7870,14 +8982,354 @@ function writeRecordsOf(args) {
       : [item && item.sub, item && item.attr, item && item.state].filter(Boolean).join("｜");
     if (!line) continue;
     const obj = item && typeof item === "object" ? item : {};
-    const r = addRecord(line, { note: obj.note || args.recordNote, aliases: obj.aliases || args.recordAliases, kind: obj.kind, certainty: obj.certainty || args.recordCertainty, source: obj.source || args.recordSource, at: obj.at || obj.date || args.recordAt, cls: obj.cls || obj.class || args.recordClass });
+    const r = addRecord(line, { note: obj.note || args.recordNote, aliases: obj.aliases || args.recordAliases, kind: obj.kind, certainty: obj.certainty || args.recordCertainty, source: obj.source || args.recordSource, at: obj.at || obj.date || args.recordAt, cls: obj.cls || obj.class || args.recordClass, corrected: obj.corrected === true });
     if (r) out.push(r);
   }
   return out.length ? `记录册：${out.join("；")}` : "";
 }
 
+// ---------------------------------------------------------------------------
+// 2026-11-25 关系往来（丹阳定）：主册记摘要，副册记每次往来的具体内容。
+//   主册 behavior/relations.jsonl（keyword=对方，meaning=摘要 + ledger 指针 + lastAt/count/lastExcerpt）
+//   副册 behavior/cold/relation-<slug>.md（每行一次往来：时间 ｜ 起头 ｜ 事 ｜ 结果 ｜ 承诺 ｜ 摘要）
+// 规则：副册只追加、不覆盖旧行；要纠正就再写一行「- 更正：…」；不做打分，只记事实。
+// ---------------------------------------------------------------------------
+const LEDGER_TAIL_SHOWN = 3;
+
+function ledgerSlugOf(who) {
+  const slug = String(who || "")
+    .trim()
+    .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40);
+  return slug || "unknown";
+}
+
+function ledgerRelOf(who) {
+  return path.join("behavior", "cold", `relation-${ledgerSlugOf(who)}.md`);
+}
+
+// 起头：能从 what 里看出来就写「我 / 对方」，看不出就写 "-"（不猜）
+function ledgerInitiatorOf(what) {
+  const s = String(what || "").trim();
+  if (/^我/.test(s)) return "我";
+  if (/^(对方|他|她|TA|ta)/.test(s)) return "对方";
+  return "-";
+}
+
+// 2026-11-25 丹阳定：不存全文（邮件正文、整段聊天原文都不落副册）——摘要够用，
+// 超长 excerpt 截到 120 字并标「原文未存」；每条必须带出处，指不回原文就写「未记」，不编造。
+const LEDGER_EXCERPT_MAX = 200;
+const LEDGER_POINTS_MAX = 3;
+const LEDGER_POINT_LEN = 40;
+
+function ledgerLineOf(item, atDate = "", atTime = "") {
+  const who = String(item?.who || "").trim();
+  const what = clip(String(item?.what || "").trim(), 120);
+  const result = clip(String(item?.result || "").trim(), 40) || "-";
+  const promise = clip(String(item?.promise || "").trim(), 60) || "-";
+  const rawExcerpt = String(item?.excerpt || "").trim();
+  // 用 slice 而不是 clip：clip 会自动补一个「…」，这里尾部另有「…（原文未存）」标记，避免两个省略号
+  const excerptBase = rawExcerpt.replace(/\r?\n+/g, " ").trim().slice(0, LEDGER_EXCERPT_MAX);
+  const excerpt = !rawExcerpt
+    ? "-"
+    : rawExcerpt.length > LEDGER_EXCERPT_MAX
+      ? `${excerptBase}…（原文未存）`
+      : excerptBase;
+  // 2026-11-25 丹阳定：要点最多 3 条、每条 40 字，跟在摘要后面；超出部分截断而不是拒绝
+  const points = (Array.isArray(item?.points) ? item.points : [])
+    .map((p) => clip(String(p || "").trim(), LEDGER_POINT_LEN))
+    .filter(Boolean)
+    .slice(0, LEDGER_POINTS_MAX);
+  const pointsText = points.length ? `；${points.join("；")}` : "";
+  const source = clip(String(item?.source || "").trim(), 120);
+  const sourceText = source ? `〔出处：${source}〕` : "〔出处：未记〕";
+  return `- ${atDate} ${atTime} ｜ ${who} ｜ ${ledgerInitiatorOf(what)} ｜ ${what} ｜ ${result} ｜ ${promise} ｜ ${excerpt}${pointsText} ${sourceText}`;
+}
+
+// 追加副册；返回写进去的 [{who, rel, line}]
+function appendInteractionLedger(interactions, iso = nowISO()) {
+  const t = new Date(iso);
+  const atDate = Number.isNaN(t.getTime())
+    ? String(iso).slice(0, 10)
+    : `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  const atTime = Number.isNaN(t.getTime())
+    ? ""
+    : `${String(t.getHours()).padStart(2, "0")}:${String(t.getMinutes()).padStart(2, "0")}`;
+  const byRel = new Map();
+  const written = [];
+  for (const raw of interactions) {
+    const who = String(raw?.who || "").trim();
+    const what = String(raw?.what || "").trim();
+    if (!who || !what) continue;
+    const relPath = ledgerRelOf(who);
+    const line = ledgerLineOf({ ...raw, who }, atDate, atTime);
+    if (!byRel.has(relPath)) byRel.set(relPath, { who, lines: [] });
+    byRel.get(relPath).lines.push(line);
+    written.push({ who, rel: relPath, line });
+  }
+  for (const [relPath, box] of byRel) {
+    const abs = path.join(MEM_DIR, relPath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    if (!fs.existsSync(abs)) {
+      fs.writeFileSync(
+        abs,
+        `# 与 ${box.who} 的往来\n\n主册摘要：behavior/relations.jsonl（keyword=${box.who}）。本文件只追加，不改旧行；纠错写新行「- 更正：…」。\n摘要为转述，可能失真；每条行尾标出处，指不回原文的写「未记」。\n\n`,
+        "utf8",
+      );
+    }
+    fs.appendFileSync(abs, box.lines.join("\n") + "\n", "utf8");
+  }
+  return written;
+}
+
+// 读副册末尾 n 条（只给摘要行，不整篇注入）
+// 2026-11-27：事件册的副册是「历程」，不要复用关系册的「最近往来」措辞
+function ledgerLabelOf(entry) {
+  const p = String(entry?.ledger || "");
+  return entry?.kind === "event" || p.includes("event-") ? "最近进展" : "最近往来";
+}
+
+function ledgerTailLines(entry, n = LEDGER_TAIL_SHOWN) {
+  const relPath = String(entry?.ledger || "").trim();
+  if (!relPath) return [];
+  const abs = path.join(MEM_DIR, relPath);
+  if (!fs.existsSync(abs)) return [];
+  try {
+    return readText(abs)
+      .split(/\r?\n/)
+      .map((x) => x.trim())
+      .filter((x) => x.startsWith("- "))
+      .slice(-Math.max(1, Math.min(10, Number(n) || LEDGER_TAIL_SHOWN)))
+      .map((raw) => {
+        const body = raw.replace(/^-\s*/, "");
+        // 注入只给摘要前 120 字 + 「另有 N 个要点」——要点原文留在副册文件里，不整段塞进上下文
+        const srcAt = body.indexOf("〔出处：");
+        const main = (srcAt >= 0 ? body.slice(0, srcAt) : body).trim();
+        const src = srcAt >= 0 ? body.slice(srcAt).trim() : "";
+        const fields = main.split("｜");
+        const last = (fields[fields.length - 1] || "").trim();
+        const pieces = last.split("；").map((x) => x.trim()).filter(Boolean);
+        const head = clip(pieces[0] || "-", 120);
+        const extra = Math.max(0, pieces.length - 1);
+        const shown = extra ? `${head}（另有 ${extra} 个要点）` : head;
+        const rest = fields.slice(0, Math.max(0, fields.length - 1)).map((x) => x.trim()).join(" ｜ ");
+        return clip(`${rest} ｜ ${shown}${src ? " " + src : ""}`, 200);
+      });
+  } catch {
+    return [];
+  }
+}
+
+// 更新/新建主册那一条：只动 lastAt / count / lastExcerpt / ledger，不碰别的字段
+function bumpLedgerMainRow(who, firstWhat, iso, added = 1, firstSource = "") {
+  const name = String(who || "").trim();
+  if (!name) return null;
+  const relPath = ledgerRelOf(name);
+  const rows = readJsonl(PATHS.relations);
+  const at = rows.findIndex((r) => String(r.keyword || "").trim() === name);
+  const excerpt = clip(String(firstWhat || "").trim(), 80);
+  if (at >= 0) {
+    const old = rows[at];
+    rows[at] = {
+      ...old,
+      ledger: relPath,
+      lastAt: iso,
+      count: Number(old.count || 0) + added,
+      lastExcerpt: excerpt || String(old.lastExcerpt || ""),
+    };
+    writeJsonl(PATHS.relations, rows);
+    return { created: false, keyword: name, rel: relPath };
+  }
+  const src = clip(String(firstSource || "").trim(), 120);
+  const entry = {
+    kind: "relation",
+    ts: iso,
+    keyword: name,
+    meaning: `自动摘要：${excerpt || "有待补充"}`,
+    links: "",
+    source: `自动汇总自 ${relPath}${src ? `（${src}）` : "（首条往来未记出处）"}`,
+    sourceKind: "auto-ledger",
+    ledger: relPath,
+    lastAt: iso,
+    count: added,
+    lastExcerpt: excerpt,
+    hash: sha1(`${name}|ledger|${iso}`).slice(0, 16),
+  };
+  appendJsonl(PATHS.relations, entry);
+  return { created: true, keyword: name, rel: relPath, hash: entry.hash };
+}
+
+// 2026-11-25（丹阳定，选 A：每次改动记一行）：工作日志。
+// 只记「我改了什么」——不是记忆条目：不进检索、不进注入、不落任何记忆层。
+function appendWorklog(worklog, iso = nowISO()) {
+  const w = worklog && typeof worklog === "object" ? worklog : {};
+  const rawWhat = w.what || (worklog === true ? "" : worklog) || "";
+  const what = clip(String(rawWhat).trim().replace(/\s+/g, " "), 60);
+  if (!what) return { ok: false, reason: "worklog.what 不能为空" };
+  const artifact = clip(String(w.artifact || "").trim().replace(/\s+/g, " "), 40);
+  const status = String(w.status || "") === "verified" ? "验过" : "未验";
+  const stamp = beijingStampOf({ ts: iso });
+  const date = stamp.slice(0, 10);
+  const hhmm = stamp.slice(11, 16);
+  let line = "- " + hhmm + " ｜ " + what + (artifact ? " ｜ 产物：" + artifact : "") + " ｜ " + status;
+  if (line.length > 120) line = line.slice(0, 119) + "…";
+  fs.mkdirSync(PATHS.worklogDir, { recursive: true });
+  const file = path.join(PATHS.worklogDir, date + ".md");
+  const body = fs.existsSync(file) ? fs.readFileSync(file, "utf8") : "# " + date + " 工作日志（北京时间）\n\n";
+  fs.writeFileSync(file, body.replace(/\s*$/, "") + "\n" + line + "\n", "utf8");
+  return { ok: true, line, file, date };
+}
+
+// 2026-11-26（丹阳定）：事件册。事件＝有主体、跨时间的历程（角色/梗/项目/新闻），
+// 与「关系往来」同构但主体是主题不是人：主册记摘要+指针，副册按时间线只追加、每条带出处。
+const EVENT_TAGS = ["背景", "进展", "转折", "结局", "传闻"];
+function eventRelOf(topic) {
+  return path.join("behavior", "cold", `event-${ledgerSlugOf(topic)}.md`);
+}
+function eventLineOf(item, atDate) {
+  const tagRaw = String(item?.tag || "").trim();
+  const tag = EVENT_TAGS.includes(tagRaw) ? tagRaw : "进展";
+  const what = clip(String(item?.what || "").trim().replace(/\s+/g, " "), 160);
+  const rawExcerpt = String(item?.excerpt || "").trim().replace(/\r?\n+/g, " ");
+  const excerpt = rawExcerpt ? clip(rawExcerpt, LEDGER_EXCERPT_MAX) : "-";
+  const source = clip(String(item?.source || "").trim(), 120);
+  const sourceText = source ? `〔出处：${source}〕` : "〔出处：未记〕";
+  return `- ${atDate} ｜ ${tag} ｜ ${what} ｜ ${excerpt} ${sourceText}`;
+}
+function appendEventLedger(events, iso = nowISO()) {
+  const t = new Date(iso);
+  const atDate = Number.isNaN(t.getTime())
+    ? String(iso).slice(0, 10)
+    : `${t.getFullYear()}-${String(t.getMonth() + 1).padStart(2, "0")}-${String(t.getDate()).padStart(2, "0")}`;
+  const byTopic = new Map();
+  const written = [];
+  for (const raw of events) {
+    const topic = String(raw?.topic || raw?.who || "").trim();
+    const what = String(raw?.what || "").trim();
+    if (!topic || !what) continue;
+    const relPath = eventRelOf(topic);
+    const line = eventLineOf({ ...raw, topic }, atDate);
+    if (!byTopic.has(relPath)) byTopic.set(relPath, { topic, lines: [] });
+    byTopic.get(relPath).lines.push(line);
+    written.push({ topic, rel: relPath, line });
+  }
+  for (const [relPath, box] of byTopic) {
+    const abs = path.join(MEM_DIR, relPath);
+    fs.mkdirSync(path.dirname(abs), { recursive: true });
+    if (!fs.existsSync(abs)) {
+      fs.writeFileSync(
+        abs,
+        `# ${box.topic} 的历程\n\n主册摘要：behavior/events.jsonl（keyword=${box.topic}）。本文件只追加、不改旧行；纠错写新行「- 更正：…」。\n摘要为转述，可能失真；每条行尾标出处，指不回原文的写「未记」。\n\n`,
+        "utf8",
+      );
+    }
+    fs.appendFileSync(abs, box.lines.join("\n") + "\n", "utf8");
+  }
+  return written;
+}
+function bumpEventMainRow(topic, firstWhat, iso, added = 1, firstSource = "") {
+  const name = String(topic || "").trim();
+  if (!name) return null;
+  const relPath = eventRelOf(name);
+  const rows = readJsonl(PATHS.events);
+  const at = rows.findIndex((r) => String(r.keyword || "").trim() === name);
+  const excerpt = clip(String(firstWhat || "").trim(), 80);
+  if (at >= 0) {
+    const old = rows[at];
+    rows[at] = {
+      ...old,
+      ledger: relPath,
+      lastAt: iso,
+      count: Number(old.count || 0) + added,
+      lastExcerpt: excerpt || String(old.lastExcerpt || ""),
+    };
+    writeJsonl(PATHS.events, rows);
+    return { created: false, keyword: name, rel: relPath };
+  }
+  const src = clip(String(firstSource || "").trim(), 120);
+  const entry = {
+    kind: "event",
+    ts: iso,
+    keyword: name,
+    meaning: `自动摘要：${excerpt || "有待补充"}`,
+    links: "",
+    source: `自动汇总自 ${relPath}${src ? `（${src}）` : "（首条事件未记出处）"}`,
+    sourceKind: "auto-ledger",
+    ledger: relPath,
+    lastAt: iso,
+    count: added,
+    lastExcerpt: excerpt,
+    hash: sha1(`${name}|event|${iso}`).slice(0, 16),
+  };
+  appendJsonl(PATHS.events, entry);
+  return { created: true, keyword: name, rel: relPath, hash: entry.hash };
+}
+
+// 2026-11-26（丹阳定）：wiki 式自撰知识页。跟 notes 的区别：
+// notes 是一次一条的散记；wiki 是「关于某个人/某件事的一页」，可以不断往上追加，
+// 每句带出处，支持 [[双链]]。jsonl 供检索，md 供读。
+function wikiSlugOf(subject) {
+  return String(subject || "")
+    .trim()
+    .replace(/[^\p{L}\p{N}_-]+/gu, "-")
+    .replace(/^-+|-+$/g, "")
+    .slice(0, 40) || "unknown";
+}
+function appendWiki(entries, iso = nowISO()) {
+  const written = [];
+  const stamp = String(iso).slice(0, 10);
+  for (const raw of entries) {
+    const subject = String(raw?.subject || raw?.who || "").trim();
+    const text = String(raw?.text || raw?.what || "").trim();
+    if (!subject || !text) continue;
+    const source = clip(String(raw?.source || "").trim(), 120);
+    const row = {
+      kind: "wiki",
+      ts: iso,
+      id: "wk-" + sha1(`${subject}|${text}|${iso}`).slice(0, 10),
+      subject,
+      text: clip(text, 400),
+      ...(source ? { source } : {}),
+      hash: sha1(`${subject}|${text}|${iso}`).slice(0, 16),
+    };
+    appendJsonl(PATHS.wiki, row);
+    const file = path.join(PATHS.wikiDir, wikiSlugOf(subject) + ".md");
+    fs.mkdirSync(PATHS.wikiDir, { recursive: true });
+    if (!fs.existsSync(file)) fs.writeFileSync(file, `# ${subject}\n\n> 这页由雪风自己整理，每句带出处；[[方括号]] 指向相关主体。\n\n`, "utf8");
+    // 2026-11-27：正文自己以日期开头时不再重复加日期
+    const body = text.replace(/\s+/g, " ");
+    const head = /^\d{4}-\d{2}-\d{2}/.test(body) ? "" : stamp + " ";
+    fs.appendFileSync(file, `- ${head}${body}${source ? `〔出处：${source}〕` : "〔出处：未记〕"}\n`, "utf8");
+    written.push({ subject, file: path.relative(MEM_DIR, file), row });
+  }
+  return written;
+}
+function wikiPagesOf(subject) {
+  const name = String(subject || "").trim();
+  return readJsonl(PATHS.wiki).filter((r) => r && r.kind === "wiki" && (!name || r.subject === name));
+}
+
 function writeMemory(args) {
   const a = args || {};
+  // 工作日志是独立模式：给了 worklog 就只记日志，不写任何记忆层（2026-11-25 丹阳定）
+  if (a.worklog !== undefined && a.worklog !== null && a.worklog !== false) {
+    const wl = appendWorklog(a.worklog === true ? { what: a.text } : a.worklog);
+    if (!wl.ok) return "工作日志没写成：" + wl.reason;
+    return "工作日志已写：" + wl.file + "\n" + wl.line;
+  }
+  // 2026-11-26（丹阳定）：宠物关系——宠物↔主人双向写进记录册（零模型，能检索、能按主体聚合）
+  const petRecords = [];
+  for (const p of Array.isArray(a.pets) ? a.pets.slice(0, 8) : []) {
+    const name = String(p?.name || "").trim();
+    const owner = String(p?.owner || "").trim();
+    if (!name || !owner) continue;
+    const kind = clip(String(p?.kind || "宠物").trim(), 8) || "宠物";
+    const src = String(p?.source || "").trim();
+    petRecords.push({ sub: name, attr: "主人", state: owner, cls: "宠物", note: kind, ...(src ? { source: src } : {}) });
+    petRecords.push({ sub: owner, attr: "宠物", state: kind && kind !== "宠物" ? `${name}（${kind}）` : name, ...(src ? { source: src } : {}) });
+  }
+  const petOut = petRecords.length ? writeRecordsOf({ records: petRecords }) : "";
   const recOut = writeRecordsOf(a);
   const main = writeMemoryCore(a);
   // 幕表写侧：**所有层**的写入都过一遍（relation/user/memo/saying/diary/persona/note 都算家底）。
@@ -7886,7 +9338,49 @@ function writeMemory(args) {
   if (blob && !String(main).startsWith("写入被拒")) {
     safe("幕表自动登记", () => autoRegisterOpening(blob, { source: "记忆写入·自动登记", nowMs: noteNowOf(a.text || a.meaning || "") }));
   }
-  return recOut ? `${main}\n${recOut}` : main;
+  // 2026-11-25：关系往来——副册记明细，主册更新摘要指针（只追加，不覆盖旧行）
+  let ledgerMsg = "";
+  const inter = Array.isArray(a.interactions) ? a.interactions.slice(0, 8) : [];
+  if (inter.length && !String(main).startsWith("写入被拒")) {
+    const iso = nowISO();
+    const written = appendInteractionLedger(inter, iso);
+    if (written.length) {
+      const byWho = new Map();
+      for (const w of written) byWho.set(w.who, (byWho.get(w.who) || 0) + 1);
+      for (const [who, n] of byWho) {
+        const hit = inter.find((x) => String(x?.who || "").trim() === who);
+        bumpLedgerMainRow(who, hit?.what, iso, n, hit?.source);
+      }
+      ledgerMsg = `往来已记 ${written.length} 条：${[...byWho.entries()].map(([w, n]) => `${w}(${n})`).join("、")} → ${written[0].rel}`;
+    }
+  }
+  // 2026-11-26：事件册——主题历程，副册按时间线、主册更新摘要指针
+  let eventMsg = "";
+  const evts = Array.isArray(a.events) ? a.events.slice(0, 8) : [];
+  if (evts.length && !String(main).startsWith("写入被拒")) {
+    const iso = nowISO();
+    const written = appendEventLedger(evts, iso);
+    if (written.length) {
+      const byTopic = new Map();
+      for (const w of written) byTopic.set(w.topic, (byTopic.get(w.topic) || 0) + 1);
+      for (const [topic, n] of byTopic) {
+        const hit = evts.find((x) => String(x?.topic || x?.who || "").trim() === topic);
+        bumpEventMainRow(topic, hit?.what, iso, n, hit?.source);
+      }
+      eventMsg = `事件已记 ${written.length} 条：${[...byTopic.entries()].map(([t, n]) => `${t}(${n})`).join("、")} → ${written[0].rel}`;
+    }
+  }
+  let wikiMsg = "";
+  const wikiIn = Array.isArray(a.wiki) ? a.wiki : a.wiki && typeof a.wiki === "object" ? [a.wiki] : [];
+  if (wikiIn.length && !String(main).startsWith("写入被拒")) {
+    const written = appendWiki(wikiIn.slice(0, 8));
+    if (written.length) {
+      const subs = [...new Set(written.map((w) => w.subject))];
+      wikiMsg = `认识页已写 ${written.length} 条：${subs.join("、")} → ${written[0].file}`;
+    }
+  }
+  const tailParts = [recOut, petOut, ledgerMsg, eventMsg, wikiMsg].filter(Boolean);
+  return tailParts.length ? `${main}\n${tailParts.join("\n")}` : main;
 }
 
 function writeMemoryCore(args) {
@@ -7937,7 +9431,8 @@ function writeMemoryCore(args) {
     }
     const hash = sha1(`${keyword}|${meaning}`).slice(0, 16);
     const { tags, note: tagsNote } = checkedTags(args.tags);
-    const entry = { kind: "relation", ts, keyword, meaning, links: String(args.links || ""), source: String(args.source || ""), ...(sourceKind ? { source_kind: sourceKind } : {}), useCount: 0, hash };
+    const relTools = clampToolsList(args.tools);
+    const entry = { kind: "relation", ts, keyword, meaning, links: String(args.links || ""), source: String(args.source || ""), ...(sourceKind ? { source_kind: sourceKind } : {}), ...(relTools.length ? { tools: relTools } : {}), useCount: 0, hash };
     // 2026-11-23：带日期的「约定/欠账」加一次判定——够格才挂 due，到点播报原话。
     // 判据在 promise-due.js（日期 + 约定动作 + 具体对象，三条同时满足），宁可漏判不乱提醒。
     const promiseDue = judgePromiseDue(`${meaning} ${String(args.note || "")}`, Date.now());
@@ -8080,7 +9575,8 @@ function writeMemoryCore(args) {
     }
 
     const { tags, note: tagsNote } = checkedTags(args.tags);
-    const entry = { kind: "note", ts, text, keywords: keywordsOf(text), ...(sourceKind ? { source_kind: sourceKind } : {}), hash: sha1(text).slice(0, 16) };
+    const noteTools = clampToolsList(args.tools);
+    const entry = { kind: "note", ts, text, keywords: keywordsOf(text), ...(sourceKind ? { source_kind: sourceKind } : {}), ...(noteTools.length ? { tools: noteTools } : {}), hash: sha1(text).slice(0, 16) };
     if (aliases.length) entry.aliases = aliases;
     markState(entry);
     const noteSource = String(args.source || "").trim();
@@ -8093,7 +9589,9 @@ function writeMemoryCore(args) {
     if (audios.length) entry.audios = audioEntries(audios);
     autoRegisterSources(entry, entryMediaRefs(entry));
     if (coldBody) {
-      if (coldBody.length > 200000) return "冷数据太长（超过 200KB）：拆成几份再存";
+      // 2026-11-24：冷数据/邮件往来不限长（writeGuard.maxChars.cold 默认 0）；仍过荒诞/危险线
+      const coldGate = guardWrite({ kind: "cold", text: coldBody });
+      if (!coldGate.ok) return "冷数据没存：" + coldGate.reason;
       const rawSlug = String(args.keyword || "").trim() || `cold-${Date.now()}`;
       const slug = rawSlug.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 40) || `cold-${Date.now()}`;
       fs.mkdirSync(PATHS.cold, { recursive: true });
@@ -8370,8 +9868,8 @@ function summaryInputOf(turns, maxChars) {
   let size = 0;
   for (let i = turns.length - 1; i >= 0; i -= 1) {
     const t = turns[i];
-    const tools = Array.isArray(t.tools) && t.tools.length ? `\n  用过：${t.tools.join("、")}` : "";
-    const line = `- [${t.ts || ""}] 用户：${clip(t.user, 400)}\n  我：${clip(t.assistant, 400)}${tools}`;
+    // 2026-11-27（丹阳）：压缩时只留对话，工具过程丢掉；用过的工具在末尾统一记一行
+    const line = `- [${t.ts || ""}] 用户：${clip(t.user, 400)}\n  我：${clip(t.assistant, 400)}`;
     if (size + line.length > maxChars && lines.length) break;
     lines.push(line);
     size += line.length;
@@ -8381,6 +9879,20 @@ function summaryInputOf(turns, maxChars) {
 
 // 摘要口径：event=通用事实（默认）；handoff=交接式（多写生效规则/我的限制/未完成事项/更正史）；
 // custom=用 config.autoSummary.stylePrompt 覆盖要求。每个 agent 自己选，不做全局统一模板。
+// 这段用过的工具，汇总成一行（不逐轮列，省输入；只给名字，不写参数与结果）
+function summaryToolsLineOf(turns) {
+  const seen = [];
+  for (const t of turns) {
+    for (const name of Array.isArray(t?.tools) ? t.tools : []) {
+      const n = String(name || "").trim();
+      if (n && !seen.includes(n)) seen.push(n);
+    }
+  }
+  if (!seen.length) return "";
+  const shown = seen.slice(0, 12).join("、");
+  return `工具记录：这段用过 ${shown}${seen.length > 12 ? ` 等 ${seen.length} 个` : ""}（只记名字，调用细节已丢）`;
+}
+
 function summaryStyleLine(style, stylePrompt) {
   const s = String(style || "event").trim();
   const extra = String(stylePrompt || "").trim();
@@ -8546,6 +10058,8 @@ async function runAutoSummary(options = {}) {
   const lines = summaryInputOf(turns, Math.max(1000, Number(opts.maxInputChars) || 8000));
   if (!lines.length) return { ok: false, skipped: "too-few-turns", message: "没有可用的回合内容" };
   const covered = turns.slice(turns.length - lines.length);
+  const toolsLine = summaryToolsLineOf(turns);
+  if (toolsLine) lines.push(toolsLine);
   const inputChars = lines.join("\n").length;
   const prompt = buildSummaryPrompt(lines, opts.maxOutputChars, { style: opts.style, stylePrompt: opts.stylePrompt, inputChars });
   const budgetChars = summaryBudgetOf(inputChars, opts.maxOutputChars);
@@ -9078,6 +10592,15 @@ function openingDelete({ index } = {}) {
 }
 
 function apply(ctx) {
+  // 把宿主的连接准入检查接到面板守卫上（dsh >= 0.2.3 提供 ctx.connection.requestRejection）
+  try {
+    const conn = ctx && ctx.connection;
+    if (conn && typeof conn.requestRejection === "function") {
+      connectionTrustOf = (req) => conn.requestRejection(req);
+    }
+  } catch {
+    /* 老版本宿主没有 connection 服务 */
+  }
   diag(`apply 开始：tools=${typeof ctx?.tools} inject=${typeof ctx?.inject} node=${process.version}`);
   // v0.25：目录写不了不能让整个插件死掉——记诊断、继续注册工具，让 memory_doctor 能报出来
   let bootError = "";
@@ -9118,7 +10641,7 @@ function apply(ctx) {
   const lastInjected = new Map();
   const lastUserInjected = new Map(); // v0.44.1：sessionId -> 用户消息门牌（一条用户消息只注入一次）
   // v1.2（2026-11-16）：时间不再每轮塞——同一会话 10 分钟内只注一次（他发得勤时不必知道时间）
-  const lastNowInjected = new Map();
+  const lastActiveAt = new Map(); // 2026-11-28：记「我方消息结束」的时刻（时间提示的 10 分钟从这里算），不再是「上次注入」的时刻
   const NOW_THROTTLE_MS = 10 * 60 * 1000;
   // 会话级「已注入过一次」标记（inject.mode = first-step 时用）
   const injectedOnce = new Set();
@@ -9285,6 +10808,16 @@ function apply(ctx) {
         }
       };
       const run = (route) => callWithThinkingRetry({ attempt: makeAttempt(route), maxTokens: req?.maxTokens, log: (msg) => diag(msg) });
+      // 2026-11-26：直连端点优先（本地 llama.cpp / Ollama / 自建网关）；失败自动回退宿主模型
+      if (primaryRoute.direct) {
+        try {
+          return await directChatOnce(primaryRoute.direct, prompt, { maxTokens: req?.maxTokens, timeoutMs });
+        } catch (err) {
+          if (!fallbackRoute) throw err;
+          diag(`直连模型 ${primaryRoute.direct.baseUrl} 调用失败（${err?.message || err}），回退主会话模型 ${fallbackRoute.provider}/${fallbackRoute.model}`);
+          return run(fallbackRoute);
+        }
+      }
       try {
         return await run(primaryRoute);
       } catch (err) {
@@ -9816,6 +11349,11 @@ function apply(ctx) {
         if (!cardsOnly && !suppressed.has("due")) dueText = buildDueInjection(cfgLive);
           // v0.40（B-99）：开幕表——今天/最近 N 天的特殊日子，每天只读一次
           if (!suppressed.has("opening")) openingText = buildOpeningInjection(cfgLive);
+          // v0.55：幕表「今日」（节日/节气/自定义），默认开
+          if (!suppressed.has("opening")) {
+            const festLine = todayFestivalLine(cfgLive);
+            if (festLine) openingText = [openingText, festLine].filter(Boolean).join("\n");
+          }
           // 到点通道：带钟点的条目走这条（首轮不构建，省得白标已提）
           if (!cardsOnly && !suppressed.has("opening")) {
             const timedText = buildTimedDueInjection(cfgLive) + (buildPromiseDueInjection(cfgLive) ? "\n" + buildPromiseDueInjection(cfgLive) : "");
@@ -10173,7 +11711,7 @@ function apply(ctx) {
           const nowCfg = { mode: "gap", gapMinutes: 10, ...((loadConfig() || {}).now || {}) };
           const mode = String(nowCfg.mode || "gap");
           const gapMs = Math.max(1, Number(nowCfg.gapMinutes) || 10) * 60000;
-          const prev = lastNowInjected.get(sessionId) || 0;
+          const prev = lastActiveAt.get(sessionId) || 0;
           const gapOk = !prev || Date.now() - prev >= gapMs;
           const recallOk = Boolean(recallText);
           const fire = mode === "off" ? false
@@ -10185,14 +11723,22 @@ function apply(ctx) {
             if (line) {
               const why = mode === "recall" ? "这次是因为想起了旧事，顺手把时间给你"
                 : mode === "both" ? "离上次说话够久，或这次翻出了旧事"
-                : `他隔了 ${Math.round(gapMs / 60000)} 分钟以上没说话`;
-              nowText = `${line}\n（${why}；刚聊过的内容不用再提时间。）`;
-              lastNowInjected.set(sessionId, Date.now());
+                : `隔了 ${Math.round(gapMs / 60000)} 分钟以上没说话`;
+              nowText = `${line}\n（${why}。）`;
+              lastActiveAt.set(sessionId, Date.now()); // 兜底：万一没走 turn-stopping 也刷新时基
             }
           }
         } catch (err) {
           diag(`时间行生成失败：${err?.message || err}`);
         }
+        // 2026-11-25 丹阳：流程提醒（笔记绑工具）——按会话可用工具触发，一个会话只出现一次
+        let toolNotesText = "";
+        try {
+          toolNotesText = buildToolNotesInjection(cfgLive, availableToolNames(ctx, cfgLive));
+        } catch (err) {
+          diag(`流程提醒生成失败：${err?.message || err}`);
+        }
+        const toolNotesMessage = toolNotesText ? injectionMessage(toolNotesText) : null;
         const nowMessage = nowText ? injectionMessage(nowText) : null;
         const conflictMessage = conflictText ? injectionMessage(conflictText) : null;
         const loreMessage = loreText ? injectionMessage(loreText) : null;
@@ -10269,6 +11815,7 @@ function apply(ctx) {
             ["text", text ? injectionMessage(text) : null],
             ["rel_cue", relCueText ? injectionMessage(relCueText) : null],
             ["people", peopleText ? injectionMessage(peopleText) : null],
+            ["note_tools", toolNotesMessage],
             ["social", socialMessage],
           ]))],
         };
@@ -10286,6 +11833,8 @@ function apply(ctx) {
       const session = agent?.session;
       const sessionId = session?.header?.id;
       if (!sessionId) return;
+      // 2026-11-28 丹阳：时间提示的 10 分钟从「我方消息结束」算，不是从「上次注入」算
+      lastActiveAt.set(sessionId, Date.now());
       if (session?.header?.origin === "subagent") return;
       ensureSessionRegistered(agent);
 
@@ -10483,6 +12032,7 @@ function apply(ctx) {
         properties: {
           layer: { type: "string", enum: ["relation", "user", "memo", "note", "saying", "persona", "diary"], description: "记忆层，各层判据见工具说明" },
           text: { type: "string", description: "note/diary/persona/user/memo 的正文" },
+          worklog: { type: ["object", "boolean"], description: "工作日志（独立模式）：给了它就只往 behavior/worklog/YYYY-MM-DD.md 追加一行，不写任何记忆层。传 true 用 text 当 what；对象形如 { what, artifact, status:'verified'|'unverified' }" },
           keyword: { type: "string", description: "relation/saying 的关键词；user 可选（给关键词则同关键词更新，不给则追加）" },
           meaning: { type: "string", description: "relation/saying 的详细解释或含义" },
           links: { type: "string", description: "关联的关键词或文件，可留空" },
@@ -10491,6 +12041,12 @@ function apply(ctx) {
           note: {
             type: "string",
             description: "人类可读备注（跟着落盘，进 guide 索引）",
+          },
+          tools: {
+            type: "array",
+            items: { type: "string" },
+            description:
+              "流程提醒：绑定工具名（≤6 个，如 [\"run_code\",\"edit\"]）。只有 note / relation 层生效；会话里启用了这些工具（全名相等或前缀匹配，如 dsh-gitbash-shell 命中 dsh-gitbash）时才注入一次，不匹配就不出现。",
           },
           cold: {
             type: "string",
@@ -10581,6 +12137,23 @@ function apply(ctx) {
             items: { type: "string" },
             description: "与音频对应的转写；不传会自动读同名 .txt",
           },
+          interactions: {
+            type: "array",
+            description: "关系往来：每次 ≤8 条，一条一件事。副册 behavior/cold/relation-<名字>.md 追加一行，主册 relations.jsonl 同步 lastAt/count/lastExcerpt（只追加，不覆盖旧记录；纠错写新行「更正：…」）。邮件也用它：excerpt 写这封信说了什么，长文另用 cold 存全文。",
+            items: {
+              type: "object",
+              properties: {
+                who: { type: "string", description: "对方名字（主册的 keyword）" },
+                what: { type: "string", description: "什么事，一句话" },
+                result: { type: "string", description: "结果：帮忙/推掉/吵了/没事…" },
+                promise: { type: "string", description: "这次有没有留下承诺（没有就不传）" },
+                excerpt: { type: "string", description: "内容摘要 ≤200 字：这封信/这段话说了什么。超长的会截断并标「原文未存」——正文不落副册" },
+                points: { type: "array", items: { type: "string" }, description: "具体要点，最多 3 条、每条 ≤40 字（改期/要东西/拒绝/承诺）。注入时只报条数，不展开原文" },
+                source: { type: "string", description: "出处：指回原文的位置，如 session=<id>#<seq>、邮件 <主题> <日期>、QQ 私聊 <日期>。不传则记「未记」，不编造" },
+              },
+              required: ["who", "what"],
+            },
+          },
           records: {
             type: "array",
             description: "可选：顺带登记记录册三元组（主词｜副词｜状态），一行一件事，如 {sub:'父亲',attr:'芹菜',state:'不喜欢',aliases:['我爸']}。同主词副词改值会拒绝覆盖并提示先问用户。",
@@ -10620,7 +12193,7 @@ function apply(ctx) {
 
       name: "memory_search",
       description:
-        "跨层检索：behavior 人设/关系/笔记/日记（日常先用）、deep 常言/树状日记/引导、array 会话索引、user 档案、memo 便签、records 记录册（主词/副词/状态）、all。多词取交集，全不中退回部分命中；结果 #hash 用 memory_locate 取原文。只给 layer=memo/user 时直接列出该层。",
+        "跨层检索：behavior 人设/关系/笔记/日记（日常先用）、deep 常言/树状日记/引导、array 会话索引、user 档案、memo 便签、records 记录册（主词/副词/状态）、raw 深度回想（多关键词必须在同一段 2–3 轮原始对话里同时出现，返回那段之后的结局）、all。多词取交集，全不中退回部分命中；结果 #hash 用 memory_locate 取原文。只给 layer=memo/user 时直接列出该层。",
       parameters: {
         type: "object",
         properties: {
@@ -10747,7 +12320,7 @@ function apply(ctx) {
 
       name: "memory_grants",
       description:
-        "记忆条目的授权索引：按四条判据算「这条记忆允许我做什么」——read 本地读 / inject 进注入 / cite 对外引用 / share 原样发出。判据确定：cite 要有出处（source），share 还要原文照抄（verbatim）且不是听说。list 列条目、check 按 hash/keyword 看四项判定与理由、stats 看分布、shadow 看影子记录（当前无写入点，恒为 0，别当成「没有误伤」）。只读，只维护 deep/grants.jsonl。",
+        "记忆条目的授权索引：按四条判据算「这条记忆允许我做什么」——read 本地读 / inject 进注入 / cite 对外引用 / share 原样发出。判据确定：出处分三档——强（库内门牌 hash / 本地资产）、弱（外链，只能转述引用）、无（听说或没有出处，不许引用）；share 只认强出处 + 原文照抄（verbatim），writeGuard.requireStrongForShare 可放宽。list 列条目、check 按 hash/keyword 看四项判定与理由、stats 看分布、shadow 看影子记录（当前无写入点，恒为 0，别当成「没有误伤」）。只读，只维护 deep/grants.jsonl。",
       parameters: {
         type: "object",
         properties: {
@@ -11094,9 +12667,15 @@ function apply(ctx) {
       parameters: {
         type: "object",
         properties: {
+          ref: { type: "string", description: "钩子 ref（如 N12）：开 config.recall.hooks 时，长条目在注入里显示成一行钩子，用这个 ref 取回全文，支持 page/limit 分页" },
           hash: { type: "string", description: "按 hash（可只给前 8 位）或 keyword 定位记忆原文，返回文件:行号与整行 JSONL。" },
           keyword: { type: "string", description: "按关键词定位（子串匹配，作为 hash 之外的备选）" },
           layer: { type: "string", enum: ["behavior", "deep", "array", "user", "memo", "all"], description: "限定层，默认 all" },
+          context: { type: "number", description: "取证上下文：命中行前后各取几行（0–10，默认 0 = 只给命中原行，输出与旧版完全一致）" },
+          before: { type: "number", description: "取证上下文·往前几条（0–10）：找原因/起因用它；不传 before/after/context 时按 keyword 文本自动判方向" },
+          after: { type: "number", description: "取证上下文·往后几条（0–10）：找后续解释/后来怎么改的用它" },
+          page: { type: "number", description: "配合 ref：第几页（每页默认 2000 字）" },
+          limit: { type: "number", description: "配合 ref：每页字数（200–8000，默认 2000）" },
         },
       },
       output,
@@ -11190,9 +12769,10 @@ function apply(ctx) {
           if (!body) return action === "append" ? "append 需要 text" : "set 需要 text（要清空用 action=clear）";
           const hardLimit = budget * 2;
           if (action === "append") {
-            const absurdAppend = checkAbsurd(body);
-            if (absurdAppend && !args?.force) {
-              return `拒绝写入：这条属于${absurdAppend.reason}，默认规则里不记录这类指令（防止一条玩笑变成长期规则）。\n要真写，带 force=true 重来。\n内容：${body}`;
+            // 2026-11-24：荒诞判据统一走 guardWrite（rule=absurd）；force 只放行荒诞线，危险线永远不放
+            const appendGate = guardWrite({ kind: "core", text: body, meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
+            if (!appendGate.ok) {
+              return "拒绝写入：" + appendGate.reason + "\n要真写，带 force=true 重来。\n内容：" + body;
             }
             const appendBody = args?.owner ? coreLock.markOwnerLine(body) : body;
             const next = cur.trim() ? `${cur.trim()}\n${appendBody}` : appendBody;
@@ -11201,9 +12781,9 @@ function apply(ctx) {
             return `已追加${label}：${next.length}/${budget} 字${next.length > budget ? "（超预算，注入时会截断）" : ""}`;
           }
           if (body.length > hardLimit) return `太长：${body.length} 字，硬上限 ${hardLimit}（预算 ${budget}）。核心卡必须短，请先精简再 set。`;
-          const absurdSet = checkAbsurd(body);
-          if (absurdSet && !args?.force) {
-            return `拒绝写入：新文本里有${absurdSet.reason}。默认规则里不记录这类指令；要真写，带 force=true 重来。`;
+          const setGate = guardWrite({ kind: "core", text: body, meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
+          if (!setGate.ok) {
+            return "拒绝写入：新文本里有" + setGate.reason + "要真写，带 force=true 重来。";
           }
           const lock = coreLock.checkOwnerLock(cur, body);
           if (!lock.ok && !args?.ownerRelease) {
@@ -11245,9 +12825,10 @@ function apply(ctx) {
           const engine = learnLayer();
           const action = String(args?.action || "");
           if (action === "habit-add") {
-            const absurd = checkAbsurd(args?.text);
-            if (absurd && !args?.force) {
-              return `拒绝：这条属于${absurd.reason}，默认不记这类习惯（防止玩笑变成长期规则）。要真记，带 force=true 重来。`;
+            // 2026-11-24：习惯也走同一条荒诞判据（force 只放行荒诞线）
+            const habitGate = guardWrite({ kind: "habit", text: String(args?.text ?? ""), meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
+            if (!habitGate.ok) {
+              return "拒绝：" + habitGate.reason + "要真记，带 force=true 重来。";
             }
             const r = engine.addHabit({ text: args?.text, pattern: args?.pattern, mode: args?.mode });
             if (!r.ok) return `加不了：${r.error}`;
@@ -12081,7 +13662,7 @@ const plugin = {
   apply,
 };
 
-export { buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 
