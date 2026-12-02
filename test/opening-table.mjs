@@ -99,6 +99,9 @@ try {
   ok("当天提示完才销账", readTable().filter((r) => r.label === "提醒他交电费").length === 0);
 
   // 11) 每年同日：repeat=yearly 每年都能命中
+  // 2026-12-02 修：上一项把 opening-seen.json 写成了「今天+30 天」，当那天恰好等于本项用的
+  // 2027-01-01 时（12-02 + 30 天 = 2027-01-01），seen 门会先把注入挡掉——纯测试顺序依赖，不是产品 bug。
+  fs.rmSync(path.join(TMP, "state", "opening-seen.json"), { force: true });
   writeTable([{ date: "2020-01-01", label: "跨年", repeat: "yearly" }]);
   const tYear = String(mod.buildOpeningInjection(cfg, { nowMs: at("2027-01-01") }));
   ok("每年同日能命中", tYear.includes("跨年"), tYear.slice(0, 120));

@@ -24,7 +24,7 @@ write("deep/handoff.jsonl", [
 const HANDOFF = path.join(TMP, "deep", "handoff.jsonl");
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const { buildHandoffInjection, loadConfig } = mod;
+const { buildHandoffInjection, loadConfig, commitPendingSideEffects } = mod;
 
 let pass = 0;
 const fails = [];
@@ -37,6 +37,8 @@ try {
   const cfg = loadConfig();
   const before = fs.readFileSync(HANDOFF);
   const block = buildHandoffInjection(cfg);
+  // 2026-12-02：标 injected 改成延后提交（被门挡掉时不白标），测试要显式提交
+  commitPendingSideEffects();
   const after = fs.readFileSync(HANDOFF);
 
   ok("有 open 纸条 → 出块", block.includes("【记忆·交接纸条】") && block.includes("【记忆·交接纸条】"), block.slice(0, 80));

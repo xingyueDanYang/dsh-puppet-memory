@@ -656,6 +656,91 @@ function audioLabelsOf(entry) {
   return audioMetaOf(entry).map((m) => m.label);
 }
 
+// 2026-12-02：两阶段。build 只挑不落盘，pre-step 过完所有门、确认这轮真的要注入时才 commit；
+// 否则会被「没有新用户消息（PTC 后续步骤）」或「内容未变」的门挡掉，片段丢了、当天配额还白扣一次。
+// 2026-12-02：两阶段副作用的统一入口。build 函数只登记「要做的写操作」，
+// pre-step 过完所有门（有新用户消息、内容指纹变了）确认这轮真的要注入，才统一提交。
+// 起因：审计发现 due / handoff / lost_detail 都是「先落盘、后被门挡掉」——数据被消费掉了但用户没看到。
+const pendingSideEffects = [];
+function deferSideEffect(fn) { if (typeof fn === "function") pendingSideEffects.push(fn); }
+export function commitPendingSideEffects() {
+  while (pendingSideEffects.length) {
+    const fn = pendingSideEffects.shift();
+    try { fn(); } catch (err) { diag(`副作用提交失败：${err?.message || err}`); }
+  }
+}
+
+let pendingDailyPick = null;
+
+export function commitDailyRecall() {
+  if (!pendingDailyPick) return false;
+  try {
+    appendJsonl(pendingDailyPick.store, pendingDailyPick.record);
+    diag(`随机回忆已发：${pendingDailyPick.record.kind} ${String(pendingDailyPick.record.ts).slice(0, 10)}`);
+  } catch (err) {
+    diag(`随机回忆落账失败：${err?.message || err}`);
+  }
+  pendingDailyPick = null;
+  return true;
+}
+
+export function buildDailyRecall(cfg, sessionId) {
+  try {
+    if (pendingDailyPick) return pendingDailyPick.text; // 上轮没发出去的同一条，别重抽
+    const dc = { enabled: false, perDay: 1, months: 2, maxChars: 120, minAgeDays: 7, ...(cfg.dailyRecall || {}) };
+    if (!dc.enabled) return "";
+    const store = path.join(PATHS.deep, "daily-recall.jsonl");
+    const today = todayKey();
+    const used = readJsonl(store).filter((r) => r && r.hash);
+    const quota = Math.max(1, Math.min(3, Number(dc.perDay) || 1));
+    if (used.filter((r) => r.day === today).length >= quota) return "";
+    const seen = new Set(used.map((r) => r.hash));
+    const cutoff = Date.now() - Math.max(0, Number(dc.minAgeDays) || 7) * 86400000;
+    const months = [];
+    const now = new Date();
+    for (let i = 0; i < Math.max(1, Math.min(6, Number(dc.months) || 2)); i++) {
+      const d = new Date(now.getFullYear(), now.getMonth() - i, 1);
+      months.push(`${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}`);
+    }
+    const pool = [];
+    for (const m of months) {
+      const file = path.join(MEM_DIR, "behavior", "diary", `${m}.jsonl`);
+      if (!fs.existsSync(file)) continue;
+      for (const r of readJsonl(file)) {
+        if (!r) continue;
+        const ts = String(r.ts || "");
+        const t = Date.parse(ts);
+        if (Number.isFinite(t) && t > cutoff) continue;
+        if (r.kind === "auto-summary") {
+          const body = String(r.text || r.summary || "").replace(/\s+/g, " ").trim();
+          if (body.length < 40) continue;
+          pool.push({ hash: r.hash || sha1("s:" + body), kind: "摘要", ts, text: body });
+        } else if (r.kind === "turn" && !(r.tools && r.tools.length)) {
+          const u = String(r.user || "").trim();
+          const a = String(r.assistant || "").replace(/\s+/g, " ").trim();
+          if (u.length < 12 || a.length < 20) continue;
+          pool.push({ hash: r.hash || sha1("t:" + u + a), kind: "对话", ts, text: `${u} ⟶ ${a}` });
+        }
+      }
+    }
+    const fresh = pool.filter((x) => !seen.has(x.hash));
+    if (!fresh.length) return "";
+    const pick = fresh[Math.floor(Math.random() * fresh.length)];
+    const text = [
+      "【记忆·随机想起】",
+      `（${String(pick.ts).slice(0, 10) || "旧记"} 的旧片段，不是他刚说的，也不是规则。）`,
+      clip(pick.text, Math.max(40, Number(dc.maxChars) || 120)),
+      "他接这个话题就顺着说；没兴趣就不提，别追着问。",
+    ].join("\n");
+    pendingDailyPick = { store, record: { day: today, hash: pick.hash, kind: pick.kind, ts: pick.ts, at: nowISO() }, text };
+    diag(`随机回忆待发：${pick.kind} ${String(pick.ts).slice(0, 10)}（池 ${fresh.length}）`);
+    return text;
+  } catch (err) {
+    diag(`随机回忆失败：${err?.message || err}`);
+    return "";
+  }
+}
+
 function clip(text, max) {
   const s = String(text ?? "").replace(/\r?\n+/g, " ").trim();
   return s.length <= max ? s : `${s.slice(0, max)}…`;
@@ -835,6 +920,10 @@ function defaultConfig() {
     //   maxLines ：正文最多摆几条（1–6；默认 3）
     //   showWeak ：是否在末尾报"另有 N 条只擦到一点"（默认 true）
     //   activeProfile：从 profiles 里挑一套（""=用上面默认值）——"换一个人/换一个场景"就换这个值
+    // 2026-12-02 丹阳：每天随机捞一条「上下文里没有的」旧片段，自己冒出来一次。
+    // 默认关。池子只收 auto-summary 和「不带工具调用」的纯对话轮（干活流水一律不进），
+    // 抽过的 hash 记进 deep/daily-recall.jsonl，不再抽；minAgeDays 保证不捞最近几天的。
+    dailyRecall: { enabled: false, perDay: 1, months: 2, maxChars: 120, minAgeDays: 7 },
     recall: {
       // 2026-11-22 丹阳定：默认关——按词命中会把泛词（记忆/插件）捞成无关旧条目，实测用处不大；需要时主动查。
       enabled: false,
@@ -1789,12 +1878,16 @@ function buildHandoffInjection(cfg, { nowMs = Date.now() } = {}) {
   const picks = fresh.slice(-3);
   const lines = picks.map((r) => `· ${clip(String(r.summary || "").replace(/\s+/g, " ").trim(), 80)}`);
   // 注入即消费：标 injected（pull 只认 open，所以不会再被取走，也不会再出现）
-  try {
-    const ids = new Set(picks.map((r) => r.id));
-    writeHandoffs(kept.map((r) => (ids.has(r.id) ? { ...r, status: "injected", injectedAt: nowISO() } : r)));
-  } catch {
-    /* 标记失败也不影响这一轮显示 */
-  }
+  // 2026-12-02：改成延后提交——纸条是一次性的，标了 injected 就再也 pull 不到；
+  // 之前构建发生在「有没有新用户发言」的门之前，PTC 后续步骤会把它白标掉。
+  deferSideEffect(() => {
+    try {
+      const ids = new Set(picks.map((r) => r.id));
+      writeHandoffs(kept.map((r) => (ids.has(r.id) ? { ...r, status: "injected", injectedAt: nowISO() } : r)));
+    } catch {
+      /* 标记失败也不影响这一轮显示 */
+    }
+  });
   return [
     "【记忆·交接纸条】",
     "上一个会话或另一张桌子留下的「下一步该做什么」，取走后不再出现，别当长期记忆用：",
@@ -2731,14 +2824,18 @@ function buildDueInjection(cfg, { nowMs = Date.now(), persist = true } = {}) {
   const more = rest > 0 ? `\n（还有 ${rest} 条也到期了，用 memory_search 查）` : "";
   const body = clip(`${head}${more}`, Math.max(60, Number(opt.maxChars) || 140));
   if (persist) {
-    try {
-      book.lastDay = today;
-      book.notified = [...already, ...shown.map((x) => x.hash)].slice(-300);
-      state.due = book;
-      saveState(state);
-    } catch {
-      /* 记不住就少推一次，不影响注入本身 */
-    }
+    // 2026-12-02：改成延后提交——build 时只登记，等 pre-step 确认这轮真要注入才写。
+    // 否则被门挡掉时 book.lastDay 已经写了，当天不会再推第二次。
+    deferSideEffect(() => {
+      try {
+        book.lastDay = today;
+        book.notified = [...already, ...shown.map((x) => x.hash)].slice(-300);
+        state.due = book;
+        saveState(state);
+      } catch {
+        /* 记不住就少推一次，不影响注入本身 */
+      }
+    });
   }
   return [
     "【记忆·到期提醒】",
@@ -11238,6 +11335,7 @@ function apply(ctx) {
         let sayingText = "";
         let circleText = "";
         let lostDetailText = "";
+        let dailyRecallText = "";
         try {
           // v0.42：每轮现读 config.json（几百字节，代价可忽略）——参数改完下一轮就生效，不用重启。
           // 之前 cfg 是启动时加载的，改 recall 阈值/条数必须重启，正是这一点被吐槽"太别扭"。
@@ -11332,7 +11430,7 @@ function apply(ctx) {
             try {
               const ld = pendingLostDetail.get(sessionId);
               if (ld) {
-                pendingLostDetail.delete(sessionId);
+                deferSideEffect(() => pendingLostDetail.delete(sessionId));
                 lostDetailText = [
                   "【记忆·压缩提示】",
                   `上下文刚被压缩（压掉约 ${ld.items || "若干"} 条），原文里的细节已经不在上下文里：数字、名字、地点、约定、谁说了什么，可能只剩摘要。`,
@@ -11347,8 +11445,11 @@ function apply(ctx) {
           // 首轮不构建到期块：buildDueInjection 默认 persist=true（会把提醒标成已推），
         // 首轮反正不显示（cardsOnly），先构建等于把它白白吃掉——同交接纸条那个坑。
         if (!cardsOnly && !suppressed.has("due")) dueText = buildDueInjection(cfgLive);
+        if (!cardsOnly) dailyRecallText = buildDailyRecall((() => { try { return loadConfig() || cfg; } catch { return cfg; } })(), sessionId);
           // v0.40（B-99）：开幕表——今天/最近 N 天的特殊日子，每天只读一次
-          if (!suppressed.has("opening")) openingText = buildOpeningInjection(cfgLive);
+          // 2026-12-02 修：buildOpeningInjection 默认 persist=true（写 opening-seen.json、删一次性行）。
+          // 首轮构建后会被清空，等于当天提醒被白白吃掉——同交接纸条/到期块那个坑，这里之前漏了 !cardsOnly。
+          if (!cardsOnly && !suppressed.has("opening")) openingText = buildOpeningInjection(cfgLive);
           // v0.55：幕表「今日」（节日/节气/自定义），默认开
           if (!suppressed.has("opening")) {
             const festLine = todayFestivalLine(cfgLive);
@@ -11356,7 +11457,10 @@ function apply(ctx) {
           }
           // 到点通道：带钟点的条目走这条（首轮不构建，省得白标已提）
           if (!cardsOnly && !suppressed.has("opening")) {
-            const timedText = buildTimedDueInjection(cfgLive) + (buildPromiseDueInjection(cfgLive) ? "\n" + buildPromiseDueInjection(cfgLive) : "");
+            // 2026-12-02 修：原来这里调了两次 buildPromiseDueInjection——第一次就把 hash 写进 promise-due-seen.json，
+            // 第二次返回空串，正文永远拼不进去（只剩一个换行）。先存变量再判。
+            const promiseDueText = buildPromiseDueInjection(cfgLive);
+            const timedText = buildTimedDueInjection(cfgLive) + (promiseDueText ? "\n" + promiseDueText : "");
             if (timedText) openingText = [openingText, timedText].filter(Boolean).join("\n");
           }
           // 2026-11-23：写入侧关系抽取（默认关）。先无条件记环形缓冲，再按开关决定是否调模型。
@@ -11594,7 +11698,7 @@ function apply(ctx) {
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = ""; cueText = "";
-          peopleText = ""; lostDetailText = ""; nowText = ""; relCueText = "";
+          peopleText = ""; lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = "";
           diag("首轮只注入三张卡（其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
@@ -11605,7 +11709,7 @@ function apply(ctx) {
         // 所以这一行每轮都必须发：不能被「这一轮没别的东西可注入」的早退挡掉。
         const personaAnchorOn = String(((cfg && cfg.personaHint) || {}).mode || "off") !== "off";
         if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}`);
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -11633,6 +11737,9 @@ function apply(ctx) {
           diag("跳过注入：内容未变（指纹相同）");
           return decision;
         }
+        // 2026-12-02：所有门都过了，这轮确定要注入——这时才提交两阶段的副作用（随机回忆记账）
+        try { commitDailyRecall(); } catch {}
+        try { commitPendingSideEffects(); } catch {}
         lastInjected.set(sessionId, digest);
         if (userKey) lastUserInjected.set(sessionId, userKey);
         if (injectMode === "first-step") injectedOnce.add(sessionId);
@@ -11734,7 +11841,10 @@ function apply(ctx) {
         // 2026-11-25 丹阳：流程提醒（笔记绑工具）——按会话可用工具触发，一个会话只出现一次
         let toolNotesText = "";
         try {
-          toolNotesText = buildToolNotesInjection(cfgLive, availableToolNames(ctx, cfgLive));
+          // 2026-12-02 修：cfgLive 是上面 try 里的块级变量，这里在 try 外，一直是 ReferenceError，
+          // 被 catch 吞掉、只在 diag 留了 510 行「流程提醒生成失败」——流程提醒实际从没生效过。
+          const cfgNotes = (() => { try { return loadConfig() || cfg; } catch { return cfg; } })();
+          toolNotesText = buildToolNotesInjection(cfgNotes, availableToolNames(ctx, cfgNotes));
         } catch (err) {
           diag(`流程提醒生成失败：${err?.message || err}`);
         }
@@ -11745,6 +11855,7 @@ function apply(ctx) {
         const sayingMessage = sayingText ? injectionMessage(sayingText) : null;
         const circleMessage = circleText ? injectionMessage(circleText) : null;
         const lostDetailMessage = lostDetailText ? injectionMessage(lostDetailText) : null;
+        const dailyRecallMessage = dailyRecallText ? injectionMessage(dailyRecallText) : null;
         // v0.41（B-101）自我层：独立预算，不跟核心卡抢；审计按节奏走（有排队先补，没排队等够 N 段再查）
         let selfText = "";
         try {
@@ -11812,6 +11923,7 @@ function apply(ctx) {
             ["saying", sayingMessage],
             ["circle", circleMessage],
             ["lost_detail", lostDetailMessage],
+            ["daily_recall", dailyRecallMessage],
             ["text", text ? injectionMessage(text) : null],
             ["rel_cue", relCueText ? injectionMessage(relCueText) : null],
             ["people", peopleText ? injectionMessage(peopleText) : null],

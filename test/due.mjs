@@ -27,7 +27,7 @@ write("behavior/relations.jsonl", [
 ]);
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const { buildDueInjection, loadConfig, writeMemory, loadState, saveState } = mod;
+const { buildDueInjection, loadConfig, writeMemory, loadState, saveState, commitPendingSideEffects } = mod;
 const readDue = () => (loadState() || {}).due || {};
 const resetDue = (obj = { lastDay: "1970-01-01", notified: [] }) => { const st = loadState() || {}; st.due = obj; saveState(st); };
 
@@ -60,6 +60,8 @@ try {
   resetDue();
   const first = buildDueInjection(cfg);
   ok("第一次真推（persist）有内容", first.includes("【记忆·到期提醒】"));
+  // 2026-12-02：落盘改成两阶段，build 只登记，commit 才写——测试要显式提交
+  commitPendingSideEffects();
   const book = readDue();
   ok("记账：记了今天", /^\d{4}-\d{2}-\d{2}$/.test(String(book.lastDay || "")), String(book.lastDay));
   ok("记账：记了 3 个 hash", Array.isArray(book.notified) && book.notified.length === 3, JSON.stringify(book.notified));
@@ -70,6 +72,7 @@ try {
   // 换一天 + 来了一条新的到期
   fs.appendFileSync(path.join(TMP, "behavior", "notes.jsonl"), J({ kind: "note", hash: "aaaa000000000009", text: "新冒出来的一条欠账", ts: isoAt(-DAY), until: isoAt(-500) }) + "\n", "utf8");
   const later = buildDueInjection(cfg);
+  commitPendingSideEffects();
   ok("新到期的一条会推", later.includes("新冒出来的一条欠账"));
   ok("已经推过的老条目不再出现", !later.includes("昨天的截图还没发给他"));
 
