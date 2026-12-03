@@ -31,12 +31,12 @@ export function buildExtractPrompt(text, opts = {}) {
   return [...head,
     "从下面这段中文对话里抽出「可以长期记住的事实」，一件一行，只输出 JSON 数组，不要解释。",
     "每条字段：",
-    'sub：主词（人名或事物，尽量具体，如 霜霜 / 小赵 / 高姐）',
+    'sub：主词（人名或事物，尽量具体，如 家人 / 同事 / 房东）',
     'aliases：该主词在这段对话里出现过的代称数组（如 ["她","霜姐"]），没有就给 []',
     'attr：哪件事/哪个属性（如 借钱 / 生日 / 复查日 / 称呼约定）',
     'state：状态，简短，金额和日期照原文写（如 120元，月底前还）',
     'certainty：亲历 / 转述 / 猜测 / 未确认（谁猜的、谁说的一定要分清）',
-    'source：这句话是谁说的（用户 / 房东 / 妈妈 / 霜霜…）',
+    'source：这句话是谁说的（用户 / 房东 / 妈妈 / 同事…）',
     'at：如果能确定绝对日期就写 YYYY-MM-DD，看不出来就不要这个字段',
     'timeKind：有 at 时必填，取「到期」「发生」「提醒」之一（还钱/截止=到期，见面/生日=发生，让我喊你=提醒）',
     "",
@@ -79,7 +79,7 @@ export function parseExtracted(raw) {
     const timeKind = ["到期", "发生", "提醒"].includes(String(item.timeKind || "").trim()) ? String(item.timeKind).trim() : "";
     out.push({ sub, attr, state, ...(aliases.length ? { aliases } : {}), ...(certainty ? { certainty } : {}), ...(source ? { source } : {}), ...(at ? { at } : {}), ...(at && timeKind ? { timeKind } : {}) });
     // 有绝对日期时，额外记一条「时间条目」：主词=事件，副词=时间类型，状态=日期（原文）
-    // 这样检索「到期」「霜霜借钱」都能按词面命中，不靠遍历 at 字段
+    // 这样检索「到期」「某人借钱」都能按词面命中，不靠遍历 at 字段
     if (at) {
       const short = state.length > 20 ? state.slice(0, 20) + "…" : state;
       out.push({

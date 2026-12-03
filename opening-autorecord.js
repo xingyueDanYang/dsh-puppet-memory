@@ -55,7 +55,7 @@ function dayOf(ms) {
 
 /**
  * 从记录册「主词/别名」里找这句话提到的是谁（2026-11-22 丹阳：「主词、副词可以借用」）。
- * 借的是已有主词表，不另外维护一份；匹配取最长词，避免「霜」比「霜霜」先命中。
+ * 借的是已有主词表，不另外维护一份；匹配取最长词，避免短词比长词先命中。
  * @returns {{sub:string, word:string}|null}
  */
 export function matchEntity(sentence, entities) {

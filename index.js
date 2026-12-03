@@ -8819,7 +8819,7 @@ function searchRecords(query, limit = 8) {
   const tokens = q.split(/[\s,，、;；|/／]+/).filter(Boolean);
 
   // 2026-11-24：句子能"点名"某个主体（人名或物名/别名，取最长匹配）时，先把这个主体的记录整块带出来；
-  // 问「霜霜的忌口」应该一次带出关于霜霜的多条，而不是只带命中「忌口」两个字的零散行。
+  // 问「某人的忌口」应该一次带出关于这个人的多条，而不是只带命中「忌口」两个字的零散行。
   const named = matchSubjectInQuery(q, map);
   const agg = named ? recordsOfSubject(named.sub, map, 6) : [];
 
@@ -8859,7 +8859,7 @@ function searchRecords(query, limit = 8) {
 }
 
 // 句子点名的主体：在所有主词（含别名）里找出现在 query 中的最长匹配。
-// 只匹配停用外的；同一名字取最长，避免「霜」抢了「霜霜」。
+// 只匹配停用外的；同一名字取最长，避免短名抢了长名。
 function matchSubjectInQuery(query, map) {
   const q = String(query || "").toLowerCase();
   if (!q) return null;
@@ -12281,7 +12281,7 @@ function apply(ctx) {
                 enabled: { type: "boolean", description: "只给 sub、不给 attr/state 时：这是主词启停。false=该主词下所有记录退出检索（不必逐条标废），true=恢复" },
                 void: { type: "boolean", description: "给 sub+attr 且 void=true：把这一条标废（黑名单），不再参与检索，数据保留，可恢复" },
                 certainty: { type: "string", description: "确定性：亲历/转述/猜测/未确认（不传=未标）" },
-                source: { type: "string", description: "这句话是谁说的：用户/霜霜/房东/妈妈…" },
+                source: { type: "string", description: "这句话是谁说的：用户/家人/同事/房东…" },
                 at: { type: "string", description: "事件日期 YYYY-MM-DD（把「月底/周日/下个月10号」换算成绝对日期再传）" },
                 note: { type: "string", description: "备注，不参与检索主键" },
               },

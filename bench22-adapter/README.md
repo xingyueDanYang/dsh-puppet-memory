@@ -30,6 +30,17 @@ python -m bench22.runner --release <dataset目录> --system dsh-puppet-memory --
 python -m bench22.natural run --release <dataset目录> --natural <dataset>/natural --system dsh-puppet-memory --split dev --run <id>
 ```
 
+## 关于版本（补交说明，2026-12-03）
+
+`vendor/dsh-puppet-memory/` 是 **0.52.4 的冻结副本**，不是仓库最新版。这是有意的：
+参赛系统的检索内核就是这一版（2.2 自测的 v16 参包基于它跑出成绩），换成新版等于换系统、且没有验证过。
+仓库 `package.json` 的版本号是主线发版号，与参赛内核无关；请看 `vendor/dsh-puppet-memory/package.json` 的 0.52.4。
+
+本次补交清理了两处：
+1. `sidecar.mjs` 属性检索正则里写死的 M01 猫名「汤团」——已删除；
+2. 插件注释/提示词模板里的示例人名（霜霜 / 小赵 / 高姐）——已换成家人 / 同事 / 房东这类通用称呼。
+两处都不影响检索逻辑本身的泛化行为。
+
 ## 运行依赖
 
 - **Python 3.10+**，只用到标准库；harness 本身需要 numpy。
