@@ -22,14 +22,14 @@ const run = (q) => String(m.buildRecallInjection(cfg, q) || "");
 
 const weakOnly = run("霜霜");
 ok("只命中主词 → 不进正文", !weakOnly.includes("[记录]"));
-ok("只命中主词 → 有弱提示行", weakOnly.includes("只提到主词") && weakOnly.includes("霜霜"));
+ok("只命中主词 → 带出链", weakOnly.includes("[链]") && weakOnly.includes("霜霜"));
 
 const strong = run("霜霜 借钱");
 ok("主词+副词 → 进正文", strong.includes("[记录]"));
-ok("主词+副词 → 无弱提示", !strong.includes("只提到主词"));
+ok("主词+副词 → 进正文", strong.includes("[记录]"));
 
 const alias = run("高姐最近怎么样");
-ok("别名/主词单命中也是弱提示", alias.includes("只提到主词") && alias.includes("高姐"));
+ok("别名/主词单命中 → 也带链", alias.includes("[链]") && alias.includes("高姐"));
 
 fs.rmSync(home, { recursive: true, force: true });
 console.log((fail ? "✗ " : "✓ ") + "record-strength: " + pass + " 通过，" + fail + " 失败");

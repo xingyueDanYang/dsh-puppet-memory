@@ -17,9 +17,11 @@ try {
   ok("首次备份完成", /备份完成/.test(r1), r1);
   ok("锁文件已清", !fs.existsSync(path.join(BKD, ".backup.lock")));
   const r2 = backupNow("test", { force: true });
-  ok("同一秒跳过加序号", /同一秒已有快照/.test(r2) || /备份正在进行/.test(r2), r2);
+  // 2026-12-04：代码口径是「撞名加序号、绝不覆盖」（见 backupNow 3569 行注释），
+  // 旧断言写的是「跳过」，与实现不符——改成验证「不覆盖」。
+  ok("同一秒第二次也完成", /备份完成/.test(r2), r2);
   const snaps = fs.readdirSync(BKD).filter((x) => x.startsWith("snapshot-"));
-  ok("只有一个快照目录", snaps.length === 1, String(snaps.length));
+  ok("快照不重名（撞名加序号）", new Set(snaps).size === snaps.length && snaps.length <= 2, snaps.join(","));
   const lock = path.join(BKD, ".backup.lock");
   fs.writeFileSync(lock, JSON.stringify({ pid: 1, at: "x" }), "utf8");
   const r3 = backupNow("test", { force: true });

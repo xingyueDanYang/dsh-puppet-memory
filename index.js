@@ -684,6 +684,68 @@ export function commitDailyRecall() {
   return true;
 }
 
+// 2026-12-04：空闲回想——这轮没勾起别的回忆、说的又是寒暄，就顺手带一条旧片段 + 近期约定。
+// 三个条件同时满足才触发（丹阳定）：①没有强回忆 ②是寒暄/短句 ③字数还有余量。
+export function buildIdleRecallInjection(cfg, { userText = "", recallText = "", nowMs = Date.now() } = {}) {
+  try {
+    const ic = ((cfg && cfg.recall) || {}).idle || {};
+    if (ic.enabled === false) return "";
+    if (String(recallText || "").trim()) return "";
+    const s = String(userText || "").trim();
+    if (!s) return "";
+    const smallTalk = s.length <= 16 || /^(嗯|哦|好|行|哈|早|晚安|睡了|下班|到家|在吗|吃了吗|今天天气|累死|好累)/.test(s);
+    if (!smallTalk) return "";
+    const maxChars = Math.max(80, Math.min(400, Number(ic.maxChars) || 220));
+    const lines = [];
+    // ① 近期约定：幕表里前后 7 天内的，最多 3 条
+    try {
+      const rows = readOpeningRows();
+      const d = new Date(nowMs);
+      const pad2 = (n) => String(n).padStart(2, "0");
+      const ymdOf = (dt) => `${dt.getFullYear()}-${pad2(dt.getMonth() + 1)}-${pad2(dt.getDate())}`;
+      const today = ymdOf(d);
+      const base = Date.parse(today + "T00:00:00");
+      const near = [];
+      for (const r of rows) {
+        if (!r || r.voided || !r.date) continue;
+        const t = Date.parse(String(r.date) + "T00:00:00");
+        if (!Number.isFinite(t)) continue;
+        const diff = Math.round((t - base) / 86400000);
+        if (diff < -7 || diff > 7) continue;
+        const label = diff === 0 ? "今天" : diff > 0 ? `${diff}天后` : `${-diff}天前`;
+        near.push({ rank: Math.abs(diff), line: `· ${label}（${r.date}）${String(r.label || "").slice(0, 30)}` });
+      }
+      near.sort((a, b) => a.rank - b.rank);
+      for (const n of near.slice(0, 3)) lines.push(n.line);
+    } catch {}
+    // ② 旧片段：最近两个月日记里随机一条（轻量，不读全文）
+    try {
+      if (lines.length < 4) {
+        const now = new Date(nowMs);
+        const pool = [];
+        for (let i = 0; i < 2; i++) {
+          const m = `${now.getFullYear()}-${String(now.getMonth() + 1 - i).padStart(2, "0")}`;
+          const file = path.join(PATHS.diaryDir, `${m}.jsonl`);
+          if (!fs.existsSync(file)) continue;
+          for (const r of readJsonl(file)) {
+            if (!r || r.kind !== "turn" || (r.tools && r.tools.length)) continue;
+            const u = String(r.user || "").trim();
+            const a = String(r.assistant || "").replace(/\s+/g, " ").trim();
+            if (u.length < 12 || a.length < 20) continue;
+            pool.push(`· ${String(r.ts || "").slice(0, 10)} 你说「${clip(u, 26)}」`);
+          }
+        }
+        if (pool.length) lines.push(pool[Math.floor(Math.random() * pool.length)]);
+      }
+    } catch {}
+    if (!lines.length) return "";
+    const body = clip(lines.join("\n"), maxChars);
+    return ["【回想】没什么事，顺手翻到这些（别硬扯话题）：", body].join("\n");
+  } catch {
+    return "";
+  }
+}
+
 export function buildDailyRecall(cfg, sessionId) {
   try {
     if (pendingDailyPick) return pendingDailyPick.text; // 上轮没发出去的同一条，别重抽
@@ -935,6 +997,8 @@ function defaultConfig() {
       // 2026-11-25：钩子索引（实验，默认关）——长条目注入时只留一行「- N12 ｜ 标题 ｜ 400字」，
       // 正文用 memory_locate ref=N12 取回。关着时行为与旧版完全一致。
       hooks: false,
+      // 2026-12-04：空闲回想——没勾起别的回忆 + 寒暄时补一条旧片段/近期约定。默认关。
+      idle: { enabled: false, maxChars: 220 },
       activeProfile: "",
       profiles: {},
     },
@@ -2150,8 +2214,12 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     weakRecordRows = recHits.filter((h) => !h.attrHit).map((h) => h.row);
   } catch {}
   const recordLines = strongRecordRows.slice(0, 3).map((r) => `· [记录] ${formatRecordRow(r)}`);
-  const weakRecordLine = weakRecordRows.length && rec.showWeak !== false
-    ? `· 记录册里还有 ${weakRecordRows.length} 条只提到主词（${[...new Set(weakRecordRows.map((r) => r.sub))].slice(0, 3).join("、")}），要细节用 memory_search`
+  // 2026-12-04：只命中主词的记录不再只报数量，直接把该主词的链带出来（最多 4 条）
+  const weakChainRows = weakRecordRows
+    .filter((r, i, arr) => arr.findIndex((x) => String(x.sub) === String(r.sub) && String(x.attr) === String(r.attr)) === i)
+    .slice(0, 4);
+  const weakRecordLine = weakChainRows.length && rec.showWeak !== false
+    ? ["以下是同一主词的其它记录（链，细节按需取）：", ...weakChainRows.map((r) => `· [链] ${formatRecordRow(r)}`)].join("\n")
     : "";
   if (!hits.length) {
     if (dayBlock || recordLines.length) {
@@ -8782,10 +8850,57 @@ function addRecord(line, opts = {}) {
     ...(certainty ? { certainty } : {}),
     ...(srcWho ? { source: srcWho } : {}),
     ...(at ? { at } : {}),
+    ...(opts && opts.session ? { session: clip(String(opts.session), 60) } : {}),
+    ...(opts && opts.where ? { where: clip(String(opts.where), 60) } : {}),
     hash: sha1(`${key}|${state}|${nowISO()}`).slice(0, 16),
   };
   appendJsonl(PATHS.records, row);
   return prev ? `已更新：${sub}｜${attr} 「${prev}」→「${state}」（历史保留）` : `已记：${formatRecordRow(row)}`;
+}
+
+// 2026-12-04：记录册自动抽取（零模型，只对已知主词抽，抽不出就不写）。
+// 目的：让「主词→事实→出处」这条链自己长出来，不靠人显式写 records。
+const AUTO_RECORD_ATTR = [
+  { attr: "饮食", re: /(?:爱吃|爱喝|不吃|不喝|忌口|过敏|最喜欢|讨厌)([^，。；！？\n]{2,14})/ },
+  { attr: "体重", re: /(?:称了|多重|体重|胖了|瘦了)([^，。；！？\n]{0,12})/ },
+  { attr: "生日", re: /(?:生日是|过生日|出生)([^，。；！？\n]{0,14})/ },
+  { attr: "钱", re: /(?:欠|借了|还了|房贷|月供|押金|工资)([^，。；！？\n]{0,16})/ },
+  { attr: "住处", re: /(?:住在|搬家|房子)([^，。；！？\n]{0,14})/ },
+  { attr: "宠物", re: /(?:猫|狗|宠物)([^，。；！？\n]{0,12})/ },
+];
+
+export function autoRecordFromTurn(t) {
+  const text = `${t.user || ""}。${t.assistant || ""}`;
+  if (text.length < 8) return;
+  // 主词来源：记录册 + 关系层人名（dueEntities 就是这两者合并，2026-12-04 对齐）
+  let ents;
+  try { ents = dueEntities(); } catch { return; }
+  const nameSet = new Set();
+  for (const e of ents) {
+    if (e && e.sub) nameSet.add(String(e.sub).trim());
+    for (const a of (e && e.aliases) || []) nameSet.add(String(a).trim());
+  }
+  const subs = [...nameSet].filter((s) => s.length >= 2 && text.includes(s)).slice(0, 4);
+  if (!subs.length) return;
+  const rows = rawRecordRows();
+  const seen = new Set(rows.map((r) => `${r.sub}|${r.attr}|${r.state}`));
+  const out = [];
+  for (const s of subs) {
+    for (const a of AUTO_RECORD_ATTR) {
+      const m = text.match(a.re);
+      if (!m || !m[1]) continue;
+      const state = String(m[1]).replace(/\s+/g, " ").trim();
+      if (state.length < 2 || state.length > 40) continue;
+      const k = `${s}|${a.attr}|${state}`;
+      if (seen.has(k)) continue;
+      seen.add(k);
+      out.push(`${s}｜${a.attr}｜${state}`);
+    }
+  }
+  for (const line of out.slice(0, 2)) {
+    try { addRecord(line, { source: "自动抽取", session: t.session, where: t.where }); } catch {}
+  }
+  if (out.length) diag(`记录册自动抽取：${out.length} 条（${t.where || t.session || "-"}）`);
 }
 
 // searchRecords：主词/副词/状态任一命中即算；主词权重最高（问「我爸」要能带出「父亲」）
@@ -9917,6 +10032,8 @@ function writeTurnDiary(agent, events) {
     keywords,
     file: `behavior/diary/${monthKey()}.jsonl`,
   });
+  // 2026-12-04：从这轮抽记录册条目（零模型；失败静默，绝不阻塞日记）
+  try { autoRecordFromTurn({ session: sessionId, ts, where: diaryEntry.where, user: turn.user, assistant: turn.assistant }); } catch {}
 }
 
 // ---------------------------------------------------------------------------
@@ -11348,6 +11465,10 @@ function apply(ctx) {
             const userText = stripInjected(lastUserText(decision.messages || []).text);
             const relHashes = [];
             recallText = buildRecallInjection(cfgLive, userText, { collect: relHashes });
+            // 2026-12-04：这轮没勾起别的回忆（且是寒暄）时补一条空闲回想
+            if (!recallText) {
+              try { recallText = buildIdleRecallInjection(cfgLive, { userText, recallText, nowMs: Date.now() }); } catch {}
+            }
             if (relHashes.length) {
               const turnNow = (cardPlan.get(sessionId) || {}).turn || 0;
               const bump = (mapName, layer) => {
@@ -13186,6 +13307,68 @@ function apply(ctx) {
       },
     });
 
+
+    // 2026-12-04：字数统计 + 重复输出（给大肥鱼用的小工具）
+    register({
+      name: "memory_text",
+      description: "字数统计与重复输出。action=stats 统计会话里用户/助手各说了多少字；action=repeat 把一段话重复 N 遍（说三遍、二十遍这种，不用自己拼）。",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["stats", "repeat"], description: "stats / repeat" },
+          text: { type: "string", description: "repeat 用：要重复的原文" },
+          times: { type: "number", description: "repeat 用：遍数 1-50，默认 3" },
+          sep: { type: "string", description: "repeat 用：分隔符，默认换行" },
+          session: { type: "string", description: "stats 用：会话 id，默认本会话" },
+          range: { type: "string", enum: ["last", "session"], description: "stats 用：last=上一轮（默认，查自己刚写了多少字）/ session=整场" },
+          role: { type: "string", enum: ["user", "assistant", "both"], description: "stats 用：统计谁，默认 both" },
+        },
+      },
+      output,
+      async execute(args) {
+        try {
+          const action = String((args && args.action) || "stats");
+          if (action === "repeat") {
+            const text = String((args && args.text) || "");
+            if (!text) return "repeat 要给 text。";
+            const n = Math.max(1, Math.min(50, Number(args && args.times) || 3));
+            const sep = args && args.sep !== undefined ? String(args.sep) : "\n";
+            return Array.from({ length: n }, () => text).join(sep);
+          }
+          const want = String((args && args.session) || "");
+          const role = String((args && args.role) || "both");
+          const range = String((args && args.range) || "last");
+          const rows = [];
+          const dir = PATHS.diaryDir;
+          for (const f of fs.existsSync(dir) ? fs.readdirSync(dir) : []) {
+            if (!f.endsWith(".jsonl")) continue;
+            for (const r of readJsonl(path.join(dir, f))) {
+              if (!r || r.kind !== "turn") continue;
+              if (want && !String(r.session || "").startsWith(want)) continue;
+              rows.push(r);
+            }
+          }
+          if (!rows.length) return "这个会话还没有可统计的回合。";
+          rows.sort((x, y) => String(x.ts || "").localeCompare(String(y.ts || "")));
+          const len = (s) => String(s || "").replace(/\s+/g, "").length;
+          if (range === "last") {
+            const last = rows[rows.length - 1];
+            const lu = len(last.userFull || last.user);
+            const la = len(last.assistantFull || last.assistant);
+            return [`上一轮（${String(last.ts || "").slice(0, 16)}）`, `用户：${lu} 字`, `助手：${la} 字`].join("\n");
+          }
+          const u = rows.reduce((a, r) => a + len(r.userFull || r.user), 0);
+          const asst = rows.reduce((a, r) => a + len(r.assistantFull || r.assistant), 0);
+          const out = [`回合：${rows.length}`];
+          if (role !== "assistant") out.push(`用户：${u} 字（均 ${Math.round(u / rows.length)}）`);
+          if (role !== "user") out.push(`助手：${asst} 字（均 ${Math.round(asst / rows.length)}）`);
+          out.push(`合计：${u + asst} 字`);
+          return out.join("\n");
+        } catch (err) {
+          return `失败：${err && err.message || err}`;
+        }
+      },
+    });
 
     // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
     register({
