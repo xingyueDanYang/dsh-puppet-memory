@@ -332,6 +332,67 @@ function assetTypeOf(file, meta) {
   return assetTypeOfExt(path.extname(String(file || ""))) || "image";
 }
 
+// 2026-12-05：附件收件箱（修漏洞）。
+// 问题：用户发来的图只存在 ~/.dsh/attachments（宿主滚动清理），插件不主动存，讨论完就没了。
+// 做法：pre-step 从用户消息里抓 64 位 sha，命中原图就复制到 assets/inbox/<日期>/<sha><ext>，
+// 再往 assets/inbox/index.jsonl 追加一行。不写记忆条目、不进检索——全量留痕，重要的再挂到条目。
+function attachmentsRoot() {
+  const home = process.env.DSH_HOME || path.join(os.homedir(), ".dsh");
+  return path.join(home, "attachments");
+}
+
+function inboxIndexPath() {
+  return path.join(MEM_DIR, "assets", "inbox", "index.jsonl");
+}
+
+function readInboxIndex() {
+  try {
+    return readJsonl(inboxIndexPath());
+  } catch {
+    return [];
+  }
+}
+
+// 返回 { added, skipped, errors }；只认能在宿主附件库里找到的 sha。
+function archiveAttachments(userText, { session = "", nowMs = Date.now() } = {}) {
+  const out = { added: [], skipped: 0, errors: [] };
+  const text = String(userText || "");
+  if (!text) return out;
+  const shas = [...new Set((text.match(/\b[0-9a-f]{64}\b/g) || []).map((s) => s.toLowerCase()))];
+  if (!shas.length) return out;
+  const root = attachmentsRoot();
+  const index = readInboxIndex();
+  const known = new Set(index.map((r) => String(r && r.sha || "")));
+  const day = localDayKey(nowMs);
+  for (const sha of shas) {
+    if (known.has(sha)) { out.skipped += 1; continue; }
+    const src = path.join(root, "v1", "objects", sha.slice(0, 2), sha);
+    if (!fs.existsSync(src)) continue;
+    try {
+      const sniff = sniffAssetExt(src);
+      const ext = (sniff && sniff.ext) || ".bin";
+      const dir = path.join(MEM_DIR, "assets", "inbox", day);
+      fs.mkdirSync(dir, { recursive: true });
+      const dst = path.join(dir, sha + ext);
+      if (!fs.existsSync(dst)) fs.copyFileSync(src, dst);
+      const row = {
+        ts: new Date(nowMs).toISOString(),
+        sha,
+        file: path.relative(MEM_DIR, dst).split(path.sep).join("/"),
+        type: (sniff && sniff.type) || "unknown",
+        session: String(session || ""),
+      };
+      fs.mkdirSync(path.dirname(inboxIndexPath()), { recursive: true });
+      fs.appendFileSync(inboxIndexPath(), JSON.stringify(row) + "\n", "utf8");
+      known.add(sha);
+      out.added.push(row);
+    } catch (err) {
+      out.errors.push(sha.slice(0, 8) + ": " + (err && err.message));
+    }
+  }
+  return out;
+}
+
 // ---------------------------------------------------------------------------
 // v0.36（B-68）音频分类：枚举写死，不收自由文本
 // 为什么写死：tags 那套的教训——自由词一年后全是「语音2」「语音_重要」，分类就废了。
@@ -1883,13 +1944,9 @@ function formatNowLine(nowMs = Date.now()) {
     if (Number.isNaN(d.getTime())) return "";
     const pad = (n) => String(n).padStart(2, "0");
     const week = "日一二三四五六"[d.getDay()];
-    let tz = "";
-    try {
-      tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "";
-    } catch {
-      tz = "";
-    }
-    return `【现在】${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} 周${week}${tz ? `（${tz}）` : ""}`;
+    // 2026-12-05 丹阳：「现在」改成「时间」，别提别的——就是一行时间，不加时区不加解释。
+    // 时区固定按北京时间（书签「时间口径」），不再每次回读系统时区。
+    return `【时间】${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())} 周${week}`;
   } catch {
     return "";
   }
@@ -10882,7 +10939,7 @@ function openingUpdate({ index, label, date, lunar, note } = {}) {
   if (date !== undefined) row.date = String(date).trim();
   if (lunar !== undefined) row.lunar = String(lunar).trim();
   if (note !== undefined) row.note = String(note).trim();
-  const stamp = formatNowLine().replace(/^【现在】/, "");
+  const stamp = formatNowLine().replace(/^【(现在|时间)】/, "");
   row.source = `面板编辑 ${stamp}`;
   row.hash = openingHashOf(row);
   writeOpeningRows(rows);
@@ -11501,6 +11558,17 @@ function apply(ctx) {
         // 哪层缺超 30% 就只补那一层；没缺就啥也不补。
         let text = "";
         const userTextNow = stripInjected(lastUserText(decision.messages || []).text);
+        // 2026-12-05：用户发来的附件先落盘到 assets/inbox（修“昨天的图今天就没了”）。
+        // 默认开；config.attachments.inbox = false 可关。只留痕，不写记忆条目、不进检索。
+        try {
+          if (((loadConfig() || {}).attachments || {}).inbox !== false) {
+            const got = archiveAttachments(userTextNow, { session: sessionId });
+            if (got.added.length) diag(`附件收件箱：存入 ${got.added.length} 个（${got.added.map((r) => r.file).join("、")}）`);
+            if (got.errors.length) diag(`附件收件箱失败：${got.errors.join("；")}`);
+          }
+        } catch (err) {
+          diag(`附件收件箱异常：${err?.message || err}`);
+        }
         const queryForLayers = [userTextNow, ...linkTriggersOf(userTextNow)].join(" ");
         // 关系主词提示：命中就一行（不注入整层）
         let relCueText = "";
@@ -12042,10 +12110,8 @@ function apply(ctx) {
           if (fire) {
             const line = formatNowLine();
             if (line) {
-              const why = mode === "recall" ? "这次是因为想起了旧事，顺手把时间给你"
-                : mode === "both" ? "离上次说话够久，或这次翻出了旧事"
-                : `隔了 ${Math.round(gapMs / 60000)} 分钟以上没说话`;
-              nowText = `${line}\n（${why}。）`;
+              // 2026-12-05：只要时间本身，不要「隔了多久/因为什么」的旁白。
+              nowText = line;
               lastActiveAt.set(sessionId, Date.now()); // 兜底：万一没走 turn-stopping 也刷新时基
             }
           }
@@ -12106,7 +12172,16 @@ function apply(ctx) {
               changed: selfChanged,
             });
             selfText = wantSelf ? selfFull : "";
-            if (wantSelf) lastSelfTurn.set(sessionId, phaseTurn);
+            if (wantSelf) {
+              // 2026-12-05 丹阳：人设全文不再单独注入，改**绑在自我层**——自我层出现，人设入口就跟着出现。
+              // 只给一行指针，不展开全文（40 字，不跟自我层的 400 字预算抢）。
+              try {
+                if (fs.existsSync(path.join(MEM_DIR, "behavior", "persona-full.md"))) {
+                  selfText = (selfText ? selfText + "\n" : "") + "〔人设全文〕behavior/persona-full.md（需要时自己读，不再自动展开）";
+                }
+              } catch {}
+              lastSelfTurn.set(sessionId, phaseTurn);
+            }
           }
         } catch (err) {
           diag(`自我层注入失败：${err?.message || err}`);
@@ -12285,12 +12360,19 @@ function apply(ctx) {
           try {
             pendingLostDetail.set(sid, { at: Date.now(), items: Number(r.items) || 0, saved: Number(r.savedTokens) || 0 });
           } catch {}
-          // 视频教训（BV1Anea6UEqu）：压缩会静默丢东西，压完立刻体检三样要紧的还在不在
+          // 2026-12-05 丹阳：「压缩后不用自检了」，完整性交给自我层（指纹+镜像+审计）与三卡节奏。
+          // 机制留着但默认关：config.compaction.selfCheck = true 才跑，方便哪天想查一次。
+          let wantSelfCheck = false;
           try {
-            const chk = compactionSelfCheck(sid);
-            diag(`压缩后自检：${chk.ok ? "通过" : "未通过 → " + chk.checks.filter((c) => !c.ok).map((c) => c.name).join("、")}`);
-          } catch (e) {
-            diag(`压缩后自检失败：${e?.message || e}`);
+            wantSelfCheck = (loadConfig().compaction || {}).selfCheck === true;
+          } catch {}
+          if (wantSelfCheck) {
+            try {
+              const chk = compactionSelfCheck(sid);
+              diag(`压缩后自检：${chk.ok ? "通过" : "未通过 → " + chk.checks.filter((c) => !c.ok).map((c) => c.name).join("、")}`);
+            } catch (e) {
+              diag(`压缩后自检失败：${e?.message || e}`);
+            }
           }
           backupAsync("compress");
         }
@@ -14050,7 +14132,7 @@ const plugin = {
   apply,
 };
 
-export { deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { archiveAttachments, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

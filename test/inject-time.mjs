@@ -78,12 +78,13 @@ try {
   ok("注入正文里没有【现在】（时间归宿主每轮给）", !joined.includes("【现在】"), joined.slice(0, 80));
   ok("buildInjectionText 自己也不含【现在】", !String(inj).includes("【现在】"));
   const fixedNow = formatNowLine(new Date(2026, 10, 24, 14, 30).getTime());
-  ok("formatNowLine 形状：【现在】YYYY-MM-DD HH:mm 周X（时区）", /^【现在】\d{4}-\d{2}-\d{2} \d{2}:\d{2} 周[日一二三四五六]（.+）$/.test(fixedNow), fixedNow);
+  // 2026-12-05：抬头由「现在」改成「时间」，并去掉时区/解释，只留一行时间
+  ok("formatNowLine 形状：【时间】YYYY-MM-DD HH:mm 周X", /^【时间】\d{4}-\d{2}-\d{2} \d{2}:\d{2} 周[日一二三四五六]$/.test(fixedNow), fixedNow);
   ok("formatNowLine 按传入时刻格式化（不是当前时钟）", fixedNow.includes("2026-11-24 14:30"), fixedNow);
 
   // ---- 拿不到时间就不写 ----
   ok("时钟坏掉时 formatNowLine 返回空串", formatNowLine(NaN) === "");
-  ok("非法时间不产生【现在】", formatNowLine(new Date("nope").getTime()) === "");
+  ok("非法时间不产生时间行", formatNowLine(new Date("nope").getTime()) === "");
 
   // ---- 相对时长 ----
   ok("两天前 → 2 天前", ageLabelOf(twoDaysAgo) === "2 天前", ageLabelOf(twoDaysAgo));
