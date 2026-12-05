@@ -19,6 +19,8 @@ write("behavior/relations.jsonl", [
   J({ kind: "relation", ts: now, keyword: "守夜人", meaning: "小说设定：七条加最终条例", hash: "r0000001" }),
   J({ kind: "relation", ts: now, keyword: "钢盆", meaning: "不锈钢盆是饭碗的梗", hash: "r0000002" }),
   J({ kind: "relation", ts: now, keyword: "青鸟（小说设定）", meaning: "关键词带括号说明也要能命中", hash: "r0000003" }),
+  // v0.59：听来的材料要当场标出来（state=heard）
+  J({ kind: "relation", ts: now, keyword: "听说 核对", meaning: "这条是听说的，没核对过", state: "heard", hash: "r0000004" }),
 ]);
 write("behavior/user.jsonl", [J({ kind: "user", ts: now, keyword: "白米饭", text: "用户知道我爱吃白米饭", hash: "u0000001" })]);
 write("behavior/notes.jsonl", [J({ kind: "note", ts: now, text: "本地出图方案用 ComfyUI", hash: "n0000001", tags: ["出图"] })]);
@@ -71,6 +73,15 @@ try {
   // ---- 开关 ----
   const off = buildRecallInjection({ ...cfg, recall: { enabled: false } }, "你还记得守夜人吗");
   ok("recall.enabled=false 时什么都不加", off === "");
+
+  // ---- v0.59（2026-12-05）：全空 + 像是在问过去 → 明说没翻到，别硬编 ----
+  const emptyPast = buildRecallInjection(cfg, "你还记得上次说的那个日期吗");
+  ok("全空 + 问过去：给出「没翻到」", emptyPast.includes("没翻到"), emptyPast.slice(0, 30));
+  // v0.59：state=heard 的条目要标「听说，未核对」
+  const heard = buildRecallInjection(cfg, "听说 核对");
+  ok("听说的条目要标出来", heard.includes("（听说，未核对）"), heard.slice(0, 90));
+  const plainStmt = buildRecallInjection(cfg, "键盘有点脏");
+  ok("全空 + 普通陈述：仍不加任何东西", plainStmt === "", plainStmt.slice(0, 30));
 
   // ---- 未命中时整段注入与「关掉 recall」逐字节一致 ----
   const baseline = buildInjectionText({ ...cfg, recall: { enabled: false }, handoff: { injectOpen: false } }, 0);

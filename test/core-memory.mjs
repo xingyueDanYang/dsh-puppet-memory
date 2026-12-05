@@ -47,10 +47,10 @@ try {
   // ---- 1. 默认配置 ----
   const def = defaultConfig();
   ok("默认带 inject.core", def.inject.core && def.inject.core.enabled === true);
-  // 2026-11-21：核心卡默认预算从 600 调到 400（规则卡 400、状态卡 300 不变）。
-  ok("默认预算 400", def.inject.core.maxChars === 400);
+  // 2026-11-21：核心卡默认预算从 600 调到 400；2026-12-05 改回 600（规则卡 800、状态卡 400）。
+  ok("默认预算 600", def.inject.core.maxChars === 600);
   ok("默认每步注入", def.inject.core.everyStep === true);
-  ok("老配置（没有 core 段）也能取到默认值", coreOptions({ inject: {} }).budget === 400 && coreOptions({ inject: {} }).enabled === true);
+  ok("老配置（没有 core 段）也能取到默认值", coreOptions({ inject: {} }).budget === 600 && coreOptions({ inject: {} }).enabled === true);
   ok("能关掉", coreOptions({ inject: { core: { enabled: false } } }).enabled === false);
 
   // ---- 2. 没写 core.md 时什么都不发生 ----
@@ -73,9 +73,9 @@ try {
 
   // ---- 4b. v0.33 核心卡拆两半：稳定内容 core.md + 会变的状态 core-state.md，分开预算 ----
   ok("默认带状态段", def.inject.core.state && def.inject.core.state.enabled === true);
-  // 2026-11-18：用户要求 core-state 封顶 300；defaultConfig 同步 300，否则 coreOptions 里的 || 300 永远取不到。
-  ok("状态段默认 300 字", def.inject.core.state.maxChars === 300);
-  ok("coreOptions 带出状态预算", coreOptions({ inject: {} }).state.budget === 300);
+  // 2026-11-18：用户要求 core-state 封顶 300；2026-12-05 提到 400（defaultConfig 与 coreOptions 兜底要同步，否则 || 兜底永远取不到）。
+  ok("状态段默认 400 字", def.inject.core.state.maxChars === 400);
+  ok("coreOptions 带出状态预算", coreOptions({ inject: {} }).state.budget === 400);
   writeCore("【称呼】大肥鱼\n【红线】不傲娇\n");
   writeState("【主线】值班台已发布\n");
   const cs1 = coreInjection(cfgOn());
@@ -86,11 +86,11 @@ try {
 
   // 状态变长不会吃掉核心卡的 600 字预算
   writeCore("核".repeat(800));
-  writeState("状".repeat(400)); // 2026-11-18：预算 300，写 400 才验得到截断（正好 300 不算超）。
+  writeState("状".repeat(500)); // 2026-12-05：预算 400，写 500 才验得到截断（正好 400 不算超）。
   const cs2 = coreInjection(cfgOn());
   ok("核心卡仍按自己的预算截断到 600", cs2.text.startsWith("核".repeat(600)) && cs2.clipped === true, String(cs2.text.length));
-  ok("状态段按自己的预算截断到 300", cs2.stateText.length === 300 && cs2.stateClipped === true, String(cs2.stateText.length));
-  ok("总长度 = 600 + 标题 + 300", cs2.text.length === 600 + ("\n" + STATE_TITLE + "\n").length + 300, String(cs2.text.length));
+  ok("状态段按自己的预算截断到 400", cs2.stateText.length === 400 && cs2.stateClipped === true, String(cs2.stateText.length));
+  ok("总长度 = 600 + 标题 + 400", cs2.text.length === 600 + ("\n" + STATE_TITLE + "\n").length + 400, String(cs2.text.length));
 
   // 状态段可以单独关掉，也可以单独配预算
   ok("状态段能关", coreInjection({ inject: { core: { state: { enabled: false } } } }).stateText === "");
@@ -100,8 +100,8 @@ try {
 
   // ---- 4c. v0.33.1 规则单独一份：跟状态分开算，状态变化不会把规则再提醒一遍 ----
   ok("默认带规则段", def.inject.core.rules && def.inject.core.rules.enabled === true);
-  ok("规则段默认 400 字", def.inject.core.rules.maxChars === 400);
-  ok("coreOptions 带出规则预算", coreOptions({ inject: {} }).rules.budget === 400);
+  ok("规则段默认 800 字", def.inject.core.rules.maxChars === 800);
+  ok("coreOptions 带出规则预算", coreOptions({ inject: {} }).rules.budget === 800);
   writeCore("【称呼】大肥鱼\n");
   writeRules("【红线】不傲娇\n");
   writeState("【主线】在做规则拆分\n");
@@ -109,9 +109,9 @@ try {
   ok("规则段能读到", cr1.rulesText.includes("不傲娇") && cr1.rulesLength === cr1.rulesText.length);
   ok("规则排在稳定内容前面", cr1.text.startsWith("【红线】"));
   ok("三段都在 text 里", cr1.text.includes("【红线】") && cr1.text.includes("【称呼】") && cr1.text.includes(STATE_TITLE));
-  writeRules("规".repeat(500));
+  writeRules("规".repeat(900));
   const cr2 = coreInjection(cfgOn());
-  ok("规则段按自己的预算截断到 400", cr2.rulesText.length === 400 && cr2.rulesClipped === true, String(cr2.rulesText.length));
+  ok("规则段按自己的预算截断到 800", cr2.rulesText.length === 800 && cr2.rulesClipped === true, String(cr2.rulesText.length));
   ok("规则段能单独关", coreInjection({ inject: { core: { rules: { enabled: false } } } }).rulesText === "");
   writeRules("");
   writeState("");

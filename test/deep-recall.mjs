@@ -22,6 +22,14 @@ try {
   const hit = deepRecallRaw("蓝色星原 露米", 3);
   ok("多词同窗命中", /命中 [12] 段/.test(hit), hit.slice(0, 60));
   ok("带出结局", hit.includes("之后就") || hit.includes("↳ 之后"), hit.slice(0, 120));
+  // v0.59（2026-12-05）：乱字回忆——字对、顺序不对也能找回来
+  const scramble = deepRecallRaw("星蓝色原", 3);
+  ok("乱字也能命中", scramble.includes("乱序命中"), scramble.slice(0, 80));
+  // 同音：路(lu)→露、蜜(mi)→米，只在专名用字表里展开
+  const homophone = deepRecallRaw("路蜜呢", 3);
+  ok("同音字也能命中", homophone.includes("乱序命中"), homophone.slice(0, 90));
+  const scrambleMiss = deepRecallRaw("星原量子", 3);
+  ok("乱字也凑不齐就报没有", scrambleMiss.includes("没有同时出现"), scrambleMiss.slice(0, 60));
   const miss = deepRecallRaw("蓝色星原 量子计算", 3);
   ok("不全命中就报没有", miss.includes("没有同时出现"), miss.slice(0, 60));
   const viaSearch = searchMemory("蓝色星原 露米", "raw", 3);

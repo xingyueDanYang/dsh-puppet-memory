@@ -76,10 +76,11 @@ try {
   ok("apply 不抛异常", applyErr === "", applyErr);
   ok("没有被宿主契约拒收的工具", rejected.length === 0, rejected.map((r) => `${r.name}: ${r.why}`).join("；"));
   // 2026-11-22 QQ 通道拆除 -7；2026-11-24 工具合并 5 个（void→forget、cue→guide、identity→person、visibility→group、source→image）
-  ok("注册数量 = 24", tools.length === 24, `实际 ${tools.length}`);
+  // 2026-12-04 加 memory_text（+1）
+  ok("注册数量 = 25", tools.length === 25, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
-  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup"]) {
+  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_text"]) {
     ok(`注册了 ${want}`, names.includes(want));
   }
   ok("没有重复工具名", new Set(names).size === names.length);

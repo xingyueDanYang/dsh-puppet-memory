@@ -172,7 +172,8 @@ if (res.ok) {
   fs.rmSync(out2, { recursive: true, force: true });
 }
 
-ok("默认目录落在网盘同步夹或家目录", defaultCloudDir().includes("dsh-memory-cloud"), defaultCloudDir());
+// 文档（使用手册.md）三档：F 盘同步夹 -> 用户目录同步夹 -> 家目录 memory-cloud（不带 dsh- 前缀）
+ok("默认目录落在网盘同步夹或家目录", ["dsh-memory-cloud", "memory-cloud"].some((s) => defaultCloudDir().includes(s)), defaultCloudDir());
 
 // 清理
 try {

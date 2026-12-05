@@ -1006,9 +1006,10 @@ function defaultConfig() {
       maxChars: DEFAULT_INJECT_MAX,
       // every-step=每个会话每步保证在上下文里（不变不重复追加）；first-step=完整摘要只注入一次
       mode: "every-step",
-      // v0.22 核心记忆：behavior/core.md 小文件，默认「缺就补」地每步注入；2026-11-19 丹阳「用不了那么多」，预算 600→400。
+      // v0.22 核心记忆：behavior/core.md 小文件，默认「缺就补」地每步注入。
+      // 2026-11-19 丹阳「用不了那么多」600→400；2026-12-05 反过来「默认确实有点少」，定 core 600 / state 400 / rules 800。
       // 它先从 maxChars 总预算里扣，开核心卡不会让注入总量变长；关掉不影响旧行为。
-      core: { enabled: true, maxChars: 400, everyStep: true, state: { enabled: true, maxChars: 300 }, rules: { enabled: true, maxChars: 400 }, levels: { core: "strong", rules: "strong", state: "weak", self: "weak" } },
+      core: { enabled: true, maxChars: 600, everyStep: true, state: { enabled: true, maxChars: 400 }, rules: { enabled: true, maxChars: 800 }, levels: { core: "strong", rules: "strong", state: "weak", self: "weak" } },
   // 时间提示（v1.3，2026-11-17）：插件自己的钩子，零模型成本。mode=gap（隔久才给）/ recall（跟着回忆走）/ both / off
   now: { mode: "gap", gapMinutes: 10 },
   // 会话候选池（v0.48.1）：enabled=false 完全不进池；recentDays 只收最近 N 天的会话
@@ -1054,7 +1055,8 @@ function defaultConfig() {
     // 默认关：只存 240 字截断（够检索，体积小）。开了之后超出 240 字的部分写进 userFull/assistantFull，
     // **短字段照样保留**——注入与检索只读短字段，所以开全文不会让上下文变长。
     // 为什么要这个开关：原文只活在宿主的会话文件里，宿主哪天清理就没了；日记全文是第二份底。
-    diary: { fullText: false, maxChars: 8000 },
+    // 2026-12-04：默认开全文。原文只活在本字段和会话文件里，宿主清理会话后就没了。
+    diary: { fullText: true, maxChars: 8000 },
     // 自动摘要（v0.11.0）：压缩后 / 会话结束时用模型把本段回合压成一条【自动摘要】。
     // 默认关闭（模型调用要花 token，先手动开验证效果）。只写 diary 层，不进每轮注入。
     autoSummary: {
@@ -2133,6 +2135,13 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
       matched,
       strong,
       hash: entry?.hash ? String(entry.hash) : "",
+      // v0.59（2026-12-05）：材料是从别处推的/听来的，就当场标出来——
+      // 模型判断错了能回溯来源，也不会把摘要当成原话。
+      assume: entry?.state === "heard"
+        ? "（听说，未核对）"
+        : entry?.kind === "auto-summary"
+          ? "（自动摘要，非原话）"
+          : "",
     });
   };
   try {
@@ -2227,6 +2236,20 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     }
     const recBlock = recordLines.length ? ["以下是记录册里主词和副词都对上的条目：", ...recordLines] : [];
     if (weakRecordLine) recBlock.push(weakRecordLine);
+    // v0.59（2026-12-05）：全空时别再沉默。看起来在问过去的事就明说「没翻到」，
+    // 否则模型会拿常识硬补一个答案——这比说不知道更糟。
+    if (!dayBlock && !recBlock.length) {
+      const asksPast = /(上次|之前|以前|那次|说过|答应|记得|哪年|什么时候)/.test(String(userText || ""))
+        || /[？?]\s*$/.test(String(userText || "").trim());
+      if (asksPast) {
+        logRecall({ n: 0, strong: 0, weak: 0, matched: [], empty: 1 });
+        return [
+          "【记忆·没翻到】",
+          "这句话像是在问过去的事，但检索一条都没命中。",
+          "别编：直说「这条我没翻到，你确定说过？」，再让对方补一个关键词（人名/时间/物件）。",
+        ].join("\n");
+      }
+    }
     return [dayBlock, ...recBlock].filter(Boolean).join("\n");
   }
   const seen = new Set();
@@ -2250,7 +2273,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     const why = h.matched && h.matched.length ? `（命中：${h.matched.slice(0, 3).join("、")}）` : "";
     // 2026-11-21：注入内容占了 54.3% 的 token（丹阳的 Token 统计），单条摘要太长就压到 120 字
     const prose = clip(String(h.brief || "").replace(/\s+/g, " ").trim(), 120);
-    return `· [${h.layer}] ${prose}${h.hash ? ` #${h.hash}` : ""}${why}`;
+    return `· [${h.layer}] ${prose}${h.assume || ""}${h.hash ? ` #${h.hash}` : ""}${why}`;
   };
   const head = shown.length === picked.length
     ? "以下是按你这句话里的关键词顺手取回的几条记忆（不是全部；要细节用 memory_search）："
@@ -5095,14 +5118,20 @@ function compactionSelfCheck(sessionId) {
   if (!ok) {
     const missing = checks.filter((c) => !c.ok).map((c) => c.name).join("、")
     diag(`压缩后自检未通过：${missing}`)
+    // 2026-12-05：这条以前写进便签层（memo），把「未办事项」搅成告警堆。
+    // 自检是日志，不是待办——改记 events，仍可检索，但不占便签。
     try {
-      writeMemory({
-        layer: "memo",
-        text: `⚠️ 压缩后自检：${missing} 缺失（${record.at}）。压缩可能把要紧的东西一起带走了——下轮先核对核心卡和未办事项，再继续长任务。`,
-        tags: ["工作", "记忆"],
-      })
+      appendJsonl(PATHS.events, {
+        kind: "self-check",
+        ts: record.at,
+        session: record.session,
+        keyword: `压缩后自检：${missing}`,
+        meaning: `压缩后自检未通过：${missing} 缺失。压缩可能把要紧的东西一起带走了——下轮先核对核心卡和未办事项。`,
+        source: "compaction-check",
+        sourceKind: "self-check",
+      });
     } catch (e) {
-      diag(`压缩后自检写便签失败：${e?.message || e}`)
+      diag(`压缩后自检写事件失败：${e?.message || e}`)
     }
   }
   return record
@@ -6206,9 +6235,60 @@ function deepRecallItems(query, limit = 20, windowSize = 3, month = '') {
  * 深度回想（2026-11-28 丹阳）：多个关键词必须在同一段「2–3 轮对话窗口」里同时出现。
  * 找的是原始对话，返回那段「之后发生了什么」（结局）。零模型、纯本地；中文按子串匹配。
  */
+// v0.59（2026-12-05 丹阳）：乱字回忆——记不住原句时，字是打乱的也能找回来。
+// 判据：这些字在同一段里都能找到，且跨度不超过「字数的 4 倍、至少 12 字」。
+// 跨度限制是为了挡住「几个字散落在整段里」的假命中。
+// 同音表：只收本机专名用字（pinyin-map.json，495 字），不是全量拼音字典。
+// 文件开头几行是注释，读的时候先剥掉再 JSON.parse。
+let PINYIN_ALT = null;
+function homophoneMap() {
+  if (PINYIN_ALT) return PINYIN_ALT;
+  PINYIN_ALT = new Map();
+  try {
+    const raw = fs.readFileSync(new URL("./pinyin-map.json", import.meta.url), "utf8");
+    const body = raw.replace(/^\s*\/\/[^\n]*\n?/gm, "");
+    const m = JSON.parse(body);
+    const byPinyin = new Map();
+    for (const [ch, py] of Object.entries(m)) {
+      if (!byPinyin.has(py)) byPinyin.set(py, []);
+      byPinyin.get(py).push(ch);
+    }
+    for (const [ch, py] of Object.entries(m)) PINYIN_ALT.set(ch, byPinyin.get(py) || [ch]);
+  } catch {
+    PINYIN_ALT = new Map();
+  }
+  return PINYIN_ALT;
+}
+
+function looseSpanHit(text, chars, alt) {
+  if (!chars || !chars.length) return -1;
+  const spanLimit = Math.max(12, chars.length * 4);
+  const firsts = (alt && alt.get(chars[0])) || [chars[0]];
+  for (const f of firsts) {
+    for (let start = text.indexOf(f); start !== -1; start = text.indexOf(f, start + 1)) {
+      let last = start;
+      let ok = true;
+      for (const ch of chars) {
+        const cands = (alt && alt.get(ch)) || [ch];
+        let p = -1;
+        for (const c of cands) {
+          const q = text.indexOf(c, start);
+          if (q !== -1 && (p === -1 || q < p)) p = q;
+        }
+        if (p === -1 || p > start + spanLimit) { ok = false; break; }
+        if (p > last) last = p;
+      }
+      if (ok) return last - start + 1;
+    }
+  }
+  return -1;
+}
+
 function deepRecallRaw(query, limit = 8, windowSize = 3) {
   const tokens = String(query || "").toLowerCase().split(/[\s,，、;；|/]+/).filter((t) => t.length >= 1);
   if (!tokens.length) return "深度回想需要一个或多个关键词（例：蓝色星原 露米）。";
+  // 乱字回忆用的字集：去掉分隔符、去重、小写（单字也别丢）
+  const looseChars = [...new Set(String(query || "").replace(/[\s,，、;；|/]+/g, "").toLowerCase().split(""))].filter(Boolean);
   const dir = PATHS.diaryDir;
   let files = [];
   try {
@@ -6232,14 +6312,20 @@ function deepRecallRaw(query, limit = 8, windowSize = 3) {
     for (let i = 0; i + windowSize <= rows.length; i += 1) {
       const seg = rows.slice(i, i + windowSize);
       const text = seg.map((r) => String(r.user) + " " + String(r.assistant || "")).join(" ").toLowerCase();
-      if (!tokens.every((t) => text.includes(t))) continue;
+      // 先按原样（每个词都在）匹配；不行再试乱字（字都在、跨度够小）
+      let loose = false;
+      if (!tokens.every((t) => text.includes(t))) {
+        if (looseChars.length < 3) continue;
+        if (looseSpanHit(text, looseChars, homophoneMap()) < 0) continue;
+        loose = true;
+      }
       if (i <= lastEnd) continue;
       lastEnd = i + windowSize - 1;
-      hits.push({ sid, ts: seg[0].ts, seg, next: rows[i + windowSize] || null });
+      hits.push({ sid, ts: seg[0].ts, seg, next: rows[i + windowSize] || null, loose });
     }
   }
   if (!hits.length) {
-    return "深度回想：「" + query + "」在最近 3 个月的原始对话里没有同时出现。" + String.fromCharCode(10) + "（只匹配原文，同义改写和代词指代抓不到；可以少给一个词再试。）";
+    return "深度回想：「" + query + "」在最近 3 个月的原始对话里没有同时出现（乱字也试过了）。" + String.fromCharCode(10) + "（只匹配原文和乱序字，同义改写和代词指代抓不到；可以少给一个词再试。）";
   }
   hits.sort((a, b) => String(b.ts || "").localeCompare(String(a.ts || "")));
   const shown = hits.slice(0, Math.max(1, Math.min(30, Number(limit) || 8)));
@@ -6250,11 +6336,14 @@ function deepRecallRaw(query, limit = 8, windowSize = 3) {
     const pos = full.toLowerCase().indexOf(tokens[0]);
     const start = Math.max(0, pos - 50);
     const snip = (pos >= 0 ? (start > 0 ? "…" : "") + full.slice(start, pos + 90) : full.slice(0, 120)) + "…";
-    const body = "   命中：" + tokens.join(" + ") + "｜" + snip;
+    const why = h.loose ? "（乱序命中：字都在，顺序不同）" : "";
+    const body = "   命中：" + tokens.join(" + ") + why + "｜" + snip;
     const tail = h.next ? "   ↳ 之后：你「" + clip2(h.next.user, 40) + "」/ 我「" + clip2(h.next.assistant, 50) + "」" : "";
     return [head, body, tail].filter(Boolean).join(String.fromCharCode(10));
   });
-  return "深度回想：「" + query + "」命中 " + hits.length + " 段（最近 3 个月，" + windowSize + " 轮窗口）" + String.fromCharCode(10) + linesOut.join(String.fromCharCode(10));
+  const looseN = hits.filter((h) => h.loose).length;
+  const looseNote = looseN ? "，其中 " + looseN + " 段是乱序命中（字对、顺序不同）" : "";
+  return "深度回想：「" + query + "」命中 " + hits.length + " 段（最近 3 个月，" + windowSize + " 轮窗口" + looseNote + "）" + String.fromCharCode(10) + linesOut.join(String.fromCharCode(10));
 }
 
 function searchMemory(query, layer, limit, tag, includeVoided = false, minScore = 0, includeEnded = false, extra = {}) {
@@ -9987,8 +10076,9 @@ function writeTurnDiary(agent, events) {
     session: sessionId,
     ...(seqFrom !== null ? { seqFrom, seqTo, where: `${sessionId}#${seqFrom}-${seqTo}` } : { whereUnknown: true }),
     cwd,
-    user: clip(turn.user, 240),
-    assistant: clip(turn.assistant, 240),
+    // 2026-12-04：240→400——240 只够当「检索用的脸面」，结论句常被切掉
+    user: clip(turn.user, 400),
+    assistant: clip(turn.assistant, 400),
     tools: [...new Set(turn.tools)].slice(0, 8),
     keywords,
     hash,
@@ -10002,11 +10092,14 @@ function writeTurnDiary(agent, events) {
     // v0.42.2（丹阳 2026-11-12）：干活的回合不留全文——带工具调用的 turn 只存 240 字摘要 + 工具名，
     // 想复现过程就按门牌 seqFrom/seqTo 回原文。聊天回合照旧（fullText 开着就存全文）。
     // 想反悔：config.diary.fullTextSkipTools = false。
-    const skipTools = dcfg.fullTextSkipTools !== false && Array.isArray(turn.tools) && turn.tools.length > 0;
+    // 2026-12-04：长回复即使带工具也存全文——实验结论/排查结果都是「带工具的回合」，
+    // 按「有没有工具」一刀切会把结论切掉（实测丢过一整段三组实验的结论）。
+    const longReply = String(turn.assistant || "").length > 600;
+    const skipTools = dcfg.fullTextSkipTools !== false && !longReply && Array.isArray(turn.tools) && turn.tools.length > 0;
     if (dcfg.fullText && !skipTools) {
       const max = Math.max(240, Math.min(20000, Number(dcfg.maxChars) || 8000));
-      if (turn.user.length > 240) diaryEntry.userFull = clip(turn.user, max);
-      if (turn.assistant.length > 240) diaryEntry.assistantFull = clip(turn.assistant, max);
+      if (turn.user.length > 400) diaryEntry.userFull = clip(turn.user, max);
+      if (turn.assistant.length > 400) diaryEntry.assistantFull = clip(turn.assistant, max);
     }
   } catch {
     /* 配置读不到就按默认（不存全文） */

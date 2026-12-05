@@ -34,7 +34,11 @@ const r2 = compactionSelfCheck('sess-test')
 ok('缺核心卡时不通过', r2.ok === false)
 ok('点名缺的是核心卡', r2.checks.some((c) => c.name === '核心卡' && !c.ok))
 const memoRows = fs.readFileSync(memo, 'utf8').trim().split('\n').filter(Boolean)
-ok('缺东西时写了提醒便签', memoRows.some((l) => l.includes('压缩后自检')))
+// 2026-12-05：自检告警改记 events，不再污染便签层（便签只放未办事项）
+const eventsFile = path.join(TMP, 'behavior', 'events.jsonl')
+const eventRows = fs.existsSync(eventsFile) ? fs.readFileSync(eventsFile, 'utf8').trim().split('\n').filter(Boolean) : []
+ok('缺东西时记了事件', eventRows.some((l) => l.includes('压缩后自检')))
+ok('不再写进便签层', !memoRows.some((l) => l.includes('压缩后自检')))
 
 // 3) 便签太旧 → 不通过（未办事项过期）
 fs.writeFileSync(core, '【称呼】x\n【约定】y\n', 'utf8')

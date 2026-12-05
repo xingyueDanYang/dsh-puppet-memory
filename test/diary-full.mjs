@@ -39,14 +39,16 @@ const events = [
 const agent = { session: { header: { id: "session-test", cwd: "E:\\test" } } };
 
 try {
-  // ---- 1. 默认（fullText 关）：只存短字段 ----
+  // ---- 1. 显式关掉 fullText：只存短字段（2026-12-04 起默认改开，这里显式关）----
   const cfg0 = loadConfig();
-  ok("默认 diary.fullText=false", cfg0.diary?.fullText === false, JSON.stringify(cfg0.diary));
+  ok("默认 diary.fullText=true", cfg0.diary?.fullText === true, JSON.stringify(cfg0.diary));
+  setConfig({ diary: { fullText: false } });
+
   writeTurnDiary(agent, events);
   const r1 = tailRows(1)[0];
   ok("默认不写 userFull", !("userFull" in r1));
   ok("默认不写 assistantFull", !("assistantFull" in r1));
-  ok("默认 user 截断到 240（clip 加省略号，≤241）", String(r1.user).length <= 241 && String(r1.user).endsWith("…"), String(String(r1.user).length));
+  ok("短字段截断到 400（clip 加省略号，≤401）", String(r1.user).length <= 401 && String(r1.user).endsWith("…"), String(String(r1.user).length));
 
   // ---- 2. 打开 fullText：加字段，短字段照旧 ----
   setConfig({ diary: { fullText: true, maxChars: 8000 } });
@@ -56,7 +58,7 @@ try {
   ok("开了之后写 assistantFull", typeof r2.assistantFull === "string" && r2.assistantFull.length > 240, String(r2.assistantFull?.length));
   ok("userFull 是完整原文（含尾巴）", String(r2.userFull).endsWith("用户尾巴标记-USER-END"), String(r2.userFull).slice(-25));
   ok("assistantFull 是完整原文（含尾巴）", String(r2.assistantFull).endsWith("回答尾巴标记-ASSIST-END"), String(r2.assistantFull).slice(-25));
-  ok("短字段仍然存在且截断", String(r2.user).length <= 241 && String(r2.assistant).length <= 241 && String(r2.user).endsWith("…"));
+  ok("短字段仍然存在且截断", String(r2.user).length <= 401 && String(r2.assistant).length <= 401 && String(r2.user).endsWith("…"));
   ok("短字段不等于全文", r2.user !== r2.userFull);
 
   // ---- 3. 硬约束：全文不进注入 ----
