@@ -1,5 +1,13 @@
 # 版本历史
 
+- **0.59.2（2026-12-05）**：**记录册从「规则抽了就信」改成「规则只给线索，判断交给模型」**。
+  ① 自动抽取的条目一律标 `certainty=未确认` + `source_kind=inferred`，**检索时永远降级**（只当线索，不进正文）；手写/确认过的照常进正文。
+  ② 主词准入收紧：非中文/含代码标识符/常见非人名（重启、记录册、候选池…）不许当主词——之前真实库里抽出过 `CP｜宠物｜（4 项跳过）`、`memory_record ｜ 饮食` 这类。
+  ③ 属性搜索从「整段文本」改成「主词所在小句 → 同句邻句」，邻句里出现我/你/他/她或别的主词就不借（挡「高姐今天没来，隔壁的猫趴我腿上」被配成 高姐｜宠物）。
+  ④ 属性值清洗：去首尾标点、拒收纯英文/半句/Markdown 残片；自动抽取跳过假设句与否定句（`modality`）。
+  ⑤ 记录册补三个维度：`layer`（self/third：这是我的事还是别人的事）、`modality`（fact/hypothetical/negated）、`source_kind`（沿用既有枚举）；渲染时带〔推断〕〔听说〕这类标记。
+  ⑥ 一轮最多写 4 条记录（原 2 条，`config.records.autoMax` 可调，上限 8）。
+  工程侧：新增 `test/records-layer.mjs`（21 项）、`test/auto-record-admission.mjs`（4 项），全量 **124/124** 通过。
 - **0.59.1（2026-12-05）**：**修一个会丢东西的漏洞**——用户发来的图只存在宿主的 `~/.dsh/attachments`（那是滚动清理的临时区），插件从不主动存，于是「昨天的榜图今天就没了」。
   现在 `agent/pre-step` 会从用户消息里抓 64 位 sha，命中原图就复制到 `assets/inbox/<日期>/<sha><ext>`，再往 `assets/inbox/index.jsonl` 追加一行（时间/sha/路径/类型/会话）。**只留痕，不写记忆条目、不进检索**——几百张也不污染记忆；重要的再用 `memory_write images=` 从 inbox 挂到具体条目。
   默认开，`config.attachments.inbox = false` 可关。类型按文件头嗅探（沿用 `sniffAssetExt`），同 sha 不重复存。

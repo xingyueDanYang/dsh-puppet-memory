@@ -8763,7 +8763,9 @@ function mergeIntoEntry(old, incoming, ts, tags) {
 // A-145 记录册：主词｜副词｜状态
 // 专门收「长辈的口味」「某人的忌讳」这类散在长对话里、检索命中不了的东西。
 // 与 relations.jsonl 分开存、分别检索；钩子沿用 relations 的判定方式（主词/副词任一命中）。
-// 冲突不在这里裁决（那是 A-144）：同 (主词,副词) 已有不同状态时**不覆盖**，只回执点出。
+// 冲突不在这里裁决：同 (主词,副词) 改值时**追加新版本、历史保留**（不覆盖、也不拒写），
+// 取回时带出「改口；先前：X」——新值旧值一起给，由模型自己判断该用哪个（2026-11-26 定）。
+// 注：2026-12-05 修注释——原文写的是「不覆盖、只回执点出」，那是 11-25 的旧行为，已过时。
 // ---------------------------------------------------------------------------
 const RECORD_CERTAINTY = ["亲历", "转述", "猜测", "未确认"];
 const RECORD_STATE_MAX = 60;
@@ -8848,6 +8850,26 @@ function classesOfText(text) {
 // 主词表（一级索引，2026-11-21 丹阳提的「主词状态启用，才会选择副词」）：
 // 停用一个主词 = 它下面所有副词记录一起退出检索，不必逐条标废。
 // 主词的别名对该主词下的每条记录都生效，省得每条重复写别名。
+// 2026-12-05：第三方关系分层（主词 layer）与语气（modality）。
+// layer：主词是用户本人 → self；其他人/物 → third。显式给了就听显式的。
+// modality：假设 / 否定 这类句子不许当事实写进记录册（2.2 的 condition_twin 只有 20% 就是栽在这）。
+const SELF_NAMES = ["丹阳", "我", "本人", "用户", "自己"];
+function inferRecordLayer(sub, explicit) {
+  const e = String(explicit || "").trim();
+  if (e === "self" || e === "third") return e;
+  const name = String(sub || "").trim();
+  return SELF_NAMES.includes(name) ? "self" : "third";
+}
+
+const HYPOTHETICAL_RE = /(如果|假如|要是|万一|假设|要是说|梦到|梦见|幻想)/;
+const NEGATED_RE = /(没说过|没有说过|不是要|并不是|从没|并没|否认|谣言|假的|开玩笑)/;
+function detectModality(text) {
+  const s = String(text || "");
+  if (NEGATED_RE.test(s)) return "negated";
+  if (HYPOTHETICAL_RE.test(s)) return "hypothetical";
+  return "fact";
+}
+
 function subjectRows() {
   return readJsonl(PATHS.recordSubjects).filter((r) => r && r.kind === "subject" && r.sub);
 }
@@ -8947,7 +8969,8 @@ function recordKey(sub, attr) {
 function formatRecordRow(r) {
   // 2026-11-26：改口/纠正要看得出来——「改口；先前：X」而不是普通的「先前：X」
   const star = r.prev ? (r.corrected ? `（改口；先前：${r.prev}）` : `（后改；先前：${r.prev}）`) : r.corrected ? "〔改口〕" : "";
-  const meta = [r.at ? "@" + r.at : "", r.certainty ? "〔" + r.certainty + "〕" : "", r.source ? "(来源:" + r.source + ")" : ""].filter(Boolean).join(" ");
+  const srcMark = SOURCE_MARK[String(r.source_kind || "").trim()] || "";
+  const meta = [srcMark, r.at ? "@" + r.at : "", r.certainty ? "〔" + r.certainty + "〕" : "", r.source ? "(来源:" + r.source + ")" : ""].filter(Boolean).join(" ");
   const cls = r.cls ? `〔${r.cls}〕` : "";
   return `${r.sub} ｜ ${r.attr} ｜ ${r.state}${star}${r.note ? `（${r.note}）` : ""}${cls}${meta ? " " + meta : ""}  #${String(r.hash || "").slice(0, 8)}`;
 }
@@ -8986,6 +9009,16 @@ function addRecord(line, opts = {}) {
     ts: nowISO(),
     ...(corrected ? { corrected: true } : {}),
     subKind,
+    // 2026-12-05：分层与语气。老数据没有这两个字段，读取时按主词推断，不回写。
+    layer: inferRecordLayer(sub, opts && opts.layer),
+    // 2026-12-05：来源分类（同 SOURCE_KINDS）——自动抽取是规则推断出来的，填 inferred；手写默认 user_said。
+    source_kind: (() => {
+      const given = String((opts && opts.sourceKind) || "").trim();
+      if (SOURCE_KINDS.includes(given)) return given;
+      return String((opts && opts.source) || "") === "自动抽取" ? "inferred" : "user_said";
+    })(),
+    modality: detectModality(`${state} ${note}`),
+    ...(String((opts && opts.via) || "").trim() ? { via: clip(String(opts.via).trim(), 12) } : {}),
     ...(cls ? { cls } : {}),
     ...(prev ? { prev: clip(prev, RECORD_STATE_MAX), prevHash: current.hash } : {}),
     sub: clip(sub, 40),
@@ -9015,6 +9048,44 @@ const AUTO_RECORD_ATTR = [
   { attr: "宠物", re: /(?:猫|狗|宠物)([^，。；！？\n]{0,12})/ },
 ];
 
+// 属性值清洗：去首尾标点/引号，拒收半句、纯英文、重复主词。
+function cleanRecordValue(raw, sub) {
+  let v = String(raw || "").replace(/\s+/g, " ").trim();
+  const EDGE = "）)]}」』”’】、，。；：！？（([{【「『“‘";
+  while (v && EDGE.includes(v[0])) v = v.slice(1);
+  while (v && EDGE.includes(v[v.length - 1])) v = v.slice(0, -1);
+  v = v.trim();
+  if (v.length < 2 || v.length > 20) return "";
+  if (!/[\u4e00-\u9fff]/.test(v)) return "";
+  if (sub && v.includes(sub)) return "";
+  if (/跳过|未记|同上/.test(v)) return "";
+  // 2026-12-05：拒收 Markdown / 代码 / 链接残片（真实日记里抽到过「白米饭**」「娘指令呢」这类）
+  if (/\*\*|```|`|\]\(|@|https?:/.test(v)) return "";
+  return v;
+}
+
+// 2026-12-05：属性搜索范围——先自己的小句；没有再借同句的邻句，
+// 但邻句里若出现别的人（其他主词 / 我、你、他、她），说明那句不是在说这个主词，不借。
+// （「高姐今天没来，隔壁的猫又趴在我腿上」就是靠这条挡住的）
+function attrClausesFor(text, sub, nameSet) {
+  const out = [];
+  const sentences = String(text || "").split(/[。！？\n]/);
+  for (const sent of sentences) {
+    if (!sent.includes(sub)) continue;
+    const clauses = sent.split(/[，；]/);
+    const own = clauses.filter((c) => c.includes(sub));
+    for (const c of own) out.push(c);
+    const others = [...nameSet].filter((n) => n !== sub);
+    for (const c of clauses) {
+      if (c.includes(sub)) continue;
+      if (/(我|你|他|她)/.test(c)) continue;
+      if (others.some((n) => c.includes(n))) continue;
+      out.push(c);
+    }
+  }
+  return out;
+}
+
 export function autoRecordFromTurn(t) {
   const text = `${t.user || ""}。${t.assistant || ""}`;
   if (text.length < 8) return;
@@ -9026,25 +9097,59 @@ export function autoRecordFromTurn(t) {
     if (e && e.sub) nameSet.add(String(e.sub).trim());
     for (const a of (e && e.aliases) || []) nameSet.add(String(a).trim());
   }
-  const subs = [...nameSet].filter((s) => s.length >= 2 && text.includes(s)).slice(0, 4);
+  // 2026-12-05：主词准入 + 邻近匹配。
+  // 修的病：聊代码时把 memory_write / 记录册 / 候选池 当人名，属性随机配，值全是句子碎片
+  // （实测 8 条：CP｜宠物｜（4 项跳过）、记录册｜钱｜谁））。根因是属性在**整轮文本**里找，跟主词没关系。
+  const CN = /[\u4e00-\u9fff]/;
+  // 2026-12-05：关系层的关键词不全是人（「重启」是一条工作约定），
+  // 只让像人名的进记录册。停了这些常见动词/工具名，其余按 2~4 个汉字判。
+  const NON_PERSON = new Set(["重启", "备份", "发布", "记录册", "候选池", "规则册", "关系层", "记忆库", "插件", "工作日志"]);
+  const subs = [...nameSet]
+    .map((s) => String(s || "").trim())
+    .filter((s) => {
+      if (s.length < 2 || s.length > 6) return false;
+      if (!CN.test(s)) return false;
+      if (/[_./\\$#@]/.test(s)) return false;
+      if (NON_PERSON.has(s)) return false;
+      return text.includes(s);
+    })
+    .slice(0, 4);
   if (!subs.length) return;
   const rows = rawRecordRows();
   const seen = new Set(rows.map((r) => `${r.sub}|${r.attr}|${r.state}`));
   const out = [];
   for (const s of subs) {
+    // 属性必须和主词在同一小句里（按 ，。；！？换行 切）——
+    // 窗口法还是会把「高姐今天没来，隔壁的猫又趴我腿上」配成「高姐｜宠物」。
+    const clauses = attrClausesFor(text, s, nameSet);
+    if (!clauses.length) continue;
     for (const a of AUTO_RECORD_ATTR) {
-      const m = text.match(a.re);
+      let m = null;
+      let clause = "";
+      for (const c of clauses) {
+        if (detectModality(c) !== "fact") continue;  // 假设/否定句不进记录册
+        const mm = c.match(a.re);
+        if (mm) { m = mm; clause = c; break; }
+      }
       if (!m || !m[1]) continue;
-      const state = String(m[1]).replace(/\s+/g, " ").trim();
-      if (state.length < 2 || state.length > 40) continue;
+      const state = cleanRecordValue(m[1], s);
+      if (!state) continue;
       const k = `${s}|${a.attr}|${state}`;
       if (seen.has(k)) continue;
       seen.add(k);
       out.push(`${s}｜${a.attr}｜${state}`);
     }
   }
-  for (const line of out.slice(0, 2)) {
-    try { addRecord(line, { source: "自动抽取", session: t.session, where: t.where }); } catch {}
+  // 2026-12-05 丹阳：「副词有时候不只有一个，应该放宽」——一轮最多写 2 条改成 4 条，可配置。
+  let autoMax = 4;
+  try {
+    const m = Number((((loadConfig() || {}).records || {}).autoMax) || 4);
+    autoMax = Math.max(1, Math.min(8, m));
+  } catch {}
+  for (const line of out.slice(0, autoMax)) {
+    // 2026-12-05 丹阳：「这只是抽取规则，给模型进行原文判断吧」——
+    // 规则抽出来的只当**候选线索**（certainty=未确认），注入时降级、不进正文；判断交给模型看原话。
+    try { addRecord(line, { source: "自动抽取", certainty: "未确认", session: t.session, where: t.where }); } catch {}
   }
   if (out.length) diag(`记录册自动抽取：${out.length} 条（${t.where || t.session || "-"}）`);
 }
@@ -9054,6 +9159,26 @@ export function autoRecordFromTurn(t) {
 //   主词 + 副词 都命中 → 强命中（进正文）
 //   只命中主词        → 弱提示（一行，作为「该翻这条记忆了」的起点）
 // 之前只按 searchRecordsGrouped 整组带出，主词一擦到就全给，强弱就没了。
+// 2026-12-05：属性别名。人不会把属性词说全——问「高姐住哪」，属性写的是「住处」。
+// 只收长度 ≥2 的说法（单字如「住」会撞「记住」，宁可漏不可误）。
+const RECORD_ATTR_ALIASES = {
+  "饮食": ["口味", "忌口", "过敏", "爱吃", "爱喝", "吃啥", "吃什么", "喝什么"],
+  "住处": ["住哪", "哪住", "住在", "搬家", "房子", "租房", "哪儿住"],
+  "钱": ["借了", "借给", "还了", "欠", "工资", "房贷", "押金", "花了", "多少钱"],
+  "体重": ["多重", "体重", "胖了", "瘦了", "斤"],
+  "生日": ["生日", "出生", "过生日"],
+  "宠物": ["猫", "狗", "宠物", "养了"],
+};
+
+// 属性命中：先看属性词本身，再看别名表。
+function attrHitOf(textLower, attr) {
+  const a = String(attr || "").trim().toLowerCase();
+  if (!a) return false;
+  if (textLower.includes(a)) return true;
+  const aliases = RECORD_ATTR_ALIASES[a] || [];
+  return aliases.some((x) => textLower.includes(String(x).toLowerCase()));
+}
+
 function matchRecordHits(text, map) {
   const t = String(text || "").toLowerCase();
   if (!t) return [];
@@ -9064,8 +9189,14 @@ function matchRecordHits(text, map) {
     const keys = [r.sub, ...(Array.isArray(r.aliases) ? r.aliases : [])].map((x) => String(x || "").trim().toLowerCase()).filter((x) => x.length >= 1);
     const subHit = keys.some((k) => t.includes(k));
     if (!subHit) continue;
-    const attrHit = String(r.attr || "").trim() && t.includes(String(r.attr).trim().toLowerCase());
-    out.push({ row: r, subHit: true, attrHit: Boolean(attrHit) });
+    const attrHit = attrHitOf(t, r.attr);
+    // 2026-12-05：问「我/自己」的时候，第三方记录降级成弱提示（还给，但不进正文）。
+    const selfAsk = /我|自己|本人/.test(t);
+    const layer = r.layer || inferRecordLayer(r.sub);
+    // 自动抽取的条目只是候选：永远降级，让模型回原文核对，别当既成事实往正文里塞。
+    const candidate = String(r.certainty || "") === "未确认" || String(r.source || "") === "自动抽取";
+    const demote = candidate || (selfAsk && layer !== "self");
+    out.push({ row: r, subHit: true, attrHit: Boolean(attrHit) && !demote });
   }
   return out;
 }
@@ -14132,7 +14263,7 @@ const plugin = {
   apply,
 };
 
-export { archiveAttachments, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 
