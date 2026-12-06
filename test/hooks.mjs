@@ -56,7 +56,10 @@ const anyHash = Object.keys(st.byHash || {})[0];
 st.byHash[anyHash].day = "2000-01-01";
 st.byRef[ref].day = "2000-01-01";
 fs.writeFileSync(path.join(TMP, "deep", "hooks.json"), JSON.stringify(st, null, 2), "utf8");
-ok("⑥ 过期 ref 有明确提示", locateByRef(ref, {}).includes("已过期"), locateByRef(ref, {}).slice(0, 60));
+// 2026-12-06（R1 + 永久编号）：跨天的 ref 照样能取回，不再按天失效。
+const expiredOut = String(locateByRef(ref, {}));
+ok("⑥ 跨天 ref 仍能取回", expiredOut.includes("h1long") || expiredOut.length > 80, expiredOut.slice(0, 60));
+ok("⑥ 跨天 ref 不再报过期", !expiredOut.includes("已过期") && !expiredOut.includes("每天重编"), expiredOut.slice(0, 60));
 // 恢复当天状态，供后面断言用
 st.byHash[anyHash].day = new Date().toISOString().slice(0, 10);
 const today = (() => { const d = new Date(); const p = (n) => String(n).padStart(2, "0"); return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`; })();

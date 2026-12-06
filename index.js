@@ -1047,6 +1047,12 @@ function defaultConfig() {
     // 默认关。池子只收 auto-summary 和「不带工具调用」的纯对话轮（干活流水一律不进），
     // 抽过的 hash 记进 deep/daily-recall.jsonl，不再抽；minAgeDays 保证不捞最近几天的。
     dailyRecall: { enabled: false, perDay: 1, months: 2, maxChars: 120, minAgeDays: 7 },
+    // 2026-12-06：记录册的「发言人」取值（平台无关，默认空表=关）。
+    // 通道各不相同：QQ / 微信 / 钉钉 / 其他平台把发言人放在哪，由这里点路径告诉插件。
+    //   kinds：只在这些 source.kind 上取（空=不限）；fields：依次尝试的点路径，空=用内置那串。
+    //   例：{ kinds: ["qq"], fields: ["source.speaker"] }；{ fields: ["source.sender.name"] }
+    //   取不到就不写 from、主词仍按旧法（正文里找真名）。
+    records: { autoMax: 4, speaker: { kinds: [], fields: [] } },
     recall: {
       // 2026-11-22 丹阳定：默认关——按词命中会把泛词（记忆/插件）捞成无关旧条目，实测用处不大；需要时主动查。
       enabled: false,
@@ -2061,7 +2067,8 @@ function hookRefFor(entry, layer, nowMs = Date.now()) {
   const state = readHookState();
   const byHash = state.byHash && typeof state.byHash === "object" ? state.byHash : {};
   const old = byHash[hash];
-  if (old && old.day === day && old.ref) return old.ref;
+  // 2026-12-06：编号永久（重编会把同一 hash 再发一个新号，旧号变孤儿）——跨天也复用。
+  if (old && old.ref) return old.ref;
   const prefix = HOOK_LAYER_PREFIX[String(layer || "")] || "X";
   const counters = state.counters && typeof state.counters === "object" ? state.counters : {};
   const n = Math.max(0, Number(counters[prefix]) || 0) + 1;
@@ -2081,7 +2088,61 @@ function hookLineOf(entry, layer, body, { nowMs = Date.now(), max = 20 } = {}) {
   if (!ref) return "";
   const rawTitle = String((entry && (entry.keyword || entry.title || entry.brief)) || text).replace(/\s+/g, " ").trim();
   const title = clip(rawTitle, max);
-  return `- ${ref} ｜ ${title} ｜ ${text.length}字`;
+  // 2026-12-06（R1 修复）：ref 每天重编、跨天就失效，而注入行原来只有 ref——过一天就取不回来。
+  // 现在把短 hash 一起印上，ref 过期也能用 memory_locate hash=… 直接取。
+  const shortHash = String((entry && entry.hash) || "").trim().toLowerCase().slice(0, 8);
+  return `- ${ref} ｜ ${title} ｜ ${text.length}字${shortHash ? ` ｜ #${shortHash}` : ""}`;
+}
+
+// 2026-12-06：按「新的查询」重建编号表——把 hooks.json 和库里真实条目对账：
+//   · 已有 hash 的编号原样保留（旧引用不失效）
+//   · 库里长条目还没编号的，补编号（按层前缀续号）
+//   · 库里已经找不到的 hash，删掉它的编号（真正的孤儿）
+// 返回 {kept, added, pruned, total}。幂等：连续跑两次第二次全部 kept。
+export function rebuildHookRefs() {
+  const state = readHookState();
+  const byHash = { ...(state.byHash || {}) };
+  const byRef = {};
+  const counters = { ...(state.counters || {}) };
+  // 1) 收集库里真实存在、且够长的条目（和注入时同一把尺子：HOOK_MIN_CHARS）
+  const live = new Map();
+  for (const file of searchTargets("all")) {
+    if (!fs.existsSync(file)) continue;
+    for (const line of readText(file).split(/\r?\n/)) {
+      if (!line.trim()) continue;
+      const e = parseJsonlLine(line);
+      const hash = String((e && e.hash) || "").trim().toLowerCase();
+      if (!hash || live.has(hash)) continue;
+      const body = String(e.text || e.meaning || e.user || e.assistant || e.keyword || (e.sub ? `${e.sub} ｜ ${e.attr} ｜ ${e.state}` : ""));
+      if (body.length <= HOOK_MIN_CHARS) continue;
+      live.set(hash, { layer: String((e && e.kind) || ""), len: body.length });
+    }
+  }
+  // 2) 旧编号原样留下（只留 hash 还在库里的）
+  let kept = 0;
+  let pruned = 0;
+  const nextByHash = {};
+  for (const [hash, info] of Object.entries(byHash)) {
+    const ref = String(info && info.ref || "").toUpperCase();
+    if (!ref || !live.has(hash)) { pruned += 1; continue; }
+    nextByHash[hash] = { ref, layer: String(info.layer || live.get(hash).layer || ""), day: info.day || "" };
+    byRef[ref] = { hash, layer: nextByHash[hash].layer, day: info.day || "" };
+    kept += 1;
+  }
+  // 3) 没编号的补上（按层前缀续号；已有数字不回退）
+  let added = 0;
+  for (const [hash, info] of live) {
+    if (nextByHash[hash]) continue;
+    const prefix = HOOK_LAYER_PREFIX[info.layer] || "X";
+    const n = Math.max(0, Number(counters[prefix]) || 0) + 1;
+    const ref = prefix + n;
+    counters[prefix] = n;
+    nextByHash[hash] = { ref, layer: info.layer, day: localDayKey(Date.now()) };
+    byRef[ref] = { hash, layer: info.layer, day: localDayKey(Date.now()) };
+    added += 1;
+  }
+  writeHookState({ byHash: nextByHash, byRef, counters });
+  return { kept, added, pruned, total: Object.keys(nextByHash).length };
 }
 
 // 按 ref 取回全文，支持分页（page / limit 按字数切）。
@@ -2092,10 +2153,9 @@ function locateByRef(refArg, opts = {}) {
   if (!hit || !hit.hash) {
     return `ref ${ref} 不存在：没有这个编号（钩子只对当天注入过的长条目生效）。改用 hash 或 keyword 定位。`;
   }
-  const today = localDayKey(Date.now());
-  if (hit.day && hit.day !== today) {
-    return `ref ${ref} 已过期：它是 ${hit.day} 的编号，钩子每天重编。改用 hash（${String(hit.hash).slice(0, 12)}）或 keyword 定位。`;
-  }
+  // 2026-12-06 丹阳：「按新的查询进行编号重建」——编号不再按天重编，只要 hash 还在库里就永久有效。
+  // 跨天只当信息（哪天编的），不再拦；找不到才是真的失效。
+  const expiredNote = "";
   const hash = String(hit.hash).toLowerCase();
   let found = null;
   for (const file of searchTargets("all")) {
@@ -2114,7 +2174,9 @@ function locateByRef(refArg, opts = {}) {
   }
   if (!found) return `ref ${ref} 指向的条目已不在库里（hash ${hash.slice(0, 12)}），可能被删或归档。`;
   const entry = found.entry || {};
-  const body = String(entry.text || entry.meaning || entry.user || entry.assistant || entry.keyword || "");
+  // 2026-12-06（R3）：记录册行没有 text/meaning，正文是三栏——不认它就会取回「全文 0 字」。
+  const recordBody = entry.sub ? `${entry.sub} ｜ ${entry.attr} ｜ ${entry.state}` : "";
+  const body = String(entry.text || entry.meaning || entry.user || entry.assistant || entry.keyword || recordBody || "");
   const total = body.length;
   const limit = Math.max(200, Math.min(8000, Math.floor(Number(opts.limit) || 2000)));
   const page = Math.max(1, Math.floor(Number(opts.page) || 1));
@@ -2122,6 +2184,7 @@ function locateByRef(refArg, opts = {}) {
   const chunk = body.slice(from, from + limit);
   const head = `${ref} ｜ ${rel(found.file)}:${found.line} ｜ 全文 ${total} 字 ｜ 第 ${page} 页（每页 ${limit} 字）`;
   const lines = [head];
+  if (expiredNote) lines.unshift(expiredNote);
   if (!total) {
     lines.push("（这条没有正文，只有元数据；原始 JSONL 用 memory_locate hash=" + hash.slice(0, 12) + " 取）");
   } else {
@@ -3412,6 +3475,57 @@ function messageText(message) {
     .trim();
 }
 
+// 2026-12-06：发言人（speaker）——**平台无关**，按配置取「点路径」。
+// 起因：0.60 本想把记录册主词改成「群里谁说的，谁就是主词」。实测当前会话事件的 source 只有 {kind:"user"}，
+// 而 QQ / 微信 / 钉钉 / 其他平台各有各的字段——所以不做成某个平台专用代码，做成可配置的取值表：
+//   records.speaker = { kinds: ["qq","wechat"], fields: ["source.speaker","source.sender.name"] }
+// kinds 为空 = 不限来源；fields 依次尝试，第一个非空字符串即发言人。取不到就返回空，行为与旧版一致。
+function pathGet(obj, dotted) {
+  let cur = obj;
+  for (const key of String(dotted || "").split(".")) {
+    if (!key) continue;
+    if (cur == null || typeof cur !== "object") return undefined;
+    cur = cur[key];
+  }
+  return cur;
+}
+
+const DEFAULT_SPEAKER_FIELDS = ["source.speaker", "source.sender", "source.sender.name", "source.from", "source.nickname"];
+
+export function speakerFromEvents(events, override) {
+  let sp = override;
+  if (!sp || typeof sp !== "object") {
+    try { sp = ((loadConfig() || {}).records || {}).speaker || {}; } catch { sp = {}; }
+  }
+  const kinds = Array.isArray(sp.kinds) ? sp.kinds.map(String).filter(Boolean) : [];
+  const fields = Array.isArray(sp.fields) && sp.fields.length ? sp.fields.map(String) : DEFAULT_SPEAKER_FIELDS;
+  // 2026-12-06 丹阳：「用的人自己能加一份临时文件作为接口就行」。
+  // 所以除了 config.json，还认一份**用户自己写的**映射表（热读，不用改代码、不用重装）：
+  //   ~/.dsh/memory/state/speaker-map.json  →  { "qq": "source.speaker", "*": "source.from" }
+  // 键是 source.kind，"*" 是兜底；值是点路径。写坏了/不存在都当没有，退回 config 与内置默认。
+  let smap = {};
+  try {
+    const mf = path.join(MEM_DIR, "state", "speaker-map.json");
+    if (fs.existsSync(mf)) smap = JSON.parse(fs.readFileSync(mf, "utf8")) || {};
+  } catch { smap = {}; }
+  const fromMap = (kind) => {
+    const v = smap && Object.prototype.hasOwnProperty.call(smap, kind) ? smap[kind] : smap ? smap["*"] : undefined;
+    return typeof v === "string" && v.trim() ? v.trim() : "";
+  };
+  for (const ev of events || []) {
+    if (!ev || ev.type !== "user/message" || !ev.data) continue;
+    const kind = String(ev.data?.source?.kind || "");
+    if (kinds.length && !kinds.includes(kind)) continue;
+    const mapped = fromMap(kind);
+    for (const f of mapped ? [mapped, ...fields] : fields) {
+      const v = pathGet(ev.data, f);
+      const s = typeof v === "string" ? v.trim() : v && typeof v === "object" ? String(v.name || v.nick || "").trim() : "";
+      if (s) return s.slice(0, 24);
+    }
+  }
+  return "";
+}
+
 function extractTurn(events) {
   let user = "";
   let assistant = "";
@@ -3428,7 +3542,7 @@ function extractTurn(events) {
       tools.push(ev.data.name);
     }
   }
-  return { user, assistant, tools };
+  return { user, assistant, tools, speaker: speakerFromEvents(events) };
 }
 
 // ---------------------------------------------------------------------------
@@ -5294,7 +5408,8 @@ function searchTargets(layer) {
     ...dirJsonl(PATHS.diaryDir),
   ];
   // v0.40（B-99③）：开幕表也进检索——「我的生日是哪天/谁说的」要能搜到，来源在 source 字段
-  const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, ...dirJsonl(PATHS.treeDir)];
+  // 2026-12-06（R3 修复）：记录册也在 deep 下，但原来不在检索目标里——它的 hash 取不回来。
+  const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, PATHS.records, ...dirJsonl(PATHS.treeDir)];
   const array = [...arrayIndexFiles(), PATHS.sessionsIndex];
   if (layer === "behavior") return behavior;
   // 2026-11-20：diary 层只给真日记；对话流水（turn）在扫描循环里被 diaryOnly 排掉
@@ -7648,6 +7763,8 @@ function rebuildGuide() {
     links.push({
       ts: nowISO(),
       kind: "link",
+      // 2026-12-06（W2）：标出来源，重建时只替换自己生成的，别把别人写的 link 一起清了
+      src: "guide",
       keyword: n.keyword,
       hash: n.hash,
       file: n.file,
@@ -7657,7 +7774,9 @@ function rebuildGuide() {
       ...(n.cue ? { cue: n.cue } : {}),
     });
   }
-  const keep = readJsonl(PATHS.guide).filter((r) => r && r.kind !== "link");
+  // 2026-12-06（W2 修复）：原来只保 kind!=="link"，任何非 guide 生成的 link 行都会被重建清掉。
+  // 现在只替换 src==="guide" 的（旧数据没有 src，按 guide 生成物处理，保持原语义）。
+  const keep = readJsonl(PATHS.guide).filter((r) => r && (r.kind !== "link" || (r.src && r.src !== "guide")));
   writeJsonl(PATHS.guide, [...keep, ...links]);
   return { nodes: nodes.length, links: links.length, kept: keep.length };
 }
@@ -9104,9 +9223,14 @@ export function autoRecordFromTurn(t) {
   // 2026-12-05：关系层的关键词不全是人（「重启」是一条工作约定），
   // 只让像人名的进记录册。停了这些常见动词/工具名，其余按 2~4 个汉字判。
   const NON_PERSON = new Set(["重启", "备份", "发布", "记录册", "候选池", "规则册", "关系层", "记忆库", "插件", "工作日志"]);
-  const subs = [...nameSet]
+  // 2026-12-06：发言人优先当主词候选——群里「谁说的」不用再从正文猜（取不到 speaker 时行为不变）。
+  // 平台差异交给配置（records.speaker.fields），这里只认「已经拿到一个名字」。
+  const speaker = String((t && t.speaker) || "").trim().slice(0, 24);
+  const speakerOk = speaker.length >= 2 && !/[_./\\$#@]/.test(speaker) && !NON_PERSON.has(speaker);
+  const subs = [...new Set([...(speakerOk ? [speaker] : []), ...nameSet])]
     .map((s) => String(s || "").trim())
     .filter((s) => {
+      if (speakerOk && s === speaker) return true;
       if (s.length < 2 || s.length > 6) return false;
       if (!CN.test(s)) return false;
       if (/[_./\\$#@]/.test(s)) return false;
@@ -9121,7 +9245,10 @@ export function autoRecordFromTurn(t) {
   for (const s of subs) {
     // 属性必须和主词在同一小句里（按 ，。；！？换行 切）——
     // 窗口法还是会把「高姐今天没来，隔壁的猫又趴我腿上」配成「高姐｜宠物」。
-    const clauses = attrClausesFor(text, s, nameSet);
+    let clauses = attrClausesFor(text, s, nameSet);
+    // 发言人常常不在正文里（群里只有他说的话，没有他的名字）——这时退回全文小句；
+    // attrClausesFor("", …) 仍然会剔掉带「我/你/他/她」或别人名字的小句，避免把别人的事记到发言人头上。
+    if (!clauses.length && speakerOk && s === speaker) clauses = attrClausesFor(text, "", nameSet);
     if (!clauses.length) continue;
     for (const a of AUTO_RECORD_ATTR) {
       let m = null;
@@ -10267,7 +10394,14 @@ function writeTurnDiary(agent, events) {
     // 2026-12-04：240→400——240 只够当「检索用的脸面」，结论句常被切掉
     user: clip(turn.user, 400),
     assistant: clip(turn.assistant, 400),
+    // 2026-12-06：记**截断前**的原始长度（只存数不存全文）。
+    // 起因：想用「字数多=在工作」筛工作单元，实测 12-05 那天 206 轮，assistant 长度全顶在 401——
+    // 400 字截断把长度信号抹平了，只剩这两个数能区分长短回合。
+    lenU: String(turn.user || "").length,
+    lenA: String(turn.assistant || "").length,
     tools: [...new Set(turn.tools)].slice(0, 8),
+    // 2026-12-06：发言人（平台无关，取不到就不写这个字段）
+    ...(turn.speaker ? { from: turn.speaker } : {}),
     keywords,
     hash,
   };
@@ -10314,7 +10448,7 @@ function writeTurnDiary(agent, events) {
     file: `behavior/diary/${monthKey()}.jsonl`,
   });
   // 2026-12-04：从这轮抽记录册条目（零模型；失败静默，绝不阻塞日记）
-  try { autoRecordFromTurn({ session: sessionId, ts, where: diaryEntry.where, user: turn.user, assistant: turn.assistant }); } catch {}
+  try { autoRecordFromTurn({ session: sessionId, ts, where: diaryEntry.where, user: turn.user, assistant: turn.assistant, speaker: turn.speaker }); } catch {}
 }
 
 // ---------------------------------------------------------------------------
@@ -11141,6 +11275,26 @@ function apply(ctx) {
   // 会话级「已注入过一次」标记（inject.mode = first-step 时用）
   const injectedOnce = new Set();
   const seenEvents = new Map();
+  // 2026-12-06（W1 修复）：重启后 seenEvents 归 0，turn-stopping 会把整段历史再当一轮写进日记——
+  // 真实日记里出现过连续三条 where=#0-22306 / #0-22650 / #0-22877，门牌全是假的。
+  // 改成按会话持久化「已处理到的最大 seq」，重启后只处理 seq 更大的事件。
+  const turnCursorPath = path.join(PATHS.stateDir, "turn-cursor.json");
+  const readTurnCursors = () => {
+    try { const j = JSON.parse(readText(turnCursorPath)); return j && typeof j === "object" ? j : {}; } catch { return {}; }
+  };
+  const writeTurnCursor = (sessionId, lastSeq) => {
+    try {
+      const all = readTurnCursors();
+      all[sessionId] = { lastSeq: Number(lastSeq) || 0, at: new Date().toISOString() };
+      const keys = Object.keys(all);
+      if (keys.length > 200) {
+        keys.sort((a, b) => String(all[a]?.at || "").localeCompare(String(all[b]?.at || "")));
+        for (const k of keys.slice(0, keys.length - 200)) delete all[k];
+      }
+      fs.mkdirSync(PATHS.stateDir, { recursive: true });
+      fs.writeFileSync(turnCursorPath, JSON.stringify(all), "utf8");
+    } catch {}
+  };
   const registeredSessions = new Set();
   const lastSizes = new Map();
   const lastCompressBackup = new Map();
@@ -12304,13 +12458,7 @@ function apply(ctx) {
             });
             selfText = wantSelf ? selfFull : "";
             if (wantSelf) {
-              // 2026-12-05 丹阳：人设全文不再单独注入，改**绑在自我层**——自我层出现，人设入口就跟着出现。
-              // 只给一行指针，不展开全文（40 字，不跟自我层的 400 字预算抢）。
-              try {
-                if (fs.existsSync(path.join(MEM_DIR, "behavior", "persona-full.md"))) {
-                  selfText = (selfText ? selfText + "\n" : "") + "〔人设全文〕behavior/persona-full.md（需要时自己读，不再自动展开）";
-                }
-              } catch {}
+              // 2026-12-05 丹阳：人设全文只作参照，连指针也不注入——注入里没有的内容就不会被提起。
               lastSelfTurn.set(sessionId, phaseTurn);
             }
           }
@@ -12386,10 +12534,31 @@ function apply(ctx) {
       const events = session.snapshotEvents?.() ?? session.events ?? [];
       if (!Array.isArray(events) || !events.length) return;
 
-      const seen = Math.min(seenEvents.get(sessionId) ?? 0, events.length);
-      const slice = events.slice(seen);
+      // 2026-12-06：优先用持久化的 lastSeq（跨重启可靠）；没有 seq 的老数据回落到长度游标。
+      const maxSeq = events.reduce((m, e) => { const s = Number(e?.seq); return Number.isFinite(s) && s > m ? s : m; }, -1);
+      const cursor = readTurnCursors()[sessionId];
+      const lastSeq = cursor && Number.isFinite(Number(cursor.lastSeq)) ? Number(cursor.lastSeq) : -1;
+      // 2026-12-06：升级上来的第一轮没有游标，如果这时会话已经很长，说明是「重启后的历史回扫」——
+      // 只补光标、不写日记，免得又造出一条 #0-xxxx 的假门牌。
+      if (lastSeq < 0 && events.length > 200) {
+        seenEvents.set(sessionId, events.length);
+        writeTurnCursor(sessionId, maxSeq);
+        diag(`turn 游标初始化（session=${sessionId}，seq=${maxSeq}），跳过历史回扫`);
+        return;
+      }
+      let slice;
+      if (maxSeq >= 0 && lastSeq >= 0 && maxSeq >= lastSeq) {
+        slice = events.filter((e) => Number(e?.seq) > lastSeq);
+      } else if (maxSeq >= 0 && lastSeq >= 0 && maxSeq < lastSeq) {
+        // seq 倒退 = 会话被重建（或换了份会话文件），从头算，但记一笔，免得以后再误判
+        diag(`turn 游标倒退（session=${sessionId}，lastSeq=${lastSeq} > maxSeq=${maxSeq}），按新会话从头结算`);
+        slice = events;
+      } else {
+        slice = events.slice(Math.min(seenEvents.get(sessionId) ?? 0, events.length));
+      }
       seenEvents.set(sessionId, events.length);
       if (!slice.length) return;
+      writeTurnCursor(sessionId, maxSeq >= 0 ? Math.max(lastSeq, maxSeq) : events.length);
 
       // 压缩记账 / 备份 / 自动摘要统一由下面的 session/event 处理（v0.18），这里不再扫事件，
       // 避免重启后 seenEvents 清空、把历史 compress 调用重复数一遍的 bug。
