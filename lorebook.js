@@ -89,7 +89,7 @@ export function createLorebook({ dir } = {}) {
     const isAlways = Boolean(always);
     if (!ks.length && !isAlways) return { ok: false, error: "要么给 keywords（命中才注入），要么 always=true（常驻）" };
     const list = rows();
-    const dup = list.find((r) => r.enabled !== false && r.name === n);
+    const dup = list.find((r) => r.enabled !== false && !r.voided && r.name === n);
     if (dup) return { ok: false, error: `已有同名条目：${dup.id}（用 update 改它）` };
     const active = list.filter((r) => r.enabled !== false && !r.locked).length;
     const cap = Math.max(1, Number(loreDefaults.maxTotal) || 30);
@@ -117,7 +117,7 @@ export function createLorebook({ dir } = {}) {
     return { ok: true, row };
   }
 
-  function update({ id, name, keywords, content, priority, always, enabled, state, stateAt, locked, source } = {}) {
+  function update({ id, name, keywords, content, priority, always, enabled, state, stateAt, locked, source, voided, voidReason } = {}) {
     const key = String(id || "").trim();
     const list = rows();
     const i = list.findIndex((r) => r.id === key || r.id.startsWith(key));
@@ -144,6 +144,22 @@ export function createLorebook({ dir } = {}) {
     }
     if (always !== undefined) r.always = Boolean(always);
     if (enabled !== undefined) r.enabled = Boolean(enabled);
+    // 2026-12-06 丹阳：「已经废除的，还能轻易检索到是不正常的，加一层标废的条件，不能和正常的混在一起」。
+    // 停用（enabled=false）是「先别用」，标废（voided）是「这条作废了」——两者都要退出注入与常规列表，
+    // 区别在于标废会留下 voidedAt/voidReason，且 list 默认连停用列表里也不显示（要看得显式 includeVoided）。
+    if (voided !== undefined) {
+      if (voided) {
+        r.voided = true;
+        r.voidedAt = new Date().toISOString().slice(0, 10);
+        const why = String(voidReason || "").trim();
+        if (why) r.voidReason = why;
+        r.enabled = false;
+      } else {
+        delete r.voided;
+        delete r.voidedAt;
+        delete r.voidReason;
+      }
+    }
     if (locked !== undefined) {
       if (locked) r.locked = true;
       else delete r.locked;
@@ -163,14 +179,17 @@ export function createLorebook({ dir } = {}) {
     return { ok: true, removed: list.length - next.length };
   }
 
-  function list({ includeDisabled = false } = {}) {
-    return rows().filter((r) => includeDisabled || r.enabled !== false);
+  function list({ includeDisabled = false, includeVoided = false } = {}) {
+    return rows().filter((r) => {
+      if (r.voided) return includeVoided;   // 标废的默认一条都不出，和正常的彻底分开
+      return includeDisabled || r.enabled !== false;
+    });
   }
 
   /** 条数口径（2026-11-21）：locked 的条目不算「占名额」，只算总数；停用的也不算。 */
   function counts() {
     const all = rows();
-    const enabled = all.filter((r) => r.enabled !== false);
+    const enabled = all.filter((r) => r.enabled !== false && !r.voided);
     const locked = enabled.filter((r) => r.locked === true);
     const cap = Math.max(1, Number(loreDefaults.maxTotal) || 30);
     return {
@@ -190,7 +209,7 @@ export function createLorebook({ dir } = {}) {
     const text = String(contextText || "").toLowerCase();
     const hits = [];
     for (const r of rows()) {
-      if (!r || r.enabled === false) continue;
+      if (!r || r.enabled === false || r.voided) continue;
       if (r.always) {
         if (cfg.includeAlwaysOn === false) continue;
         hits.push({ r, score: 1000 + Number(r.priority || 0), matched: [] });

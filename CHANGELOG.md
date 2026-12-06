@@ -1,5 +1,11 @@
 # 版本历史
 
+- **0.61.0（2026-12-06）**：**六层目录 + 知识可写 + 代称表**。
+  ① **v2 六层布局**：`layout.js` 提供 core/work/hooks/facts/files/raw 映射，逻辑路径仍是 v1 形状（`behavior/…`、`deep/…`），只换物理位置；默认 v1，`config.layout` 手动切。配套迁移/反向合并脚本在发版仓库，不进 npm 包。
+  ② **知识指针可写**：`memory_write` 新增 `knowledge:{term,conclusion,aliases,library,doc,source}`，同 term 覆盖更新；`knowledge.js` 的读写都改走 layout（原来硬编码 `deep/`，v2 下会读冻结副本）。
+  ③ **术语代称表**：`facts/lexicon.jsonl`（speaker/says/means），`memory_search` 先查表再检索，命中给提示；**按当前说话人隔离**（`social.lastScene` 定位，认不出就不扩）。
+  ④ **事实候选扫描**：turn-stopping 里零模型扫用户原话（15 条 cue + 小说/稿子过滤），命中只写候选池 `fact-candidates.jsonl`，不走 writeGuard；cue 表按子代理对 7398 行日记的体检结果收敛。
+  ⑤ **社交事件接线**：`social.recordEvents` 现在真的会写（有 scene 才记，同一句不重复）；启动时打一行「准入检查：宿主提供/未提供 requestRejection」。
 - **0.60.0（2026-12-06）**：**六处修补：编号能取回、门牌不再失真、发言人可插拔**。
   ① **ref 编号永久有效**：原来钩子编号每天重编，隔天 `memory_locate ref=N1` 直接报「已过期」。现在注入行尾带短 hash（`- N42 ｜ 标题 ｜ 482字 ｜ #74c0f488`），编号只要 hash 还在库里就一直可用；`deep/hooks.json` 按真实条目重建（本机 32 → 485 条，0 个孤儿）。
   ② **门牌不再失真**：插件重启后 `seenEvents` 归 0，会把整段历史当一轮写进日记，门牌变成 `#0-22306` 这种假位置。改成按会话持久化 `state/turn-cursor.json`（lastSeq），重启只处理 seq 更大的事件；升级后第一轮只补游标、不写日记。

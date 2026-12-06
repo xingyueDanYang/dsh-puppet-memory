@@ -101,6 +101,16 @@
 |---|---|---|---|---|---|
 | A-60 | 写入层没有任何门禁：`memory_write` 对乱码、超长粘贴、**把注入块整段复制进记忆**照收不误；便签/笔记只按完全相同去重，近似重复会一条条堆积；人设文件同一行写两遍会真的出现两遍 | 〔数据〕 | v0.34 加**写入守卫**：①乱码拦截（替换字符 `�`、`锟斤拷`/`烫烫烫`、`Ã¢`/`â€` 一类误编序列）；②按层设字数上限（relation/saying 1200、user 800、memo 4000、note 8000、persona 1200、diary 4000）；③注入块结构标记（`<puppet_memory>`、`【核心记忆】` 等）拒收；④便签/笔记近似重复合并进旧条目（字符二元组 Jaccard ≥0.82，或长度比 ≥0.7 且包含度 ≥0.9），标签取并集、新文本多两成以上才替换正文；⑤人设整行去重。拒收只返回可读原因，不抛异常 | `node test/write-guard.mjs` 23 项全过；全套 24 套测试无回归；`writeGuard.enabled=false` 时行为回到 0.33.1 | 配置里把 `writeGuard.enabled` 设 `false` 即可回到旧行为，数据格式没变 |
 
+## 0.60.0（2026-12-06，正式版：编号永久 + 门牌修复 + 发言人可插拔）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-131 | 钩子编号每天重编，隔天 `memory_locate ref=N1` 直接报「已过期」；注入行里只有 ref、没有 hash，等于过一天就取不回来 | 〔接口〕 | 注入行尾加短 hash（`- N42 ｜ 标题 ｜ 482字 ｜ #74c0f488`）；编号不再按天失效，只要条目还在库里就一直可用；`deep/hooks.json` 按真实条目重建 | `node test/hook-ref-fix.mjs`（5 项：行内 hash、跨天可读、记录册可定位）；真实库重建回执 保留 32 / 补 453 / 孤儿 0 | 用 `deep/hooks.json.bak-20261206-103656` 覆盖回去；编译期行为由 `recall.hooks` 开关决定，关掉即回旧版 |
+| A-132 | 插件重启后 `seenEvents` 归 0，`turn-stopping` 把整段历史当一轮写日记，门牌变成 `#0-22306` 这种假位置 | 〔数据〕 | 按会话持久化 `state/turn-cursor.json`（lastSeq），只处理 seq 更大的事件；升级后第一轮只补游标、不写日记 | 重启后看 `behavior/diary/<月>.jsonl` 新行的 `where`，应是真实 seq 区间而不是 `#0-…`；`node test-all.mjs` 126/126 | 删掉 `state/turn-cursor.json` 即回到旧的「按事件条数」游标 |
+| A-133 | 日记 turn 行的 assistant 一律截在 401 字，「字数多=在干活」这个信号被抹平，长回合分不出来 | 〔数据〕 | turn 行新增 `lenU`/`lenA`（截断前原始长度），只存数字不存全文 | 看新落盘行：同日出现 `lenU 13 / lenA 601` 这类差值；注入与检索仍读短字段，体积不变 | 删掉这两个字段即可，读旧行不受影响（缺字段=未知） |
+| A-134 | 群聊里「谁说的」拿不到：会话事件的 `source` 只有 `kind:"user"`，QQ/微信/钉钉字段各不相同 | 〔接口〕 | 平台无关点路径：`records.speaker {kinds, fields}` 或用户自写 `state/speaker-map.json`（键=来源、值=点路径、`*` 兜底、热读、写坏不影响）；取不到则不写 `from`、行为不变 | `node test/speaker-subject.mjs`（14 项：默认路径、嵌套、kinds 白名单、映射表命中/* 兜底/写坏不影响、发言人当主词、无 speaker 不新增） | 停用配置项或删掉 `speaker-map.json`，主词回到「正文里找真名」 |
+| A-135 | 记录册条目的 hash 取不回来（`deep` 检索目标漏了 `records.jsonl`）；即便取到也只显示「全文 0 字」 | 〔接口〕 | `searchTargets("deep")` 补 `PATHS.records`；取回正文时认记录册三栏（`主词 ｜ 副词 ｜ 状态`） | `node test/hook-ref-fix.mjs`（记录册可按 hash 定位、取回显示三栏） | 去掉这两处改动即回旧行为；数据未动 |
+| A-136 | `memory_guide action=rebuild` 只保留 `kind!=="link"`，任何非它生成的 link 行都会被重建清掉 | 〔数据〕 | 新 link 标 `src:"guide"`，重建只替换自己生成的那批；旧数据（无 src）按原语义处理 | `node test/guide-links.mjs`；重建前后非 guide 的 link 行数不变 | 恢复重建前的 `deep/guide.jsonl`（重建产物可再生产） |
 ## 0.59.0（2026-12-05，正式版：乱字/同音回忆 + 没翻到就明说 + 来历标注 + 自检归位）
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |

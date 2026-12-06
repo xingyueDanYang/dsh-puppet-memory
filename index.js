@@ -110,11 +110,13 @@ import { loadCalendar, resolveAll } from "./when.js";
 import { judgePromiseDue } from "./promise-due.js";
 import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint } from "./agreement-watch.js";
 import { judgeInbox as judgeAgreementInbox } from "./agreement-judge.js";
-import { readKnowledge } from "./knowledge.js";
+import { readKnowledge, addKnowledge } from "./knowledge.js";
 import { createSessionMemory, isSpecialKey, normalizeSessionId, sessionMemoryPaths } from "./sessionmem.js";
 import { createLearn, coreLock, checkAbsurd } from "./learn.js";
 import { createConflictChecker, conflictDefaults } from "./conflict.js";
 import { createLorebook, loreDefaults } from "./lorebook.js";
+import { createHookRegistry, HOOK_KINDS } from "./hooks.js";
+import { buildPaths, layoutNameOf, toLogicalPath } from "./layout.js";
 import { createCircles, circleDefaults } from "./circle.js";
 import { createSearchIndex, sqliteAvailable, sqliteUnavailableReason } from "./searchindex.js";
 import { bigramsOf, createCuePrompter, selfEchoOf, stripInjected, verdictOf, worthCueing } from "./cueprompt.js";
@@ -188,6 +190,9 @@ const PATHS = {
   openingLunarMap: path.join(MEM_DIR, "deep", "opening-lunar-map.json"),
   treeDir: path.join(MEM_DIR, "deep", "tree"),
   guide: path.join(MEM_DIR, "deep", "guide.jsonl"),
+  // 0.60：钩子注册表（唯一事实源，append-only）
+  hooks: path.join(MEM_DIR, "deep", "hooks.jsonl"),
+  hooksIndex: path.join(MEM_DIR, "deep", "hooks-index.json"),
   // 压缩记录（v0.18）：只从官方 compaction/* 会话事件里取，一次压缩一行。
   compactionLog: path.join(MEM_DIR, "deep", "compaction-log.jsonl"),
   // v0.49.0：约定书签巡检记录（每轮原文落盘后扫一次，零模型）
@@ -197,6 +202,7 @@ const PATHS = {
   // A-145（0.50）：记录册——一行一条「主词｜副词｜状态」（如 父亲｜芹菜｜不喜欢）。
   // 与 relations 分开存、分别检索，钩子判定共用（主词或副词任一命中即算）。
   records: path.join(MEM_DIR, "deep", "records.jsonl"),
+  lexicon: path.join(MEM_DIR, "deep", "lexicon.jsonl"),
   // 主词表（一级索引）：主词带启用状态，停用后其下所有副词记录退出检索
   recordSubjects: path.join(MEM_DIR, "deep", "record-subjects.jsonl"),
   array: path.join(MEM_DIR, "array"),
@@ -210,6 +216,11 @@ const PATHS = {
   rawSessions: path.join(MEM_DIR, "assets", "raw-sessions"),
   rawIndex: path.join(MEM_DIR, "assets", "raw-sessions", "index.jsonl"),
 };
+
+// 2026-12-06（0.61 第一步）：路径收口。上面的表就是 **v1**（与旧版逐字节一致，所以默认什么都不变）；
+// 换成 v2 布局时由 layout.js 覆盖同一批键。布局在启动时读一次（config.layout，缺省 v1），改它要重启。
+const LAYOUT = layoutNameOf(MEM_DIR);
+if (LAYOUT !== "v1") Object.assign(PATHS, buildPaths(MEM_DIR, LAYOUT));
 
 // 2026-10-26（A-71）：默认人设模板改成中性占位。
 // 老版本这里写死了「用户叫我『大肥鱼』」——那是我们自己的称呼，却会被 ensure() 写进
@@ -870,7 +881,9 @@ function clip(text, max) {
 }
 
 function rel(file) {
-  return path.relative(MEM_DIR, file).replace(/\\/g, "/");
+  // 0.61 第一步：物理路径 → **逻辑路径**（永远是 v1 形状）。数据行里存的、以及 6218/10158 这些地方
+  // 比较的都是逻辑路径——不做这层映射，切到 v2 后这些比较会静默失效（返回 false 但不报错）。
+  return toLogicalPath(file, MEM_DIR, LAYOUT);
 }
 
 // ---------------------------------------------------------------------------
@@ -1053,6 +1066,17 @@ function defaultConfig() {
     //   例：{ kinds: ["qq"], fields: ["source.speaker"] }；{ fields: ["source.sender.name"] }
     //   取不到就不写 from、主词仍按旧法（正文里找真名）。
     records: { autoMax: 4, speaker: { kinds: [], fields: [] } },
+    // 2026-12-06：钩子注册表（0.60 新层）。**与 config.recall.hooks 不是同一个开关**——
+    // 那个是「长笔记折成一行 N12」，这个是「link/file/procedure 三类钩子的统一读写」。
+    // 默认全关：关着 = 不写不读，行为与 0.59 完全一致。
+    hookRegistry: {
+      enabled: false,
+      autoSettle: false,     // turn-stopping 自动产出 procedure（只记工具名序列）
+      maxPerTurn: 4,
+      readToolArgs: false,   // 实验：宿主是否带 tool/call 的参数，取不到就绝不猜路径
+      keepDays: 0,
+      inject: { enabled: false, maxItems: 2, maxChars: 240 },
+    },
     recall: {
       // 2026-11-22 丹阳定：默认关——按词命中会把泛词（记忆/插件）捞成无关旧条目，实测用处不大；需要时主动查。
       enabled: false,
@@ -2402,7 +2426,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
   // v0.48：知识指针——只给「原名 + 一句结论 + 全文在哪」，不抄原文
   let knowLines = [];
   try {
-    for (const k of readKnowledge(MEM_DIR)) {
+    for (const k of readKnowledge(MEM_DIR, LAYOUT)) {
       const keys = [k.term, ...(k.aliases || [])].map((x) => String(x || "").toLowerCase()).filter(Boolean);
       if (!keys.some((x) => text.includes(x))) continue;
       const where = k.library ? "（全文：库 " + k.library + (k.doc ? " / 文档 " + k.doc : "") + "）" : "";
@@ -3768,19 +3792,30 @@ function backupNow(reason, options = {}) {
     }
     fs.mkdirSync(dest, { recursive: true });
 
-    fs.cpSync(PATHS.deep, path.join(dest, "deep"), { recursive: true });
-    fs.cpSync(PATHS.array, path.join(dest, "array"), { recursive: true });
-    // 行为记忆（relations/user/memo/notes/diary/sources/persona）——以前漏了这个，恢复时指针全断
-    if (backup.behavior !== false && fs.existsSync(PATHS.behavior)) {
-      fs.cpSync(PATHS.behavior, path.join(dest, "behavior"), { recursive: true });
+    // 2026-12-06（0.61）：**不再写死目录名**。
+    // 写死过：v2 布局下 core/work/hooks/facts/files/raw 会被跳过，快照里只剩 sessions/config，
+    // 而且**不报错**——恢复时才发现东西没了。改成按实际存在的顶层目录整目录复制（布局无关）。
+    const TOP_SKIP = new Set(["backups", "memory-backups", "exports", "tmp"]);
+    // 备份目录 / 工作文件目录如果恰好落在记忆目录里面，必须排除——否则快照会把它们再抄一遍
+    // （工作文件是 GB 级、另有自己的一套轮转；备份目录自嵌套更糟）。
+    for (const p of [backup.dir, (backup.work || {}).dir]) {
+      const s = String(p || "").trim();
+      if (!s) continue;
+      const r = path.relative(MEM_DIR, path.resolve(s));
+      if (r && !r.startsWith("..") && !path.isAbsolute(r)) TOP_SKIP.add(r.split(path.sep)[0]);
     }
-    if (fs.existsSync(PATHS.assets)) {
-      fs.cpSync(PATHS.assets, path.join(dest, "assets"), { recursive: true });
-    }
-    // A-50（B-40 演练发现）：多人记忆 / 群档案没进备份——恢复时 social 整层会丢，而 stats 里也没提它。
-    const socialDir = socialPaths(MEM_DIR).dir;
-    if (fs.existsSync(socialDir)) {
-      fs.cpSync(socialDir, path.join(dest, "social"), { recursive: true });
+    const tops = fs
+      .readdirSync(MEM_DIR, { withFileTypes: true })
+      .filter((d) => d.isDirectory() && !TOP_SKIP.has(d.name))
+      .map((d) => d.name);
+    for (const name of tops) {
+      if (name === "behavior" && backup.behavior === false) continue;
+      const src = path.join(MEM_DIR, name);
+      try {
+        fs.cpSync(src, path.join(dest, name), { recursive: true });
+      } catch (err) {
+        diag(`备份跳过目录 ${name}：${err?.message || err}`);
+      }
     }
     if (backup.sessions !== false && fs.existsSync(SESSION_DIR)) {
       fs.cpSync(SESSION_DIR, path.join(dest, "sessions"), { recursive: true });
@@ -5398,6 +5433,41 @@ function compactionStatusLine() {
 // 记忆检索
 // ---------------------------------------------------------------------------
 
+// 2026-12-06：术语代称表（deep|facts/lexicon.jsonl）——只记丹阳的说法，用来扩查询，不当定义。
+// 每个人的叫法不一样：只按「当前说话人」查他自己那张表，认不出人就干脆不扩（宁可少扩，不串人）。
+function lexiconSpeakerOf(sessionId) {
+  try {
+    const sc = social.lastScene(String(sessionId || ""));
+    if (sc) {
+      if (sc.isOwner) return { id: "", name: "丹阳" };
+      return { id: String(sc.personId || ""), name: String(sc.personName || sc.nickname || "") };
+    }
+  } catch { /* 多人记忆没开 / 没场景：按主人私聊算 */ }
+  return { id: "", name: "丹阳" };
+}
+
+function lexiconExpand(query, speaker) {
+  const raw = String(query || "");
+  if (!raw.trim()) return { query: raw, hint: "" };
+  const sp = speaker || { id: "", name: "丹阳" };
+  if (!sp.id && !sp.name) return { query: raw, hint: "" };
+  try {
+    const rows = readJsonl(PATHS.lexicon) || [];
+    const lower = raw.toLowerCase();
+    for (const r of rows) {
+      const same = (sp.id && String((r && r.speakerId) || "") === sp.id) || (sp.name && String((r && r.speaker) || "") === sp.name);
+      if (!same) continue;
+      const says = String((r && r.says) || "").trim();
+      if (!says || !lower.includes(says.toLowerCase())) continue;
+      const means = String((r && r.means) || "").split(/[（(]/)[0].trim();
+      if (!means) continue;
+      const re = new RegExp(says.replace(/[.*+?^${}()|[\]\\]/g, "\\$&"), "i");
+      return { query: raw.replace(re, means), hint: `（按你的叫法「${says}」→ 我按「${means}」搜的）` };
+    }
+  } catch { /* 表不存在或读坏了就当没有 */ }
+  return { query: raw, hint: "" };
+}
+
 function searchTargets(layer) {
   const behavior = [
     PATHS.persona,
@@ -5409,7 +5479,8 @@ function searchTargets(layer) {
   ];
   // v0.40（B-99③）：开幕表也进检索——「我的生日是哪天/谁说的」要能搜到，来源在 source 字段
   // 2026-12-06（R3 修复）：记录册也在 deep 下，但原来不在检索目标里——它的 hash 取不回来。
-  const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, PATHS.records, ...dirJsonl(PATHS.treeDir)];
+  // 2026-12-06：钩子注册表也在 deep 下——memory_search 才能按 kind=hook 找到它。
+  const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, PATHS.records, PATHS.hooks, ...dirJsonl(PATHS.treeDir)];
   const array = [...arrayIndexFiles(), PATHS.sessionsIndex];
   if (layer === "behavior") return behavior;
   // 2026-11-20：diary 层只给真日记；对话流水（turn）在扫描循环里被 diaryOnly 排掉
@@ -6301,6 +6372,47 @@ function learnLayer() {
 // 冲突核对（v1.0，2026-11-15）：广取候选 + 小模型判读，只查"当前说法 vs 旧记忆"的事实矛盾。
 // 世界书 / 书签（v1.0，2026-11-15；2026-11-20 重定位）：**约定书签**——关键词命中才注入的约定条目
 let loreSingleton = null;
+// 2026-12-06：钩子注册表（单例，按需建）。与 loreLayer 同一种懒加载写法。
+let hookRegSingleton = null;
+function hookReg() {
+  if (!hookRegSingleton) hookRegSingleton = createHookRegistry({ dir: MEM_DIR });
+  return hookRegSingleton;
+}
+
+function hookEndpointText(x) {
+  if (!x || typeof x !== "object") return String(x || "");
+  if (x.path) return `文件 ${x.path}`;
+  if (x.where) return `回合 ${x.where}${x.hash ? ` #${String(x.hash).slice(0, 8)}` : ""}`;
+  if (x.hash) return `记忆 #${String(x.hash).slice(0, 8)}`;
+  if (x.cmd) return `命令 ${x.cmd}`;
+  if (x.text) return clip(String(x.text), 60);
+  return clip(JSON.stringify(x), 80);
+}
+
+function renderHook(r) {
+  const ends = [];
+  if (r.a) ends.push(hookEndpointText(r.a));
+  if (r.b) ends.push(hookEndpointText(r.b));
+  for (const x of r.refs || []) ends.push(hookEndpointText(x));
+  const steps = (r.steps || []).map((s, i) => `  ${i + 1}. ${hookEndpointText(s)}`);
+  return [
+    `${r.ref || r.id} ｜ ${r.hkind} ｜ ${r.text}${r.voided ? "（已标废）" : ""}`,
+    r.why ? `为什么：${r.why}` : "",
+    ends.length ? `锚点：${ends.join("  →  ")}` : "",
+    steps.length ? `步骤：\n${steps.join("\n")}` : "",
+    r.where ? `门牌：${r.where}` : "",
+  ].filter(Boolean).join("\n");
+}
+
+// 按 ref 读一条钩子：H 号走注册表，旧 N/R/U/D/S/P 回落 legacy（locateByRef）。
+function hookReadByRef(refArg) {
+  const ref = String(refArg || "").trim().toUpperCase();
+  const hit = hookReg().find({ ref });
+  if (!hit) return "";
+  if (hit.legacy) return locateByRef(ref);
+  return renderHook(hit);
+}
+
 function loreLayer() {
   if (!loreSingleton) loreSingleton = createLorebook({ dir: MEM_DIR });
   return loreSingleton;
@@ -8509,7 +8621,7 @@ function buildStats() {
     // 2026-11-24：存在性用 rawState 判（弱档 stateText 为空，但文件里有内容也得报这一行）
     if (core.rawState && String(core.rawState).trim()) {
       const shown = core.stateText || String(core.rawState).slice(0, core.stateBudget);
-      fileStats.push(`behavior/core-state.md: ${String(core.rawState).trim().length}/${core.stateBudget} 字（当前状态，首轮/每 100 轮/改过才补${core.stateClipped ? "，超预算已截断" : ""}）`);
+      fileStats.push(`${path.relative(MEM_DIR, PATHS.coreState).replace(/\\/g, "/")}: ${String(core.rawState).trim().length}/${core.stateBudget} 字（当前状态，首轮/每 100 轮/改过才补${core.stateClipped ? "，超预算已截断" : ""}）`);
     }
   } catch {
     /* 核心记忆统计失败不影响其它统计 */
@@ -8661,7 +8773,7 @@ function buildStats() {
     `- 注入溢出：被裁掉的旧关系会自动转存到 deep/guide.jsonl（带日期标注）`,
     `- 备份：${cfg.backup.enabled ? "开启" : "关闭"} → ${resolveBackupDir(cfg.backup || {}).dir || "不可用"}；最近：${state.lastBackupAt || "从未"}`,
     `- 备份节奏：自动最多每 ${cfg.backup.minIntervalHours || 24} 小时一次（手动 memory_backup 不受限）；保留 ${cfg.backup.keepDays || 30} 天`,
-    `- 备份内容：deep/、array/、behavior/、assets/${fs.existsSync(socialPaths(MEM_DIR).dir) ? "、social/" : ""}、config+state${cfg.backup.sessions === false ? "" : "、sessions/"}`,
+    `- 备份内容：${(() => { try { return fs.readdirSync(MEM_DIR, { withFileTypes: true }).filter((d) => d.isDirectory() && !["backups", "memory-backups", "exports", "tmp"].includes(d.name)).map((d) => d.name + "/").join("、"); } catch { return "（读不到目录）"; } })()}${fs.existsSync(socialPaths(MEM_DIR).dir) ? "、social/" : ""}、config+state${cfg.backup.sessions === false ? "" : "、sessions/"}`,
     ...fileStats.map((s) => `- ${s}`),
   ].join("\n");
 }
@@ -10749,6 +10861,59 @@ function factOptions(cfg) {
   return { ...defaultConfig().facts, ...((cfg && cfg.facts) || {}) };
 }
 
+// 2026-12-06：规则扫事实候选（零模型，只入池、不写记忆；对齐比赛版的 scanCands 思路）。
+// 2026-12-06（子代理 fact-cues 体检 7398 行 / 7297 轮）：原 17 条三个月只命中 10 次、4 次假——
+// 「我最近」2/2 假（小说正文、公众号稿），「我叫」假（「有事我叫你」）。按报告收敛成这份。
+const FACT_SCAN_CUES = [
+  "我喜欢", "我不吃", "我不太能吃", "我喝不了", "我吃不了", "我吃不惯", "我受不了", "我住在",
+  "我一般", "我这里没", "我手机", "我朋友", "我父母", "我弟弟", "我叔叔", "我家", "我是个", "我自己是",
+];
+// 明显不是「说自己的事实」的句子（小说/稿子/设定/转述），一律跳过
+const FACT_SCAN_SKIP = /小说|设定|正文|稿子|公众号|第.{1,3}章|他说|她说/;
+
+function scanFactsFromUserText(text, sessionId) {
+  const s = String(text || "").trim();
+  const out = [];
+  if (s.length < 4 || s.length > 800) return out;
+  for (const piece of s.split(/[。！？!?\n；;]/)) {
+    const t = piece.trim();
+    if (t.length < 4 || t.length > 160 || FACT_SCAN_SKIP.test(t)) continue;
+    if (!FACT_SCAN_CUES.some((c) => t.includes(c))) continue;
+    const ts = nowISO();
+    const layer = /我(?:叫|的名字)/.test(t) ? "user" : "user";
+    const textOut = t.slice(0, 120);
+    out.push({
+      kind: "fact-candidate",
+      id: `fc-${sha1(`${ts}|${layer}|${textOut}`).slice(0, 10)}`,
+      ts,
+      status: "pending",
+      layer,
+      keyword: "",
+      text: textOut,
+      reason: "规则扫描（未过模型）",
+      evidence: [],
+      session: String(sessionId || ""),
+      source: "rule-scan",
+    });
+  }
+  return out;
+}
+
+function appendFactCandidates(created) {
+  if (!Array.isArray(created) || !created.length) return 0;
+  const rows = readFactCandidates();
+  const seen = new Set(rows.map((r) => r && r.id));
+  let added = 0;
+  for (const c of created) {
+    if (!c || seen.has(c.id)) continue;
+    rows.push(c);
+    seen.add(c.id);
+    added += 1;
+  }
+  if (added) writeFactCandidates(rows);
+  return added;
+}
+
 function readFactCandidates() {
   return readJsonl(PATHS.factCandidates);
 }
@@ -11221,7 +11386,8 @@ function openingDelete({ index } = {}) {
 }
 
 function apply(ctx) {
-  // 把宿主的连接准入检查接到面板守卫上（dsh >= 0.2.3 提供 ctx.connection.requestRejection）
+  // 把宿主的连接准入检查接到面板守卫上（ctx.connection.requestRejection：0.2.2 文档里已有；
+  // 老版本宿主没有这个服务，就退回本地 Host/Origin 自检）
   try {
     const conn = ctx && ctx.connection;
     if (conn && typeof conn.requestRejection === "function") {
@@ -11230,6 +11396,11 @@ function apply(ctx) {
   } catch {
     /* 老版本宿主没有 connection 服务 */
   }
+  // 2026-12-06（市场维护者 #18477 那条）：把“宿主到底给不给准入检查”打成回执，别再靠猜。
+  try {
+    const adm = ctx?.connection?.requestRejection;
+    diag(`准入检查：${typeof adm === "function" ? "宿主提供 requestRejection" : "宿主未提供，退回 Host/Origin 自检"}`);
+  } catch { /* 拿不到 connection 服务时不影响启动 */ }
   diag(`apply 开始：tools=${typeof ctx?.tools} inject=${typeof ctx?.inject} node=${process.version}`);
   // v0.25：目录写不了不能让整个插件死掉——记诊断、继续注册工具，让 memory_doctor 能报出来
   let bootError = "";
@@ -11297,6 +11468,22 @@ function apply(ctx) {
   };
   const registeredSessions = new Set();
   const lastSizes = new Map();
+  // 2026-12-06：recordEvents 接线用——每个会话记「最近记过的那句」，同一句不重复写。
+  const lastSocialEvent = new Map();
+  function lastUserMessageText(messages = []) {
+    for (let i = messages.length - 1; i >= 0; i -= 1) {
+      const m = messages[i];
+      if (!m || m.role !== "user") continue;
+      if (m.source) continue; // 插件自己注入的块（带 source）不算用户说的话
+      const c = m.content;
+      if (typeof c === "string" && c.trim()) return c.trim().slice(0, 300);
+      if (Array.isArray(c)) {
+        const t = c.filter((b) => b && typeof b.text === "string").map((b) => b.text).join(" ").trim();
+        if (t) return t.slice(0, 300);
+      }
+    }
+    return "";
+  }
   const lastCompressBackup = new Map();
   // 自动摘要用：会话对象引用（拿模型路由）、进行中任务、最短间隔
   const sessionRefs = new Map();
@@ -12236,6 +12423,19 @@ function apply(ctx) {
         } catch (err) {
           diag(`社交档案注入失败：${err?.message || err}`);
         }
+        // 2026-12-06：recordEvents 接线（默认关）。有场景才记，同一句不重复，一回合最多一条。
+        try {
+          if (scene && cfg.social && cfg.social.enabled && cfg.social.recordEvents) {
+            const text = lastUserMessageText(decision.messages);
+            const key = text ? sha1(text).slice(0, 12) : "";
+            if (text && lastSocialEvent.get(sessionId) !== key) {
+              lastSocialEvent.set(sessionId, key);
+              social.addEvent({ scene, speakerId: scene.personId || scene.speakerId || "", summary: text });
+            }
+          }
+        } catch (err) {
+          diag(`社交事件记录失败：${err?.message || err}`);
+        }
         // v0.45.0：他提到某个「重要的人」时，先把大致印象递上来（最多 2 人 / 300 字 / 同一人 5 轮内不重复）
         let peopleText = "";
         try {
@@ -12568,6 +12768,16 @@ function apply(ctx) {
       const cfg = loadConfig();
       if (!isEnabledForSession(cfg, sessionId)) return;
       writeTurnDiary(agent, slice);
+      // 2026-12-06：规则扫一遍用户原话，疑似事实只进候选池（不写记忆，等你 memory_facts accept）。
+      try {
+        if (!cfg.facts || cfg.facts.autoScan !== false) {
+          const turnScan = extractTurn(slice);
+          const added = appendFactCandidates(scanFactsFromUserText(turnScan && turnScan.user, sessionId));
+          if (added) diag(`事实候选：新增 ${added} 条（规则扫描）`);
+        }
+      } catch (err) {
+        diag(`事实候选扫描失败：${err?.message || err}`);
+      }
 
       // v0.49.0（2026-11-20 丹阳定）：原文落盘后巡检「约定书签」——
       // 同一约定只能存在一个：没相似就记，有相似就反馈（不重复记）。零模型、零 token。
@@ -12883,13 +13093,44 @@ function apply(ctx) {
               },
             },
           },
+          knowledge: {
+            type: "object",
+            description: "可选：写知识指针（原名 + 一句结论 + 全文在哪）。给了它就不走 layer；同一 term 覆盖更新。别名用来兜「叫法不确定」。",
+            properties: {
+              term: { type: "string", description: "原名，原样保存（术语是索引，改了就找不回）" },
+              conclusion: { type: "string", description: "一句结论（不抄原文）" },
+              library: { type: "string", description: "全文所在的 dsh-library 库名（可空）" },
+              doc: { type: "string", description: "库内文档 id（可空）" },
+              aliases: { type: "array", items: { type: "string" }, description: "其他叫法 / 简称" },
+              source: { type: "string", description: "出处" },
+            },
+            required: ["term"],
+          },
         },
-        required: ["layer"],
+        required: [],
       },
       output,
       async execute(args) {
         try {
           ensureDirs();
+          const k = args?.knowledge;
+          if (k && typeof k === "object" && String(k.term || "").trim()) {
+            const aliases = Array.isArray(k.aliases)
+              ? k.aliases
+              : String(k.aliases || "").split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
+            const r = addKnowledge(MEM_DIR, {
+              term: k.term,
+              conclusion: k.conclusion,
+              library: k.library,
+              doc: k.doc,
+              aliases,
+              source: k.source,
+              layout: LAYOUT,
+            });
+            if (!r.ok) return `知识指针写入失败：${r.error}`;
+            return `知识指针已记：${r.term}${r.updated ? "（更新）" : ""}（库里共 ${r.total} 条）`;
+          }
+          if (!String(args?.layer || "").trim()) return "缺 layer（relation/user/note/memo/saying/persona/diary），或者给 knowledge";
           return writeMemory(args || {});
         } catch (err) {
           return `写入失败：${err?.message || err}`;
@@ -12926,7 +13167,8 @@ function apply(ctx) {
       async execute(args, exec) {
         try {
           if (String(args?.scope || "") === "context") return searchSocialContext(social, args || {});
-          return searchMemory(args?.query, {
+          const lex = lexiconExpand(args?.query, lexiconSpeakerOf(String(exec?.agent?.session?.header?.id || "")));
+          const res = await Promise.resolve(searchMemory(lex.query, {
             contextSession: String(exec?.agent?.session?.header?.id || ""),
             layer: args?.layer,
             layers: args?.layers,
@@ -12939,7 +13181,8 @@ function apply(ctx) {
             until: args?.until,
             status: args?.status,
             kind: args?.kind,
-          });
+          }));
+          return lex.hint && typeof res === "string" ? `${lex.hint}\n${res}` : res;
         } catch (err) {
           return `检索失败：${err?.message || err}`;
         }
@@ -13389,6 +13632,12 @@ function apply(ctx) {
       output,
       async execute(args) {
         try {
+          // 2026-12-06：H 编号（钩子注册表）先走注册表，其余仍是旧路径（含 legacy N/R/U/D/S/P）。
+          const ref0 = String((args && args.ref) || "").trim();
+          if (/^H\d+$/i.test(ref0)) {
+            const t = hookReadByRef(ref0);
+            if (t) return t;
+          }
           return locateMemory(args || {});
         } catch (err) {
           return `定位失败：${err?.message || err}`;
@@ -13446,7 +13695,7 @@ function apply(ctx) {
           const targetSpec = {
             core: { file: PATHS.core, budget: opt.budget, label: "核心记忆（behavior/core.md）", empty: "核心记忆是空的（budget %B 字）。用 action=set 写第一条：称呼约定 / 用户 / 能力。" },
             rules: { file: PATHS.coreRules, budget: opt.rules.budget, label: "行为规则（behavior/core-rules.md）", empty: "行为规则是空的（budget %B 字）。用 action=set target=rules 写：说话方式 / 红线 / 约定。" },
-            state: { file: PATHS.coreState, budget: opt.state.budget, label: "核心状态（behavior/core-state.md）", empty: "核心状态是空的（budget %B 字）。用 action=set target=state 写「当前主线 / 正在做什么」这类会变的事。" },
+            state: { file: PATHS.coreState, budget: opt.state.budget, label: `核心状态（${path.relative(MEM_DIR, PATHS.coreState).replace(/\\/g, "/")}）`, empty: "核心状态是空的（budget %B 字）。用 action=set target=state 写「当前主线 / 正在做什么」这类会变的事。" },
           }[target];
           const file = targetSpec.file;
           const budget = targetSpec.budget;
@@ -13594,7 +13843,10 @@ function apply(ctx) {
           source: { type: "string", description: "来源/出处：谁定的、依据哪条原文或哪个链接（注入时带一行「来源：…」）" },
           priority: { type: "number", description: "0-100，默认 50；预算不够时高优先级先留" },
           always: { type: "boolean", description: "常驻（每轮都带）；只给全书级常识用，别滥用" },
-          enabled: { type: "boolean", description: "update 用：true 恢复 / false 停用" },
+          enabled: { type: "boolean", description: "update 用：true 恢复 / false 停用（停用=先别用，标废用 voided）" },
+          voided: { type: "boolean", description: "update 用：true 标废 / false 撤销标废。标废后退出注入与常规列表（并自动停用），留 voidedAt 与理由" },
+          voidReason: { type: "string", description: "标废理由（如「R-15 已于 2026-12-05 废除」），会写进条目，以后查得回来" },
+          includeVoided: { type: "boolean", description: "list 用：连标废的也列（默认一条都不出，避免和正常条目混在一起）" },
           locked: { type: "boolean", description: "锁定（白名单）：锁定的书签**不计入 30 条上限**，也不影响注入；传 false 解锁" },
           text: { type: "string", description: "check 用：拿一段话试命中" },
           includeDisabled: { type: "boolean", description: "list 用：连停用的也列" },
@@ -13614,10 +13866,11 @@ function apply(ctx) {
             return `已加书签 ${r.row.id}「${r.row.name}」${r.row.always ? "（常驻）" : `（关键词：${r.row.keywords.join("、")}）`}${r.row.state ? `，状态：${r.row.state}` : ""}${r.row.locked ? "，已锁定（不占名额）" : ""}，优先级 ${r.row.priority}。\n当前占名额 ${c0.counted}/${c0.cap}（锁定 ${c0.locked} 条不计）。\n文件：${lb.files.lore}`;
           }
           if (action === "update") {
-            const r = lb.update({ id: args?.id, name: args?.name, keywords: args?.keywords, content: args?.content, state: args?.state, stateAt: args?.stateAt, priority: args?.priority, always: args?.always, enabled: args?.enabled, locked: args?.locked, source: args?.source });
+            const r = lb.update({ id: args?.id, name: args?.name, keywords: args?.keywords, content: args?.content, state: args?.state, stateAt: args?.stateAt, priority: args?.priority, always: args?.always, enabled: args?.enabled, locked: args?.locked, source: args?.source, voided: args?.voided, voidReason: args?.voidReason });
             if (!r.ok) return `改不了：${r.error}`;
             const c1 = lb.counts();
-            return `已更新「${r.row.name}」：${r.row.enabled === false ? "已停用" : "生效中"}${r.row.always ? "／常驻" : ""}${r.row.locked ? "／已锁定" : ""}。占名额 ${c1.counted}/${c1.cap}（锁定 ${c1.locked} 条不计）。`;
+            const vState = r.row.voided ? `已标废${r.row.voidReason ? `（${r.row.voidReason}）` : ""}` : r.row.enabled === false ? "已停用" : "生效中";
+            return `已更新「${r.row.name}」：${vState}${r.row.always ? "／常驻" : ""}${r.row.locked ? "／已锁定" : ""}。占名额 ${c1.counted}/${c1.cap}（锁定 ${c1.locked} 条不计）。`;
           }
           if (action === "remove") {
             const r = lb.remove({ id: args?.id });
@@ -13632,12 +13885,12 @@ function apply(ctx) {
             const st = (r) => (r.state ? `｜状态：${r.state}${r.stateAt ? `（${r.stateAt}）` : ""}` : "");
             return [`命中 ${picked.length} 条（会注入）：`, ...picked.map((h) => `- 「${h.r.name}」${clip(h.r.content, 60)}${st(h.r)}${h.matched.length ? `（命中：${h.matched.join("、")}）` : "（常驻）"}`)].join("\n");
           }
-          const list = lb.list({ includeDisabled: args?.includeDisabled });
+          const list = lb.list({ includeDisabled: args?.includeDisabled, includeVoided: args?.includeVoided });
           if (!list.length) return "世界书是空的（用 action=add 加一条）。";
           const c = lb.counts();
           return [
             `世界书 ${list.length} 条（占名额 ${c.counted}/${c.cap}，锁定 ${c.locked} 条不计，剩 ${c.left} 个名额）：`,
-            ...list.map((r) => `${r.id}「${r.name}」${r.always ? "常驻" : `关键词：${(r.keywords || []).join("、")}`}｜优先级 ${r.priority}${r.enabled === false ? "｜已停用" : ""}${r.locked ? "｜🔒锁定" : ""}${r.source ? `｜来源：${clip(r.source, 30)}` : "｜来源：未记"}`),
+            ...list.map((r) => `${r.id}「${r.name}」${r.always ? "常驻" : `关键词：${(r.keywords || []).join("、")}`}｜优先级 ${r.priority}${r.voided ? "｜已标废" : ""}${r.enabled === false ? "｜已停用" : ""}${r.locked ? "｜🔒锁定" : ""}${r.source ? `｜来源：${clip(r.source, 30)}` : "｜来源：未记"}`),
           ].join("\n");
         } catch (err) {
           return `世界书操作失败：${err?.message || err}`;
@@ -13645,6 +13898,107 @@ function apply(ctx) {
       },
     });
 
+    register({
+      name: "memory_hook",
+      description:
+        "钩子注册表（0.60）：把「谁连着谁 / 改过哪些文件 / 一条流程怎么走的」记成**可回查的钩子**，解决「事后想不起为什么」。三类可写：link（两个锚点之间的一条边）、file（一次改动涉及的文件）、procedure（一条做过的步骤序列）。一条钩子 = 两个以上锚点（回合门牌 #hash / 记忆 hash / 文件路径 / 命令）+ 一句是什么 + 一句为什么。编号 H1/H2 **永久有效**，append-only 不重写历史，作废用 void（留理由）。和 memory_locate 的旧 N 号（config.recall.hooks）不是一回事：那个是长笔记折叠，这个是统一读写层。action=schema 看字段，kinds 看种类，list 浏览，read 取回，add 新增，void 标废，rebuild 重建索引。默认关（config.hookRegistry.enabled），关着只读不写。",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["schema", "kinds", "list", "read", "add", "void", "rebuild"], description: "schema=字段说明 / kinds=种类 / list=浏览 / read=取回 / add=新增 / void=标废 / rebuild=重建索引" },
+          ref: { type: "string", description: "read / void 用：钩子编号（H12），也接受旧 N12" },
+          id: { type: "string", description: "read / void 用：钩子 id（h_…，可只给前几位）" },
+          hash: { type: "string", description: "read 用：锚点或条目 hash（可只给前 8 位）" },
+          hkind: { type: "string", enum: ["link", "file", "procedure"], description: "add 必填：link / file / procedure；list 时可过滤" },
+          text: { type: "string", description: "add 必填：一句话说清这条钩子是什么（≤160 字）" },
+          why: { type: "string", description: "add 用：为什么（≤200 字）——事后回想靠它，别写套话" },
+          refs: { type: "array", items: { type: "object" }, description: "add 用：锚点数组，每项 {type:'turn'|'file'|'entry'|'cmd', hash?, where?, path?, cmd?}；link 至少两个，file/procedure 至少一个" },
+          steps: { type: "array", items: { type: "string" }, description: "procedure 用：步骤序列（工具名或一句话 + 锚点）" },
+          tags: { type: "array", items: { type: "string" }, description: "add 用：标签，如 工作/发布" },
+          session: { type: "string", description: "add / list 用：所属会话 id" },
+          since: { type: "string", description: "list 用：只要这个时间之后的（YYYY-MM-DD 或 ISO）" },
+          limit: { type: "number", description: "list 用：最多几条（默认 20，上限 200）" },
+          reason: { type: "string", description: "void 用：为什么作废（写进撤销行，以后查得回来）" },
+          includeVoided: { type: "boolean", description: "list 用：连已标废的也列（默认不列）" },
+        },
+        required: ["action"],
+      },
+      output,
+      async execute(args) {
+        try {
+          ensureDirs();
+          const reg = hookReg();
+          const cfg = (loadConfig() || {}).hookRegistry || {};
+          const enabled = cfg.enabled === true;
+          const action = String(args?.action || "list");
+          if (action === "schema") {
+            return [
+              "一条钩子 = 锚点 + 一句是什么 + 一句为什么。字段：",
+              "  hkind  link | file | procedure",
+              "  text   一句话说清这条钩子（≤160 字，检索和展示都用它）",
+              "  why    为什么这么做（≤200 字；这是事后回想的入口）",
+              "  refs   锚点：{type:'turn', where:'session-…#22878-22908', hash} / {type:'file', path} / {type:'entry', hash} / {type:'cmd', cmd}",
+              "  steps  procedure 专有：步骤序列",
+              "编号 H1/H2 永久有效；作废用 void（追加撤销行，不改历史）。",
+              `当前开关：${enabled ? "开" : "关（只读；要写先开 config.hookRegistry.enabled）"}`,
+            ].join("\n");
+          }
+          if (action === "kinds") {
+            const ks = reg.kinds();
+            return ["钩子种类（可写）：", ...ks.map((k) => `- ${k.kind}：${k.desc}（必填 ${k.required.join("/")}）`)].join("\n");
+          }
+          if (action === "rebuild") {
+            const i = reg.rebuild();
+            return `索引已重建：${i.rows} 条钩子，H 最大 ${i.counters?.H || 0}，旧编号 ${i.legacyKeys || 0} 个（只读回落）`;
+          }
+          if (action === "read") {
+            const ref = String(args?.ref || "").trim();
+            if (ref) {
+              const t = hookReadByRef(ref);
+              if (t) return t;
+              return `没有 ${ref} 这条钩子（试试 list，或给 hash）。`;
+            }
+            const hit = reg.find({ id: args?.id, hash: args?.hash });
+            if (!hit) return "没找到：给 ref / id / hash 之一。";
+            if (hit.legacy) return hookReadByRef(hit.ref) || "这条是旧编号，但原条目已经不在了。";
+            return renderHook(hit);
+          }
+          if (action === "add") {
+            if (!enabled) return "钩子注册表关着（config.hookRegistry.enabled=false），不写。要看字段用 action=schema。";
+            const refs = Array.isArray(args?.refs) ? args.refs.filter(Boolean).map((x) => (typeof x === "string" ? { type: "text", text: x } : x)) : [];
+            const r = reg.write({
+              hkind: args?.hkind,
+              text: args?.text,
+              why: args?.why,
+              a: refs[0],
+              b: refs[1],
+              refs: refs.length > 2 ? refs.slice(2) : undefined,
+              steps: args?.steps,
+              session: args?.session,
+              src: "model",
+              certainty: "confirmed",
+              tags: args?.tags,
+            });
+            if (!r.ok) return `写不了：${r.error}`;
+            return `已记 ${r.row.ref}（${r.row.hkind}）：${r.row.text}`;
+          }
+          if (action === "void") {
+            if (!enabled) return "钩子注册表关着（config.hookRegistry.enabled=false），不改。";
+            const r = reg.voidHook({ id: args?.id, ref: args?.ref, hash: args?.hash, reason: args?.reason, by: "user" });
+            if (!r.ok) return `标废失败：${r.error}`;
+            return `已标废 ${r.ref || r.target}${args?.reason ? `（${args.reason}）` : ""}；历史行保留。`;
+          }
+          const rows = reg.list({ hkind: args?.hkind, since: args?.since, session: args?.session, limit: args?.limit, includeVoided: args?.includeVoided === true });
+          if (!rows.length) return "还没有钩子（action=add 记第一条；schema 看字段）。";
+          return [
+            `钩子 ${rows.length} 条：`,
+            ...rows.map((r) => `- ${r.ref || r.id} ｜ ${r.hkind} ｜ ${r.text}${r.voided ? "（已标废）" : ""} ｜ ${String(r.ts || "").slice(0, 10)}`),
+          ].join("\n");
+        } catch (err) {
+          return `钩子操作失败：${err?.message || err}`;
+        }
+      },
+    });
     register({
       name: "memory_circle",
       description:

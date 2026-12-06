@@ -77,7 +77,10 @@ ok("⑦ hooks 关：长笔记正文出现", off.includes(LONG.slice(0, 40)), off
 ok("⑦ 开/关注入字数肉眼差：开更短", on.length < off.length, `on=${on.length} off=${off.length}`);
 // ⑨ 钩子不进检索
 const targets = mod.searchTargets ? mod.searchTargets("all") : [];
-ok("⑨ hooks.json 不在检索目标里", !targets.some((f) => String(f).includes("hooks.json")), targets.length + " 个目标");
+// 2026-12-06：新的 deep/hooks.jsonl 进了 deep 检索目标（memory_hook 要能被检索到），
+// 但 legacy deep/hooks.json 仍然不进——两者是不同文件，别混。
+ok("⑨ 新 hooks.jsonl 在 deep 检索目标里", targets.some((f) => String(f).endsWith("hooks.jsonl")));
+ok("⑨ legacy hooks.json 不在检索目标里", !targets.some((f) => String(f).replace(/\\/g, "/").endsWith("/hooks.json")), targets.length + " 个目标");
 // ⑩ hooks.json 结构
 ok("⑩ 结构含 byHash/byRef/counters", st.byHash && st.byRef && typeof st.counters === "object", Object.keys(st).join(","));
 // ⑦ 关着时正文按旧规则裁到 320 字（逐字验证旧行为没变）
