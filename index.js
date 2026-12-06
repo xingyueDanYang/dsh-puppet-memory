@@ -1077,6 +1077,9 @@ function defaultConfig() {
       keepDays: 0,
       inject: { enabled: false, maxItems: 2, maxChars: 240 },
     },
+    // 2026-12-06：主动带出「未了结」的旧事。enabled 默认开，但只在
+    // 「没勾起任何回忆 + 情绪/隔久/寒暄」时才试，且同一条 14 天只提一次。
+    openLoop: { enabled: true, cooldownDays: 14, gapDays: 3, scanDays: 90, maxChars: 160 },
     recall: {
       // 2026-11-22 丹阳定：默认关——按词命中会把泛词（记忆/插件）捞成无关旧条目，实测用处不大；需要时主动查。
       enabled: false,
@@ -1262,6 +1265,7 @@ function loadConfig() {
   merged.writeGuard = { ...defaultConfig().writeGuard, ...(cfg.writeGuard || {}) };
   merged.writeGuard.maxChars = { ...defaultConfig().writeGuard.maxChars, ...((cfg.writeGuard && cfg.writeGuard.maxChars) || {}) };
   merged.brief = { ...defaultConfig().brief, ...(cfg.brief || {}) };
+  merged.openLoop = { ...defaultConfig().openLoop, ...(cfg.openLoop || {}) };
   merged.recall = { ...defaultConfig().recall, ...(cfg.recall || {}) };
   merged.recall.profiles = { ...((defaultConfig().recall || {}).profiles || {}), ...((cfg.recall && cfg.recall.profiles) || {}) };
   merged.due = { ...defaultConfig().due, ...(cfg.due || {}) };
@@ -2217,6 +2221,101 @@ function locateByRef(refArg, opts = {}) {
     lines.push(next ? `（还有 ${total - from - limit} 字：memory_locate ref=${ref} page=${next}）` : `（已到末尾）`);
   }
   return lines.join("\n");
+}
+
+// 2026-12-06：主动带出「未了结」的旧事。不看当前话题——情绪低落/隔久/寒暄时，
+// 像人一样岔一句「你上次说的那事后来怎么了」，这是关心，不是检索。
+const OPEN_LOOP_WAIT = /(等结果|还没公布|还没出结果|悬着|有点悬|心里没底|不知道.*(?:会不会|能不能|行不行))/;
+const OPEN_LOOP_PROMISE = /(约了|约好|说好|答应|改天|回头)/; // 「下次」太meta（下次更新/下次发布），不收
+const OPEN_LOOP_KEEP = /(给我留着|给你留着|留着给我|留着给你|给我带|给你带|带回来|拿回来|捎回来)/;
+const OPEN_LOOP_NEG = /(不用了?|算了|不要了?|留着也没|没留|不想留|别留)/;
+// 工作/技术语句不算「关心」：别在闲聊时把「下次发版」当成没说完的心事
+const OPEN_LOOP_TECH = /(dsh-|http|npm|git|插件|发布|仓库|测试|版本|文档|代码|接口|路径|配置|备份|日志)/;
+// 小说的对白/设定也是「留着、答应」，但不是生活里没说完的事：要求第一人称且不带引号
+const OPEN_LOOP_FICTION = /(小说|设定|正文|章节|「|」|“|”)/;
+// 没说完的心事基本都牵着人：没有第三方的句子（技术待办、物件的取舍）不带出
+const OPEN_LOOP_PERSON = /(姥姥|奶奶|爷爷|妈妈|爸爸|妈|爸|姐|妹|哥|弟|朋友|同事|同学|房东|医生|护士|老师|阿姨|叔|婶|队长|他|她)/;
+const OPEN_LOOP_DONE = /(出来了|公布了|定了|评上了|没成|黄了|取消了|不去了|算了|不用了|办完了|拿到了|已经拿)/;
+const OPEN_LOOP_EMO = /(累|烦|闷|难受|不开心|悬|想家|焦虑|压力|无聊|唉|心累|撑不住)/;
+
+function openLoopStatePath() {
+  return path.join(PATHS.stateDir, "open-loop.json");
+}
+function readOpenLoopState() {
+  try { return JSON.parse(fs.readFileSync(openLoopStatePath(), "utf8")) || {}; } catch { return {}; }
+}
+function writeOpenLoopState(s) {
+  try { fs.mkdirSync(PATHS.stateDir, { recursive: true }); fs.writeFileSync(openLoopStatePath(), JSON.stringify(s)); } catch {}
+}
+function diaryTurnsSince(days) {
+  const since = Date.now() - days * 86400e3;
+  const out = [];
+  let files = [];
+  try { files = dirJsonl(PATHS.diaryDir); } catch { return out; }
+  for (const f of files) {
+    for (const r of readJsonl(f)) {
+      if (!r || r.kind !== "turn" || !r.ts) continue;
+      const t = Date.parse(r.ts);
+      if (!Number.isFinite(t) || t < since) continue;
+      out.push({ t, ts: r.ts, user: String(r.user || ""), assistant: String(r.assistant || "") });
+    }
+  }
+  out.sort((a, b) => a.t - b.t);
+  return out;
+}
+
+export function buildOpenLoopInjection(cfg, userText, { nowMs = Date.now() } = {}) {
+  const ol = (cfg && cfg.openLoop) || {};
+  if (ol.enabled === false) return "";
+  const scanDays = Number(ol.scanDays) || 90;
+  const cooldown = (Number(ol.cooldownDays) || 14) * 86400e3;
+  const turns = diaryTurnsSince(scanDays);
+  if (turns.length < 2) return "";
+  const lastTs = Date.parse(turns[turns.length - 1].ts);
+  const gapDays = Number.isFinite(lastTs) ? (nowMs - lastTs) / 86400e3 : 0;
+  const casual = /^(在吗|在么|在不在|早上好|晚上好|睡了吗|干啥呢|在干嘛|今天咋样|没什么事)/.test(String(userText || "").trim());
+  if (!(OPEN_LOOP_EMO.test(String(userText || "")) || casual || gapDays >= (Number(ol.gapDays) || 3))) return "";
+  const state = readOpenLoopState();
+  const seen = state.items || {};
+  const cands = [];
+  for (const t of turns.slice(0, -1)) {
+    for (const sent of t.user.split(/[。！？\n；;]/)) {
+      const s = sent.trim();
+      if (s.length < 6 || s.length > 120) continue;
+      const kind = OPEN_LOOP_KEEP.test(s) ? "keep" : OPEN_LOOP_PROMISE.test(s) ? "promise" : OPEN_LOOP_WAIT.test(s) ? "wait" : "";
+      if (!kind || !/[你我]/.test(s) || !OPEN_LOOP_PERSON.test(s) || OPEN_LOOP_DONE.test(s) || OPEN_LOOP_NEG.test(s) || OPEN_LOOP_TECH.test(s) || OPEN_LOOP_FICTION.test(s)) continue;
+      cands.push({ kind, s, t: t.t, id: sha1(s).slice(0, 12) });
+    }
+  }
+  if (!cands.length) return "";
+  // 关键词取「候选句里最长的一段中文实词」，了结判定要求后文出现同一个词——
+  // 之前用 bigram 交集，结果 87/87 全被判成了结（「算了/定了」满地都是）。
+  const STOP_KEY = /(今天|明天|后天|我们|你们|他们|这个|那个|时候|一起|已经|现在|什么|怎么|可以|没有|知道|觉得|然后|就是|不是|但是|所以|因为|如果|一下|可能|还是)/;
+  const keyOf = (s) => {
+    const runs = String(s).match(/[\u4e00-\u9fa5]{2,8}/g) || [];
+    let best = "";
+    for (const r of runs) { if (STOP_KEY.test(r)) continue; if (r.length > best.length) best = r; }
+    return best.slice(0, 6);
+  };
+  const live = [];
+  for (const c of cands) {
+    const key = keyOf(c.s);
+    const resolved = key.length >= 2 && turns.some((t) => t.t > c.t + 60000 && OPEN_LOOP_DONE.test(t.user + t.assistant) && (t.user + t.assistant).includes(key));
+    if (resolved) continue;
+    const st = seen[c.id];
+    if (st && nowMs - Number(st.at || 0) < cooldown) continue;
+    live.push(c);
+  }
+  if (!live.length) return "";
+  // 越具体越先带：待取 > 等待 > 约定；同类按时间近
+  const rank = { keep: 0, wait: 1, promise: 2 };
+  live.sort((a, b) => (rank[a.kind] - rank[b.kind]) || (b.t - a.t));
+  const pick = live[0];
+  seen[pick.id] = { at: nowMs, s: pick.s.slice(0, 40) };
+  const keys = Object.keys(seen).sort((a, b) => Number(seen[b].at || 0) - Number(seen[a].at || 0)).slice(0, 200);
+  writeOpenLoopState({ items: Object.fromEntries(keys.map((k) => [k, seen[k]])) });
+  const label = pick.s.length > 34 ? pick.s.slice(0, 34) + "…" : pick.s;
+  return `【记忆·带出】对了，你上次说的「${label}」，后来怎么样了？（岔开当前话题的关心，不是查岗）`.slice(0, Number(ol.maxChars) || 160);
 }
 
 function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {}) {
@@ -12101,6 +12200,10 @@ function apply(ctx) {
             // 2026-12-04：这轮没勾起别的回忆（且是寒暄）时补一条空闲回想
             if (!recallText) {
               try { recallText = buildIdleRecallInjection(cfgLive, { userText, recallText, nowMs: Date.now() }); } catch {}
+            }
+            // 2026-12-06：还没勾起任何回忆时，看看有没有「未了结」的旧事该带一句
+            if (!recallText) {
+              try { recallText = buildOpenLoopInjection(cfgLive, userText, { nowMs: Date.now() }); } catch (err) { diag(`带出失败：${err?.message || err}`); }
             }
             if (relHashes.length) {
               const turnNow = (cardPlan.get(sessionId) || {}).turn || 0;
