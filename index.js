@@ -111,7 +111,7 @@ import { extractDueItems, isDuplicateRow, shouldAutoRecord } from "./opening-aut
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./relation-extract.js";
 import { loadCalendar, resolveAll } from "./when.js";
 import { judgePromiseDue } from "./promise-due.js";
-import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint } from "./agreement-watch.js";
+import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint, hasAgreementCue } from "./agreement-watch.js";
 import { judgeInbox as judgeAgreementInbox } from "./agreement-judge.js";
 import { readKnowledge, addKnowledge } from "./knowledge.js";
 import { createSessionMemory, isSpecialKey, normalizeSessionId, sessionMemoryPaths } from "./sessionmem.js";
@@ -5214,6 +5214,8 @@ function queueNonWork(sessionId, userText, tools = []) {
     // 塞进来只会变成一堆永远判不完的垃圾，采集这一步就挡掉。
     // 2026-11-24：上限与「不记录原则」都走 guardWrite（长度键 writeGuard.maxChars.agreement，默认仍是 200）。
     if (!guardWrite({ kind: "agreement", text }).ok) continue;
+    // 2026-12-08：先过入口闸——不像约定的一句都不进待判（丹阳：「判定范围有些宽了」）
+    if (!hasAgreementCue(text)) continue;
     if (!rows.some((r) => r.text === text)) rows.push({ at: new Date().toISOString(), text });
   }
   if (rows.length) inboxPending.set(sessionId, rows.slice(-80));
