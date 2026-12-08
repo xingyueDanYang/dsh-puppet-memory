@@ -121,7 +121,6 @@ import { createLorebook, loreDefaults } from "./lorebook.js";
 import { createHookRegistry, HOOK_KINDS } from "./hooks.js";
 import { buildPaths, layoutNameOf, toLogicalPath } from "./layout.js";
 import { createCircles, circleDefaults } from "./circle.js";
-import { createSearchIndex, sqliteAvailable, sqliteUnavailableReason } from "./searchindex.js";
 import { bigramsOf, createCuePrompter, selfEchoOf, stripInjected, verdictOf, worthCueing } from "./cueprompt.js";
 import { createRules, formatRuleRow, parseRulesMarkdown, rulesDefaults } from "./rules.js";
 import { createGrants, formatGrantRow, grantOfEntry, grantsDefaults, grantsStats, GRANT_ACTIONS } from "./grants.js";
@@ -1221,10 +1220,7 @@ function defaultConfig() {
     // 2026-11-23：写入侧关系抽取。默认关；开了在出现「金额/日期/欠还/生日/否定」时调一次小模型，
     // 把事实抽成记录册三槽位（主词｜属性｜状态 + 确定性/来源/日期）。抽不出就不写。
     relationExtract: { enabled: false, model: null, minGapMs: 120000, windowTurns: 3 },
-    // v0.38（B-70）：检索走哪条路。scan=每次扫 JSONL（默认，行为跟以前一模一样）；
-    // sqlite=用 state/search-index.sqlite 这份派生索引拿候选（按文件增量重建，删了会自动重放）。
-    // 默认 scan：新路径必须先在真数据上跑赢、跑稳才改默认（0.37.0 的教训）。
-    search: { engine: "scan", charFallback: false, charFallbackLimit: 4 },
+    search: { charFallback: false, charFallbackLimit: 4 },
     // v0.39（B-94）：取词器 + 提词器。默认关——它每回合要调一次小模型判「这算不算回忆」。
     // 取词器只管取（重要库优先），提词器只管判 + 给一句自然语言提示，不贴资料块。
     cueprompt: { enabled: false, maxCandidates: 7, maxHintChars: 140, model: null, mode: "assist", minSharedTerms: 1 },
@@ -6253,150 +6249,6 @@ function cueHitsOf(query, n = 7) {
   }
 }
 
-// ---------------- v0.38（B-70）：SQLite 派生索引（可选引擎，默认关） ----------------
-// 只当索引：真源还是 JSONL。它删了会从 JSONL 重放；坏了一律退回全量扫，不让检索失败。
-let sqliteStoreCache = null;
-let sqliteLastError = "";
-let sqliteLastSync = null;
-
-function searchEngineOf(cfg = null) {
-  // 诊断/A-B 用：DSH_MEMORY_SEARCH_ENGINE=scan|sqlite 可以临时盖过配置，不改 config.json
-  const env = String(process.env.DSH_MEMORY_SEARCH_ENGINE || "").trim().toLowerCase();
-  if (env === "scan" || env === "sqlite") return env;
-  try {
-    const c = cfg || loadConfig();
-    return String(c?.search?.engine || "scan") === "sqlite" ? "sqlite" : "scan";
-  } catch {
-    return "scan";
-  }
-}
-
-function sqliteSearchStore() {
-  if (sqliteStoreCache) return sqliteStoreCache;
-  if (!sqliteAvailable()) throw new Error(sqliteUnavailableReason());
-  sqliteStoreCache = createSearchIndex({ dbPath: path.join(PATHS.stateDir, "search-index.sqlite") });
-  return sqliteStoreCache;
-}
-
-function closeSearchIndex() {
-  if (!sqliteStoreCache) return;
-  try {
-    sqliteStoreCache.close();
-  } catch {
-    /* 关不掉也不影响退出 */
-  }
-  sqliteStoreCache = null;
-}
-
-function fileSigOf(file) {
-  try {
-    const st = fs.statSync(file);
-    return `${st.size}:${Math.round(st.mtimeMs)}`;
-  } catch {
-    return "";
-  }
-}
-
-function searchRowsOfFile(file, relPath) {
-  const rows = [];
-  let text = "";
-  try {
-    text = readText(file);
-  } catch {
-    return rows;
-  }
-  text.split(/\r?\n/).forEach((line, index) => {
-    if (!line.trim()) return;
-    const entry = parseJsonlLine(line);
-    const toks = searchTokensOf(searchableTextOf(entry, line));
-    rows.push({
-      key: `${relPath}#${index + 1}`,
-      lineNo: index + 1,
-      line,
-      ts: Date.parse(entry?.ts || "") || 0,
-      hash: entry?.hash ? String(entry.hash) : "",
-      supersedes: Array.isArray(entry?.supersedes) ? entry.supersedes.map(String).join(",") : "",
-      until: entry?.until ? String(entry.until) : "",
-      voided: !!entry?.voided,
-      toks,
-    });
-  });
-  return rows;
-}
-
-/** 把 JSONL 按文件同步进索引：签名没变的文件不读不解析（rows 是 thunk，只有真要重建时才调用）。 */
-function syncSqliteSearchStore(store) {
-  const snapshot = [];
-  for (const file of new Set(searchTargets("all"))) {
-    const sig = fileSigOf(file);
-    if (!sig) continue; // 文件不存在 → 不放进快照，已有记录会被当作「文件消失」清掉
-    const relPath = rel(file);
-    snapshot.push({ rel: relPath, sig, rows: () => searchRowsOfFile(file, relPath) });
-  }
-  const result = store.sync(snapshot);
-  sqliteLastSync = result;
-  return result;
-}
-
-/** 从索引取候选，还原成 scan 引擎同形状的 doc（排序逻辑一点没动，只是候选来自倒排表）。 */
-function sqliteCandidateDocs(store, tokens, qTokens, now) {
-  const stats = store.stats();
-  const terms = [...new Set([...qTokens, ...tokens])];
-  const { hits, df } = store.candidates(terms);
-  const supersededBy = new Map();
-  for (const pair of store.supersedesPairs()) {
-    const olds = String(pair.supersedes || "").split(",").filter(Boolean);
-    for (const oldHash of olds) {
-      supersededBy.set(oldHash, {
-        reason: `被 #${String(pair.hash || "").slice(0, 8)} 取代`,
-        at: "",
-        by: String(pair.hash || ""),
-      });
-    }
-  }
-  const docs = [];
-  if (hits.size) {
-    for (const row of store.docsByKeys(hits.keys())) {
-      const entry = parseJsonlLine(row.line);
-      // 分词结果存在索引里，这里直接取——每次检索重新分词候选是 sqlite 路径最贵的一步
-      const toks = String(row.toks || "").split(" ").filter(Boolean);
-      docs.push({
-        file: path.join(MEM_DIR, row.rel),
-        lineNo: row.line_no,
-        line: row.line,
-        low: foldText(row.line),
-        entry,
-        toks,
-        len: toks.length,
-        ts: Number(row.ts) || 0,
-        ended: endedInfoOf(entry, supersededBy, now),
-      });
-    }
-  }
-  return { docs, df, N: stats.docs, avgdl: stats.avgdl };
-}
-
-/** 索引现状（给 memory_stats / 诊断用；不建库、不写盘） */
-function searchIndexStatus(cfg = null) {
-  const engine = searchEngineOf(cfg);
-  const out = { engine, available: sqliteAvailable(), error: sqliteUnavailableReason() || "", docs: 0, terms: 0, ms: null, path: "" };
-  try {
-    const store = sqliteSearchStore();
-    const stats = store.stats();
-    out.path = store.path;
-    out.docs = stats.docs;
-    out.terms = stats.terms;
-    out.ms = sqliteLastSync ? sqliteLastSync.ms : null;
-  } catch (err) {
-    out.error = err?.message || String(err);
-  }
-  if (sqliteLastSync) {
-    out.rebuilt = sqliteLastSync.rebuilt.length;
-    out.removed = sqliteLastSync.removed.length;
-    out.skipped = sqliteLastSync.skipped;
-  }
-  return out;
-}
 
 // BM25：只对查询里出现的 token 计分（词频 × idf × 长度归一化）
 function bm25ScoreOf(doc, qTokens, index) {
@@ -6889,30 +6741,10 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
 
   const qTokensBase = new Set(searchTokensOf(foldText(q)));
   const qTokens = new Set(searchTokensOf(foldText(qExpanded)));
-  // v0.38（B-70）：默认全量扫；config.search.engine=sqlite 时走派生索引。
-  // 任何异常（库坏了 / node:sqlite 不可用 / 查不出 token）都静默退回扫——检索绝不能因此失败。
-  let docsToScan = [];
-  let scoreIndex = null;
-  let engineUsed = "scan";
-  const wantSqlite = searchEngineOf() === "sqlite" && sqliteAvailable() && qTokens.size > 0;
-  if (wantSqlite) {
-    try {
-      const store = sqliteSearchStore();
-      syncSqliteSearchStore(store);
-      const got = sqliteCandidateDocs(store, tokens, qTokens, Date.now());
-      docsToScan = got.docs;
-      scoreIndex = { df: got.df, N: got.N, avgdl: got.avgdl };
-      engineUsed = "sqlite";
-    } catch (err) {
-      sqliteLastError = err?.message || String(err);
-      diag(`SQLite 检索索引不可用，退回全量扫：${sqliteLastError}`);
-    }
-  }
-  if (engineUsed !== "sqlite") {
-    const scanIndex = ensureSearchIndex();
-    docsToScan = scanIndex.docs;
-    scoreIndex = scanIndex;
-  }
+  // v0.62.1（2026-12-08，丹阳定）：SQLite 派生索引整条移除，检索只走全量扫。
+  const scanIndex = ensureSearchIndex();
+  const docsToScan = scanIndex.docs;
+  const scoreIndex = scanIndex;
 
   const candidates = [];
   // v0.40（B-98）：字面兜底。BM25 只要一个二元组都不重合就丢（"住几楼" 问、"住四楼" 写），
@@ -15122,7 +14954,7 @@ const plugin = {
   apply,
 };
 
-export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, searchEngineOf, searchIndexStatus, closeSearchIndex, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, dutyBoardData, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

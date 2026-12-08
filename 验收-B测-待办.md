@@ -12,7 +12,7 @@
 |---|---|---|---|---|
 | B-104 | 记忆插件的小模型接到千问 | 进行中（本地路线已开工，DashScope 云通道未做） | 本地：`worklog-draft` 压行三例全对、`fact-candidates` 能产出候选且不直接写 records；云：`autoSummary.model={\"provider\":\"dashscope\",\"model\":\"qwen-flash\"}` 时插件直连 DashScope 成功一次 | 过程/待办展开/B-104.md |
 | B-105 | 本地小模型补盲 → 事实候选池 | 未开工（2026-11-26 排期） | 只开「作息/班次」「工作地点」两类；产出写 deep/fact-candidates.jsonl；命中不会直接进注入/检索；memory_facts list 能看到候选 | 待写 |
-| B-108 | SQLite 用于「小、临时、查得勤」的派生数据（候选池/钩子 ref/会话屏蔽/缓存/审计） | 12 月做（2026-11-26 丹阳定） | 删库不丢记忆、能重建；主查询仍走 JSONL；**量级复测按已有口径**：`docs/检索与索引设计史.md`（10 万条 或 scan 单次 >50ms 才回头做，现 scan 5.03ms / sqlite 46.51ms） | docs/检索与索引设计史.md |
+| B-108 | SQLite 用于「小、临时、查得勤」的派生数据（候选池/钩子 ref/会话屏蔽/缓存/审计） | 已放弃（2026-12-08 丹阳定） | 实测 asOf 下 SQLite 与全量扫结果/计数都不一致（生日 7 条 vs 2 条），预热后又慢一倍多；结论：检索只走 JSONL 全量扫，searchindex.js 与 search.engine 开关已整条移除 | — |
 
 ## 长期检查项（不是"待干活"，是每次升级后要过的闸）
 
