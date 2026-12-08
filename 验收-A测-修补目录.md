@@ -101,88 +101,16 @@
 |---|---|---|---|---|---|
 | A-60 | 写入层没有任何门禁：`memory_write` 对乱码、超长粘贴、**把注入块整段复制进记忆**照收不误；便签/笔记只按完全相同去重，近似重复会一条条堆积；人设文件同一行写两遍会真的出现两遍 | 〔数据〕 | v0.34 加**写入守卫**：①乱码拦截（替换字符 `�`、`锟斤拷`/`烫烫烫`、`Ã¢`/`â€` 一类误编序列）；②按层设字数上限（relation/saying 1200、user 800、memo 4000、note 8000、persona 1200、diary 4000）；③注入块结构标记（`<puppet_memory>`、`【核心记忆】` 等）拒收；④便签/笔记近似重复合并进旧条目（字符二元组 Jaccard ≥0.82，或长度比 ≥0.7 且包含度 ≥0.9），标签取并集、新文本多两成以上才替换正文；⑤人设整行去重。拒收只返回可读原因，不抛异常 | `node test/write-guard.mjs` 23 项全过；全套 24 套测试无回归；`writeGuard.enabled=false` 时行为回到 0.33.1 | 配置里把 `writeGuard.enabled` 设 `false` 即可回到旧行为，数据格式没变 |
 
-## 0.62.0（2026-12-08，正式版：待办区 / 召回 asOf / 用户背景 / 名片 / 写法表）
+## 0.52.1（2026-11-23，正式版：npm 元数据修正）
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
-| A-110 | 待办写在核心卡或自我层，注入了也等于没记 | 〔默认〕 | 新增待办区（`behavior/todos.jsonl` + `memory_todo`），首轮注入必现、带 hash、做完划掉 | `test/todos.mjs`；首轮注入出现【待办】 | 删文件即无影响 |
-| A-111 | 问「当时我们是怎么定的」会被后来的更正带偏 | 〔接口〕 | `memory_search` 新增 `asOf`：候选须 `record_time <= logical_time`，超出直接丢、不降权；结果报「时间窗挡掉 N 条」，非法日期报错 | `test/asof.mjs` 10 项；64 题等价回归 64/64 diff=0 | 不传 `asOf` 即旧行为 |
-| A-112 | 用户背景散在日记里，每次重新拼 | 〔数据〕 | `behavior/user-background.md`：长期观察聚合，注入只读展示段，原文留文件 | `test/user-background.mjs`；注入出现【用户背景】 | 删文件/关开关 |
-| A-113 | 随口提到的人给整张卡、本人说话反而只给一句 | 〔默认〕 | `memory_people` 名片 + 亲疏 close/know；mention 一句、speaker 整卡 | `test/people.mjs` | `people.enabled=false` |
-| A-114 | 换个写法就搜不到（繁体/全角/别名） | 〔默认〕 | 词形归一（NFKC+繁简+大小写）+ 按文件的写法表 `deep/lexicon/*.jsonl` + 两段式扩展（×0.85、标「写法匹配」） | `test/lexicon.mjs` 17 项、`test/lexicon-search.mjs` 10 项 | 删 `deep/lexicon/` 即只剩折叠 |
-
-## 0.61.0（2026-12-06，正式版：v2 六层布局 / 知识指针 / 代称表 / 候选扫描 / 带出）
+## 0.52.2（2026-11-24，正式版：工具合并 24 个 + 六项测试对齐 + 面板两处）
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
-| A-104 | 切 v2 布局后 `knowledge.js` 仍读 `deep/`（冻结旧副本），知识写入重复 | 〔数据〕 | 读写都走 layout（`toPhysicalPath`） | `test/layout.mjs`、真实库 `memory_search` 能取到新写知识 | 回 v1 布局即可 |
-| A-105 | 小模型/人写的知识指针没有写入入口 | 〔接口〕 | `memory_write` 新增 `knowledge` 参数，同 term 覆盖 | 写入后库内 8 条、检索命中 | 不用该参数即无影响 |
-| A-106 | 「热载」这类个人叫法检索不到 | 〔默认〕 | 术语代称表 + 查询扩展，按说话人隔离 | `facts/lexicon.jsonl` 三条实测命中 | 删表或关开关 |
-| A-107 | 事实候选只在人工调用时入池 | 〔默认〕 | turn-stopping 规则扫描（cue 表按 7398 行体检收敛） | 真实会话新增候选 1 条（`fc-318619818c`） | `openLoop/scanFacts` 默认值可关 |
-| A-108 | `social.recordEvents` 开关没接线；启动无准入回执 | 〔默认〕 | 真接线（有 scene 才记）；启动打一行准入检查 | `diag.log` 有「准入检查：宿主未提供…」 | 关 `social.enabled` |
-| A-109 | 闲聊中不会主动带出旧事 | 〔默认〕 | `openLoop` 带出块（情绪/寒暄/隔 3 天；14 天冷却） | `test/open-loop.mjs` 4 项；合成样例带出正确 | `openLoop.enabled=false` |
-## 0.60.0（2026-12-06，正式版：编号永久 + 门牌修复 + 发言人可插拔）
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-131 | 钩子编号每天重编，隔天 `memory_locate ref=N1` 直接报「已过期」；注入行里只有 ref、没有 hash，等于过一天就取不回来 | 〔接口〕 | 注入行尾加短 hash（`- N42 ｜ 标题 ｜ 482字 ｜ #74c0f488`）；编号不再按天失效，只要条目还在库里就一直可用；`deep/hooks.json` 按真实条目重建 | `node test/hook-ref-fix.mjs`（5 项：行内 hash、跨天可读、记录册可定位）；真实库重建回执 保留 32 / 补 453 / 孤儿 0 | 用 `deep/hooks.json.bak-20261206-103656` 覆盖回去；编译期行为由 `recall.hooks` 开关决定，关掉即回旧版 |
-| A-132 | 插件重启后 `seenEvents` 归 0，`turn-stopping` 把整段历史当一轮写日记，门牌变成 `#0-22306` 这种假位置 | 〔数据〕 | 按会话持久化 `state/turn-cursor.json`（lastSeq），只处理 seq 更大的事件；升级后第一轮只补游标、不写日记 | 重启后看 `behavior/diary/<月>.jsonl` 新行的 `where`，应是真实 seq 区间而不是 `#0-…`；`node test-all.mjs` 126/126 | 删掉 `state/turn-cursor.json` 即回到旧的「按事件条数」游标 |
-| A-133 | 日记 turn 行的 assistant 一律截在 401 字，「字数多=在干活」这个信号被抹平，长回合分不出来 | 〔数据〕 | turn 行新增 `lenU`/`lenA`（截断前原始长度），只存数字不存全文 | 看新落盘行：同日出现 `lenU 13 / lenA 601` 这类差值；注入与检索仍读短字段，体积不变 | 删掉这两个字段即可，读旧行不受影响（缺字段=未知） |
-| A-134 | 群聊里「谁说的」拿不到：会话事件的 `source` 只有 `kind:"user"`，QQ/微信/钉钉字段各不相同 | 〔接口〕 | 平台无关点路径：`records.speaker {kinds, fields}` 或用户自写 `state/speaker-map.json`（键=来源、值=点路径、`*` 兜底、热读、写坏不影响）；取不到则不写 `from`、行为不变 | `node test/speaker-subject.mjs`（14 项：默认路径、嵌套、kinds 白名单、映射表命中/* 兜底/写坏不影响、发言人当主词、无 speaker 不新增） | 停用配置项或删掉 `speaker-map.json`，主词回到「正文里找真名」 |
-| A-135 | 记录册条目的 hash 取不回来（`deep` 检索目标漏了 `records.jsonl`）；即便取到也只显示「全文 0 字」 | 〔接口〕 | `searchTargets("deep")` 补 `PATHS.records`；取回正文时认记录册三栏（`主词 ｜ 副词 ｜ 状态`） | `node test/hook-ref-fix.mjs`（记录册可按 hash 定位、取回显示三栏） | 去掉这两处改动即回旧行为；数据未动 |
-| A-136 | `memory_guide action=rebuild` 只保留 `kind!=="link"`，任何非它生成的 link 行都会被重建清掉 | 〔数据〕 | 新 link 标 `src:"guide"`，重建只替换自己生成的那批；旧数据（无 src）按原语义处理 | `node test/guide-links.mjs`；重建前后非 guide 的 link 行数不变 | 恢复重建前的 `deep/guide.jsonl`（重建产物可再生产） |
-## 0.59.0（2026-12-05，正式版：乱字/同音回忆 + 没翻到就明说 + 来历标注 + 自检归位）
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-124 | 深度回想要求每个关键词一字不差地在同一段出现；只记得打乱的顺序就搜不到 | 〔接口〕 | 原样不中时再试乱字：这些字在同一段里凑齐且跨度不超过 max(12, 字数×4)；查询少于 3 字不试 | node test/deep-recall.mjs（8 项，含「乱字也能命中」「凑不齐仍报没有」）；线上 memory_search query=星蓝色原 layer=raw 带「乱序命中」 | 删 looseSpanHit 与调用点，恢复 tokens.every |
-| A-125 | 同音若做全量拼音字典，包体大、噪音也大；而错字扎堆在人名/梗/术语上 | 〔数据〕 | 从 relations + user 抽专名用字生成 pinyin-map.json（495 字 / 127 同音组 / 6KB），按组展开 | node test/deep-recall.mjs 的「同音字也能命中」（路→露、蜜→米）；改专名后 tools/gen-pinyin-map.py 重生成 | 删 pinyin-map.json 与 homophoneMap()：读不到就返回空 Map，自动退化成纯字面 |
-| A-126 | 检索一条都没命中时整段沉默，用户问旧事，模型可能拿常识硬补 | 〔默认〕 | 全空且像在问过去（上次/之前/记得/什么时候/问句）时注入【记忆·没翻到】+「别编」；普通陈述仍一字不加 | node test/inject-recall.mjs（18 项，含「问过去给出没翻到」「普通陈述不加」） | 删该分支的 return，恢复原 return [dayBlock, ...recBlock] |
-| A-127 | 注入里的材料看不出是听来的还是摘要，容易把推断当原话 | 〔接口〕 | state=heard 标「（听说，未核对）」、kind=auto-summary 标「（自动摘要，非原话）」，其余不标 | node test/inject-recall.mjs 的「听说的条目要标出来」 | 删 pushHit 里的 assume 字段与 lineOf 的拼接 |
-| A-128 | 压缩后自检失败会往便签层写告警，把「未办事项」搅成告警堆 | 〔数据〕 | 改记 behavior/events.jsonl（kind: self-check），同样可检索、不占便签；历史条目 51b887e6 已标废 | node test/compaction-selfcheck.mjs（8 项，含「记了事件」「不再写进便签层」双向断言） | 把 appendJsonl(PATHS.events) 换回 writeMemory layer=memo |
-| A-129 | npm test 只链 5 个测试文件，test/ 下有 121 个；0.58.0 加了 memory_text 而 tool-contract 断 24 一直红，整版没人发现 | 〔无〕 | 新增 test-all.mjs + npm run test:all；连带修 tool-contract（24→25、补 memory_text）与 cloudbackup（第三档目录叫 memory-cloud） | npm run test:all → 121/121 个测试文件通过 | 删 test-all.mjs 与 test:all 脚本；两条断言改回原值（会再红） |
-| A-130 | 日记单条上限 240 太短；三卡默认预算 400/300/400 偏紧 | 〔默认〕 | 日记 240→400；三卡默认 600/400/800（core/state/rules），文档三份同步 | node test/core-memory.mjs（87 项，含「默认预算 600」「状态段默认 400」「规则段默认 800」） | 改回 index.js 约 1012 行默认值，文档三处同步回 400/300/400 |
-## 0.58.0（2026-12-04，正式版：记录册链 + 自动抽取 + 空闲回想 + memory_text）
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-120 | 主词命中时只报「还有 N 条只提到主词」，等于告诉模型「有东西但我不给你」（CHANGELOG 0.58.0 原话） | 〔接口〕 | 直接把该主词的整条链带出来：最多 4 条，带出处和 hash；落在取记忆时的记录册块，新增 `[链]` 行 | `node test/record-strength.mjs` 全过：只命中主词时正文不出现 `[记录]`、但出现 `[链]` 且带主词名；别名/主词单命中同样带链 | 回滚到 0.57.x，即回到「只报还有 N 条」的旧口径 |
-| A-121 | 记录册条目全靠手写，日记里的事实不会自己进去（0.58.0 新增自动抽取） | 〔数据〕 | 每轮日记写完，用属性正则从对话里抽「主词｜饮食/体重/生日/钱/住处/宠物｜状态」，主词取自记录册 + 关系册人名（`dueEntities`）；每条带 `session` + `where` 门牌，能跳回原文；同一句不重写 | `node test/auto-record.mjs` 全过：抽出「饮食」一条、状态里含原话、`where` 对得上、`source` 含「自动抽取」、关系册人名可当主词、同一句重跑不重写 | 回滚到 0.57.x；已抽出的行可按 `source` 里的「自动抽取」筛出后删除，手写条目不受影响 |
-| A-122 | 这一轮没勾起任何回忆、用户只说了句寒暄时，什么都不会补（0.58.0 新增的三样之一） | 〔默认〕 | 本轮无其它回忆命中、且用户话 ≤16 字或属「下班了/早/晚安」这类寒暄时，补一条旧片段 + 近期约定（幕表前后 7 天内，最多 3 条），总长 ≤220 字；开关 `config.recall.idle`，默认关 | `node test/idle-recall.mjs` 全过：已有回忆时让位、长句不触发、默认关、寒暄 + 无回忆 + 有近期约定时出现【回想】并带约定、字数上限生效 | `recall.idle.enabled=false`（本来就默认关）；或回滚到 0.57.x |
-| A-123 | 写完一段不知道多少字要自己数；一句话要重复几遍得自己拼（0.58.0 新增工具） | 〔接口〕 | 新工具 `memory_text`：`action=stats` 查字数（默认上一轮，`range=session` 查整场）；`action=repeat` 重复 N 遍（默认 3，上限 50） | `node test/text-tool.mjs` 全过：工具已注册、repeat 3 遍、20 遍、99 遍被截到 50、stats 默认「上一轮」且字数对得上、`range=session` 报「回合：2」并把两边分开统计 | 回滚到 0.57.x（该工具消失，其余工具不受影响） |
-| A-124 | `backup-lock` 的断言还写着「同一秒跳过」，而实现是有意「撞名加序号、绝不覆盖」——测试与实现不一致 | 〔无〕 | 只改测试：断言改为验证「不覆盖」——同一秒第二次也完成、快照不重名 | `node test/backup-lock.mjs` 全过：首次备份完成、锁文件已清、同一秒第二次也完成、快照不重名、锁在时拒绝并发、diag.log 记了备份完成 | git revert 该测试提交（该套件会重新与实现对不上） |
-
-## 0.57.0（2026-12-02，正式版：每日随机回忆 + 5 个「功能静默失效」）
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-114 | 没有「隔一阵自己想起一条旧事」的通道（0.57.0 新增每日随机回忆） | 〔默认〕 | `config.dailyRecall`（默认关）：每天随机捞一条「上下文里没有的」旧片段冒出来一次；池子只收 `auto-summary` 和「不带工具调用」的纯对话轮；7 天内的不抽、抽过的 hash 不再抽、一天最多 perDay 条；记账两阶段——build 只挑不落盘，过完注入门才 commit | `node test/daily-recall.mjs` 全过（末行「通过 N 项，全部通过。」）：默认关返回空、开启后出现【记忆·随机想起】、build 后 store 为空而 commit 才落盘、同一天配额满不再给、没抽到带工具的轮与最近 7 天内的轮、池子抽干后返回空 | `dailyRecall.enabled=false`（本来就默认关）；或回滚到 0.55.x |
-| A-115 | 约定到点播报的正文永远拼不进去——`buildPromiseDueInjection` 在同一行被调用两次，第一次就把 hash 写进 `promise-due-seen.json`，第二次返回空串 | 〔无〕 | 只调一次，先存变量再判（index.js 11586-11589，行内有 2026-12-02 的注释） | `grep -n "buildPromiseDueInjection" index.js`：调用只应有 1 处（11588）、定义 1 处（2845），11586 是解释注释；`node test/promise-due.mjs` 只覆盖日期判定（全过），正文是否拼进去本项无自动化断言〔待补验法〕 | git revert 该提交（回到调两次的写法，正文又变空） |
-| A-116 | 开幕表首轮构建即写 `opening-seen.json` 并删一次性行，随后文本被首轮清空 → 当天提醒全丢 | 〔无〕 | 首轮（`cardsOnly`）不构建开幕表，补 `!cardsOnly`（index.js 11576-11578） | 新开一个会话走完首轮后看：`state/opening-seen.json` 没被写、一次性行还在；第二轮注入里出现「今天：…」。`node test/opening-table.mjs` 全过（第 10 组：一次性提醒进入窗口 → 当天提示「今天：…」→ 提示完才销账） | git revert 该提交（首轮又会吃掉当天提醒） |
-| A-117 | 流程提醒的 `cfgLive is not defined` 累计 512 次（`try` 内 `let`、`try` 外引用），被 catch 吞掉，流程提醒一直没生效 | 〔无〕 | 改成调用处现读配置：先 `loadConfig()`、拿不到时回落到 `cfg`，再传给 `buildToolNotesInjection`（index.js 11970-11976） | `node test/note-tools.mjs` 全过（命中 run_code 的流程提醒出现、标题是【流程提醒】、空工具清单不触发）；运行时看 diag.log 不再新增「流程提醒生成失败」 | git revert 该提交（流程提醒会再次静默失效） |
-| A-118 | 内容指纹没算 `dailyRecallText` / `sayingText`——这两个块内容变了也触发不了重新注入 | 〔默认〕 | 把这两个块补进内容指纹（内容变了才重注，属注入节奏） | 本项无自动化断言〔待补验法〕；手工：改一条常言（或换一条随机片段）后看下一轮注入里对应块是否重新出现 | git revert 该提交（两块改内容不再触发注入） |
-| A-119 | `due` / `handoff` / `lost_detail` 的副作用「先消费、后被门挡掉」：没注进去也已经在盘上标成用过 | 〔待判〕（落盘时机变了、格式没变，按〔数据〕还是〔无〕判不准） | 改成延后提交：`deferSideEffect` 登记、`commitPendingSideEffects` 统一提交（index.js 665-666；lost_detail 在 11559） | `node test/due.mjs` 全过（断言注释写明「2026-12-02：落盘改成两阶段，build 只登记，commit 才写」）；`node test/inject-handoff.mjs` 全过（同样显式调 `commitPendingSideEffects`） | git revert 该提交（回到先消费后过门） |
-
-## 0.55.1 补（2026-11-28，本地修补）
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-111 | 时间提示两处不对：①文案写死「他隔了 10 分钟以上没说话」，用户可能是女性，代称不该固定；②那 10 分钟是从「上次注入时刻」算的，不是从「我这条消息说完」算的——所以连续聊天里也会到点蹦出来，只能附一句「刚聊过的内容不用再提时间」打补丁 | 〔接口〕 | ①去掉代称：「隔了 N 分钟以上没说话」；②时基改为 `agent/turn-stopping` 记录的「我方消息结束时刻」（`lastNowInjected` → `lastActiveAt`），距那一刻 ≥ gapMinutes 才注入；③既然只在真隔久时才出现，那句「刚聊过的内容不用再提时间」一并去掉；④兜底：真注入时也刷新一次时基 | 已实测：`node --check index.js` 通过、`node test/inject-time.mjs` 全绿、`grep lastNowInjected` 无残留、源码与 profile 副本 md5 一致。**未实测**：重启后实机看「10 分钟内不发、超过才发」与文案（要隔 >10 分钟发两条才验得到） | 改回四处即可（`lastActiveAt`→`lastNowInjected`、恢复「他隔了」与那句补丁、删掉 turn-stopping 里的 set），或 `git revert` |
-
-## 0.52.5 补（2026-11-27，本地修补）
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-110 | 0.52.5 把 `engines.dsh` 抬到 `>=0.2.2` 之后，装在 0.2.2 预发布宿主（0.2.2-rc.5）上的插件被判「与当前 dsh 不兼容」：插件页红字「已安装，与当前 dsh 不兼容」，重启也不生效，`memory_*` 工具整组不出现。原因在 semver：`0.2.2-rc.5` 是 `0.2.2` 的预发布，按规则恒小于 `0.2.2`，写 `>=0.2.2` 永远不收预发布 | 〔接口〕 | `engines.dsh` 写成 `>=0.2.2-0`：下界取 0.2.2 的第一个预发布标记，semver 才允许 0.2.2-rc.x 进这条线；语义仍是「0.2.2 的任何构建及更高」，没有退回 0.2.1。源码与 profile 副本（`~/.dsh/profiles/desktop/node_modules/dsh-puppet-memory`）两处同步 | 已实测：`JSON.parse` 通过、两处 `package.json` md5 一致。**未实测**：重启宿主后插件页不再显示不兼容、`memory_stats` 能调出来（要重启才验得到） | 改回 `"dsh": ">=0.2.2"` 即恢复原状；副作用是 0.2.2-rc.x 宿主又装不上 |
-
-## 0.52.4（2026-11-26，正式版）· 从 B 测补记
-
-> 本节只补 B 测里已随 0.52.4 发布、当时没移出的两项（B-106 / B-107）。0.52.4 的其余功能（宠物关系、改口识别、模型路由、doctor 分盘）当时未记入本目录，待补。
-
-| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
-|---|---|---|---|---|---|
-| A-112 | B-106「事件册」一直挂在 B 测，实际 0.52.4 已发布（CHANGELOG 0.52.4：新增事件册） | 〔数据〕〔接口〕 | `memory_write({events:[…]})`：主题历程，主册 `behavior/events.jsonl` 摘要 + 副册 `behavior/cold/event-<主题>.md` 时间线，只追加、每条带出处，进检索 | `node test/events.mjs` 全过：回执「事件已记 2 条」、副册路径在 `behavior/cold/event-*`、副册写明只追加、两行时间线带标签与出处、同主题追加不覆盖旧行、主册 count 累加且有 ledger 指针、检索能命中主册 | 删 `behavior/events.jsonl` 与 `behavior/cold/event-*.md` 即回到没有事件册的状态 |
-| A-113 | B-107「wiki 式认识页」写着「赶 0.52.5 发」，实际 0.52.4 已发布，B 测未移出 | 〔数据〕〔接口〕 | `memory_write({wiki:[{subject,text,source}]})`：按主体成页、每句带出处、支持 `[[双链]]`，jsonl 进检索、md 供人读（`behavior/wiki/<主体>.md`） | `node test/wiki.mjs` 全过：回执「认识页已写 1 条」、md 页里有「# 霜霜」标题、行带〔出处：…〕、同主体追加不覆盖、不同主体分页、`memory_search` 能命中、正文自带日期时不重复加日期、坏数据不炸 | 删 `behavior/wiki/` 下的页与条目即回到没有认识页的状态 |
+| A-102 | 工具太多（29 个），长尾工具挤占上下文；且六项测试断言跟不上 0.52.0 的行为改动（write-guard 仍断「近似合并」、tool-contract 断 36 个、core-memory 断三卡分行、inject-time 断插件产【现在】、query-params 断 turn=diary） | 〔接口〕〔文档〕 | 5 个工具并进同类：`memory_void`→`memory_forget action=void`、`memory_cue`→`memory_guide cue-*`、`memory_identity`→`memory_person identity-*`、`memory_visibility`→`memory_group visibility-*`、`memory_source`→`memory_image source-*`；六项测试按现行行为重写 | `node test/*.mjs` 94/94 全绿；`tool-contract` 断言 24；真机工具清单只有 24 个 | 无数据风险；回退到 0.52.1 即可恢复 29 个工具 |
+| A-103 | 面板「弱命中提示」按钮被截成「报」；「插件更新」页看不到本版发布时间（无法自查发版是否过密） | 〔接口〕 | 按钮文案改「报个数/不报个数」；检查流程顺手抓当前 tag 的发布时间（缓存 24h，`update-state` 仍不联网），面板加「本版发布 / 冷却 24h」一行 | 面板实际显示「报个数」；`本版发布 19 小时前` 出现；`update-api` 断言读状态 requests=0 仍过 | 纯 UI/只读缓存，回退无数据影响 |
 
 ## 0.52.3（2026-11-25，正式版：来源校验 + 取证方向 + 关系往来 + 工作日志 + 钩子）
 
@@ -195,14 +123,86 @@
 | A-108 | 改了什么事没有过程账 | 事后无法回溯工作量 | memory_write worklog → behavior/worklog/日期.md，只写文件不进检索 | `test/worklog.mjs` 19 项；实机追加三行 | 删文件即可 |
 | A-109 | 长条目整段注入，占预算 | 注入浪费 | recall.hooks：>300 字条目注入成一行钩子，memory_locate ref 分页取回 | `test/hooks.mjs` 23 项；实测 429→163 字，ref=N1 取回 312 字全文 | 关 config.recall.hooks 即回旧行为 |
 
-## 0.52.2（2026-11-24，正式版：工具合并 24 个 + 六项测试对齐 + 面板两处）
+## 0.52.4（2026-11-26，正式版）· 从 B 测补记
+
+> 本节只补 B 测里已随 0.52.4 发布、当时没移出的两项（B-106 / B-107）。0.52.4 的其余功能（宠物关系、改口识别、模型路由、doctor 分盘）当时未记入本目录，待补。
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
-| A-102 | 工具太多（29 个），长尾工具挤占上下文；且六项测试断言跟不上 0.52.0 的行为改动（write-guard 仍断「近似合并」、tool-contract 断 36 个、core-memory 断三卡分行、inject-time 断插件产【现在】、query-params 断 turn=diary） | 〔接口〕〔文档〕 | 5 个工具并进同类：`memory_void`→`memory_forget action=void`、`memory_cue`→`memory_guide cue-*`、`memory_identity`→`memory_person identity-*`、`memory_visibility`→`memory_group visibility-*`、`memory_source`→`memory_image source-*`；六项测试按现行行为重写 | `node test/*.mjs` 94/94 全绿；`tool-contract` 断言 24；真机工具清单只有 24 个 | 无数据风险；回退到 0.52.1 即可恢复 29 个工具 |
-| A-103 | 面板「弱命中提示」按钮被截成「报」；「插件更新」页看不到本版发布时间（无法自查发版是否过密） | 〔接口〕 | 按钮文案改「报个数/不报个数」；检查流程顺手抓当前 tag 的发布时间（缓存 24h，`update-state` 仍不联网），面板加「本版发布 / 冷却 24h」一行 | 面板实际显示「报个数」；`本版发布 19 小时前` 出现；`update-api` 断言读状态 requests=0 仍过 | 纯 UI/只读缓存，回退无数据影响 |
+| A-112 | B-106「事件册」一直挂在 B 测，实际 0.52.4 已发布（CHANGELOG 0.52.4：新增事件册） | 〔数据〕〔接口〕 | `memory_write({events:[…]})`：主题历程，主册 `behavior/events.jsonl` 摘要 + 副册 `behavior/cold/event-<主题>.md` 时间线，只追加、每条带出处，进检索 | `node test/events.mjs` 全过：回执「事件已记 2 条」、副册路径在 `behavior/cold/event-*`、副册写明只追加、两行时间线带标签与出处、同主题追加不覆盖旧行、主册 count 累加且有 ledger 指针、检索能命中主册 | 删 `behavior/events.jsonl` 与 `behavior/cold/event-*.md` 即回到没有事件册的状态 |
+| A-113 | B-107「wiki 式认识页」写着「赶 0.52.5 发」，实际 0.52.4 已发布，B 测未移出 | 〔数据〕〔接口〕 | `memory_write({wiki:[{subject,text,source}]})`：按主体成页、每句带出处、支持 `[[双链]]`，jsonl 进检索、md 供人读（`behavior/wiki/<主体>.md`） | `node test/wiki.mjs` 全过：回执「认识页已写 1 条」、md 页里有「# 霜霜」标题、行带〔出处：…〕、同主体追加不覆盖、不同主体分页、`memory_search` 能命中、正文自带日期时不重复加日期、坏数据不炸 | 删 `behavior/wiki/` 下的页与条目即回到没有认识页的状态 |
 
-## 0.52.1（2026-11-23，正式版：npm 元数据修正）
+## 0.52.5 补（2026-11-27，本地修补）
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
+| A-110 | 0.52.5 把 `engines.dsh` 抬到 `>=0.2.2` 之后，装在 0.2.2 预发布宿主（0.2.2-rc.5）上的插件被判「与当前 dsh 不兼容」：插件页红字「已安装，与当前 dsh 不兼容」，重启也不生效，`memory_*` 工具整组不出现。原因在 semver：`0.2.2-rc.5` 是 `0.2.2` 的预发布，按规则恒小于 `0.2.2`，写 `>=0.2.2` 永远不收预发布 | 〔接口〕 | `engines.dsh` 写成 `>=0.2.2-0`：下界取 0.2.2 的第一个预发布标记，semver 才允许 0.2.2-rc.x 进这条线；语义仍是「0.2.2 的任何构建及更高」，没有退回 0.2.1。源码与 profile 副本（`~/.dsh/profiles/desktop/node_modules/dsh-puppet-memory`）两处同步 | 已实测：`JSON.parse` 通过、两处 `package.json` md5 一致。**未实测**：重启宿主后插件页不再显示不兼容、`memory_stats` 能调出来（要重启才验得到） | 改回 `"dsh": ">=0.2.2"` 即恢复原状；副作用是 0.2.2-rc.x 宿主又装不上 |
+
+## 0.55.1 补（2026-11-28，本地修补）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-111 | 时间提示两处不对：①文案写死「他隔了 10 分钟以上没说话」，用户可能是女性，代称不该固定；②那 10 分钟是从「上次注入时刻」算的，不是从「我这条消息说完」算的——所以连续聊天里也会到点蹦出来，只能附一句「刚聊过的内容不用再提时间」打补丁 | 〔接口〕 | ①去掉代称：「隔了 N 分钟以上没说话」；②时基改为 `agent/turn-stopping` 记录的「我方消息结束时刻」（`lastNowInjected` → `lastActiveAt`），距那一刻 ≥ gapMinutes 才注入；③既然只在真隔久时才出现，那句「刚聊过的内容不用再提时间」一并去掉；④兜底：真注入时也刷新一次时基 | 已实测：`node --check index.js` 通过、`node test/inject-time.mjs` 全绿、`grep lastNowInjected` 无残留、源码与 profile 副本 md5 一致。**未实测**：重启后实机看「10 分钟内不发、超过才发」与文案（要隔 >10 分钟发两条才验得到） | 改回四处即可（`lastActiveAt`→`lastNowInjected`、恢复「他隔了」与那句补丁、删掉 turn-stopping 里的 set），或 `git revert` |
+
+## 0.57.0（2026-12-02，正式版：每日随机回忆 + 5 个「功能静默失效」）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-114 | 没有「隔一阵自己想起一条旧事」的通道（0.57.0 新增每日随机回忆） | 〔默认〕 | `config.dailyRecall`（默认关）：每天随机捞一条「上下文里没有的」旧片段冒出来一次；池子只收 `auto-summary` 和「不带工具调用」的纯对话轮；7 天内的不抽、抽过的 hash 不再抽、一天最多 perDay 条；记账两阶段——build 只挑不落盘，过完注入门才 commit | `node test/daily-recall.mjs` 全过（末行「通过 N 项，全部通过。」）：默认关返回空、开启后出现【记忆·随机想起】、build 后 store 为空而 commit 才落盘、同一天配额满不再给、没抽到带工具的轮与最近 7 天内的轮、池子抽干后返回空 | `dailyRecall.enabled=false`（本来就默认关）；或回滚到 0.55.x |
+| A-115 | 约定到点播报的正文永远拼不进去——`buildPromiseDueInjection` 在同一行被调用两次，第一次就把 hash 写进 `promise-due-seen.json`，第二次返回空串 | 〔无〕 | 只调一次，先存变量再判（index.js 11586-11589，行内有 2026-12-02 的注释） | `grep -n "buildPromiseDueInjection" index.js`：调用只应有 1 处（11588）、定义 1 处（2845），11586 是解释注释；`node test/promise-due.mjs` 只覆盖日期判定（全过），正文是否拼进去本项无自动化断言〔待补验法〕 | git revert 该提交（回到调两次的写法，正文又变空） |
+| A-116 | 开幕表首轮构建即写 `opening-seen.json` 并删一次性行，随后文本被首轮清空 → 当天提醒全丢 | 〔无〕 | 首轮（`cardsOnly`）不构建开幕表，补 `!cardsOnly`（index.js 11576-11578） | 新开一个会话走完首轮后看：`state/opening-seen.json` 没被写、一次性行还在；第二轮注入里出现「今天：…」。`node test/opening-table.mjs` 全过（第 10 组：一次性提醒进入窗口 → 当天提示「今天：…」→ 提示完才销账） | git revert 该提交（首轮又会吃掉当天提醒） |
+| A-117 | 流程提醒的 `cfgLive is not defined` 累计 512 次（`try` 内 `let`、`try` 外引用），被 catch 吞掉，流程提醒一直没生效 | 〔无〕 | 改成调用处现读配置：先 `loadConfig()`、拿不到时回落到 `cfg`，再传给 `buildToolNotesInjection`（index.js 11970-11976） | `node test/note-tools.mjs` 全过（命中 run_code 的流程提醒出现、标题是【流程提醒】、空工具清单不触发）；运行时看 diag.log 不再新增「流程提醒生成失败」 | git revert 该提交（流程提醒会再次静默失效） |
+| A-118 | 内容指纹没算 `dailyRecallText` / `sayingText`——这两个块内容变了也触发不了重新注入 | 〔默认〕 | 把这两个块补进内容指纹（内容变了才重注，属注入节奏） | 本项无自动化断言〔待补验法〕；手工：改一条常言（或换一条随机片段）后看下一轮注入里对应块是否重新出现 | git revert 该提交（两块改内容不再触发注入） |
+| A-119 | `due` / `handoff` / `lost_detail` 的副作用「先消费、后被门挡掉」：没注进去也已经在盘上标成用过 | 〔待判〕（落盘时机变了、格式没变，按〔数据〕还是〔无〕判不准） | 改成延后提交：`deferSideEffect` 登记、`commitPendingSideEffects` 统一提交（index.js 665-666；lost_detail 在 11559） | `node test/due.mjs` 全过（断言注释写明「2026-12-02：落盘改成两阶段，build 只登记，commit 才写」）；`node test/inject-handoff.mjs` 全过（同样显式调 `commitPendingSideEffects`） | git revert 该提交（回到先消费后过门） |
+
+## 0.58.0（2026-12-04，正式版：记录册链 + 自动抽取 + 空闲回想 + memory_text）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-120 | 主词命中时只报「还有 N 条只提到主词」，等于告诉模型「有东西但我不给你」（CHANGELOG 0.58.0 原话） | 〔接口〕 | 直接把该主词的整条链带出来：最多 4 条，带出处和 hash；落在取记忆时的记录册块，新增 `[链]` 行 | `node test/record-strength.mjs` 全过：只命中主词时正文不出现 `[记录]`、但出现 `[链]` 且带主词名；别名/主词单命中同样带链 | 回滚到 0.57.x，即回到「只报还有 N 条」的旧口径 |
+| A-121 | 记录册条目全靠手写，日记里的事实不会自己进去（0.58.0 新增自动抽取） | 〔数据〕 | 每轮日记写完，用属性正则从对话里抽「主词｜饮食/体重/生日/钱/住处/宠物｜状态」，主词取自记录册 + 关系册人名（`dueEntities`）；每条带 `session` + `where` 门牌，能跳回原文；同一句不重写 | `node test/auto-record.mjs` 全过：抽出「饮食」一条、状态里含原话、`where` 对得上、`source` 含「自动抽取」、关系册人名可当主词、同一句重跑不重写 | 回滚到 0.57.x；已抽出的行可按 `source` 里的「自动抽取」筛出后删除，手写条目不受影响 |
+| A-122 | 这一轮没勾起任何回忆、用户只说了句寒暄时，什么都不会补（0.58.0 新增的三样之一） | 〔默认〕 | 本轮无其它回忆命中、且用户话 ≤16 字或属「下班了/早/晚安」这类寒暄时，补一条旧片段 + 近期约定（幕表前后 7 天内，最多 3 条），总长 ≤220 字；开关 `config.recall.idle`，默认关 | `node test/idle-recall.mjs` 全过：已有回忆时让位、长句不触发、默认关、寒暄 + 无回忆 + 有近期约定时出现【回想】并带约定、字数上限生效 | `recall.idle.enabled=false`（本来就默认关）；或回滚到 0.57.x |
+| A-123 | 写完一段不知道多少字要自己数；一句话要重复几遍得自己拼（0.58.0 新增工具） | 〔接口〕 | 新工具 `memory_text`：`action=stats` 查字数（默认上一轮，`range=session` 查整场）；`action=repeat` 重复 N 遍（默认 3，上限 50） | `node test/text-tool.mjs` 全过：工具已注册、repeat 3 遍、20 遍、99 遍被截到 50、stats 默认「上一轮」且字数对得上、`range=session` 报「回合：2」并把两边分开统计 | 回滚到 0.57.x（该工具消失，其余工具不受影响） |
+| A-124 | `backup-lock` 的断言还写着「同一秒跳过」，而实现是有意「撞名加序号、绝不覆盖」——测试与实现不一致 | 〔无〕 | 只改测试：断言改为验证「不覆盖」——同一秒第二次也完成、快照不重名 | `node test/backup-lock.mjs` 全过：首次备份完成、锁文件已清、同一秒第二次也完成、快照不重名、锁在时拒绝并发、diag.log 记了备份完成 | git revert 该测试提交（该套件会重新与实现对不上） |
+
+## 0.59.0（2026-12-05，正式版：乱字/同音回忆 + 没翻到就明说 + 来历标注 + 自检归位）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-124 | 深度回想要求每个关键词一字不差地在同一段出现；只记得打乱的顺序就搜不到 | 〔接口〕 | 原样不中时再试乱字：这些字在同一段里凑齐且跨度不超过 max(12, 字数×4)；查询少于 3 字不试 | node test/deep-recall.mjs（8 项，含「乱字也能命中」「凑不齐仍报没有」）；线上 memory_search query=星蓝色原 layer=raw 带「乱序命中」 | 删 looseSpanHit 与调用点，恢复 tokens.every |
+| A-125 | 同音若做全量拼音字典，包体大、噪音也大；而错字扎堆在人名/梗/术语上 | 〔数据〕 | 从 relations + user 抽专名用字生成 pinyin-map.json（495 字 / 127 同音组 / 6KB），按组展开 | node test/deep-recall.mjs 的「同音字也能命中」（路→露、蜜→米）；改专名后 tools/gen-pinyin-map.py 重生成 | 删 pinyin-map.json 与 homophoneMap()：读不到就返回空 Map，自动退化成纯字面 |
+| A-126 | 检索一条都没命中时整段沉默，用户问旧事，模型可能拿常识硬补 | 〔默认〕 | 全空且像在问过去（上次/之前/记得/什么时候/问句）时注入【记忆·没翻到】+「别编」；普通陈述仍一字不加 | node test/inject-recall.mjs（18 项，含「问过去给出没翻到」「普通陈述不加」） | 删该分支的 return，恢复原 return [dayBlock, ...recBlock] |
+| A-127 | 注入里的材料看不出是听来的还是摘要，容易把推断当原话 | 〔接口〕 | state=heard 标「（听说，未核对）」、kind=auto-summary 标「（自动摘要，非原话）」，其余不标 | node test/inject-recall.mjs 的「听说的条目要标出来」 | 删 pushHit 里的 assume 字段与 lineOf 的拼接 |
+| A-128 | 压缩后自检失败会往便签层写告警，把「未办事项」搅成告警堆 | 〔数据〕 | 改记 behavior/events.jsonl（kind: self-check），同样可检索、不占便签；历史条目 51b887e6 已标废 | node test/compaction-selfcheck.mjs（8 项，含「记了事件」「不再写进便签层」双向断言） | 把 appendJsonl(PATHS.events) 换回 writeMemory layer=memo |
+| A-129 | npm test 只链 5 个测试文件，test/ 下有 121 个；0.58.0 加了 memory_text 而 tool-contract 断 24 一直红，整版没人发现 | 〔无〕 | 新增 test-all.mjs + npm run test:all；连带修 tool-contract（24→25、补 memory_text）与 cloudbackup（第三档目录叫 memory-cloud） | npm run test:all → 121/121 个测试文件通过 | 删 test-all.mjs 与 test:all 脚本；两条断言改回原值（会再红） |
+| A-130 | 日记单条上限 240 太短；三卡默认预算 400/300/400 偏紧 | 〔默认〕 | 日记 240→400；三卡默认 600/400/800（core/state/rules），文档三份同步 | node test/core-memory.mjs（87 项，含「默认预算 600」「状态段默认 400」「规则段默认 800」） | 改回 index.js 约 1012 行默认值，文档三处同步回 400/300/400 |
+## 0.60.0（2026-12-06，正式版：编号永久 + 门牌修复 + 发言人可插拔）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-131 | 钩子编号每天重编，隔天 `memory_locate ref=N1` 直接报「已过期」；注入行里只有 ref、没有 hash，等于过一天就取不回来 | 〔接口〕 | 注入行尾加短 hash（`- N42 ｜ 标题 ｜ 482字 ｜ #74c0f488`）；编号不再按天失效，只要条目还在库里就一直可用；`deep/hooks.json` 按真实条目重建 | `node test/hook-ref-fix.mjs`（5 项：行内 hash、跨天可读、记录册可定位）；真实库重建回执 保留 32 / 补 453 / 孤儿 0 | 用 `deep/hooks.json.bak-20261206-103656` 覆盖回去；编译期行为由 `recall.hooks` 开关决定，关掉即回旧版 |
+| A-132 | 插件重启后 `seenEvents` 归 0，`turn-stopping` 把整段历史当一轮写日记，门牌变成 `#0-22306` 这种假位置 | 〔数据〕 | 按会话持久化 `state/turn-cursor.json`（lastSeq），只处理 seq 更大的事件；升级后第一轮只补游标、不写日记 | 重启后看 `behavior/diary/<月>.jsonl` 新行的 `where`，应是真实 seq 区间而不是 `#0-…`；`node test-all.mjs` 126/126 | 删掉 `state/turn-cursor.json` 即回到旧的「按事件条数」游标 |
+| A-133 | 日记 turn 行的 assistant 一律截在 401 字，「字数多=在干活」这个信号被抹平，长回合分不出来 | 〔数据〕 | turn 行新增 `lenU`/`lenA`（截断前原始长度），只存数字不存全文 | 看新落盘行：同日出现 `lenU 13 / lenA 601` 这类差值；注入与检索仍读短字段，体积不变 | 删掉这两个字段即可，读旧行不受影响（缺字段=未知） |
+| A-134 | 群聊里「谁说的」拿不到：会话事件的 `source` 只有 `kind:"user"`，QQ/微信/钉钉字段各不相同 | 〔接口〕 | 平台无关点路径：`records.speaker {kinds, fields}` 或用户自写 `state/speaker-map.json`（键=来源、值=点路径、`*` 兜底、热读、写坏不影响）；取不到则不写 `from`、行为不变 | `node test/speaker-subject.mjs`（14 项：默认路径、嵌套、kinds 白名单、映射表命中/* 兜底/写坏不影响、发言人当主词、无 speaker 不新增） | 停用配置项或删掉 `speaker-map.json`，主词回到「正文里找真名」 |
+| A-135 | 记录册条目的 hash 取不回来（`deep` 检索目标漏了 `records.jsonl`）；即便取到也只显示「全文 0 字」 | 〔接口〕 | `searchTargets("deep")` 补 `PATHS.records`；取回正文时认记录册三栏（`主词 ｜ 副词 ｜ 状态`） | `node test/hook-ref-fix.mjs`（记录册可按 hash 定位、取回显示三栏） | 去掉这两处改动即回旧行为；数据未动 |
+| A-136 | `memory_guide action=rebuild` 只保留 `kind!=="link"`，任何非它生成的 link 行都会被重建清掉 | 〔数据〕 | 新 link 标 `src:"guide"`，重建只替换自己生成的那批；旧数据（无 src）按原语义处理 | `node test/guide-links.mjs`；重建前后非 guide 的 link 行数不变 | 恢复重建前的 `deep/guide.jsonl`（重建产物可再生产） |
+## 0.61.0（2026-12-06，正式版：v2 六层布局 / 知识指针 / 代称表 / 候选扫描 / 带出）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-104 | 切 v2 布局后 `knowledge.js` 仍读 `deep/`（冻结旧副本），知识写入重复 | 〔数据〕 | 读写都走 layout（`toPhysicalPath`） | `test/layout.mjs`、真实库 `memory_search` 能取到新写知识 | 回 v1 布局即可 |
+| A-105 | 小模型/人写的知识指针没有写入入口 | 〔接口〕 | `memory_write` 新增 `knowledge` 参数，同 term 覆盖 | 写入后库内 8 条、检索命中 | 不用该参数即无影响 |
+| A-106 | 「热载」这类个人叫法检索不到 | 〔默认〕 | 术语代称表 + 查询扩展，按说话人隔离 | `facts/lexicon.jsonl` 三条实测命中 | 删表或关开关 |
+| A-107 | 事实候选只在人工调用时入池 | 〔默认〕 | turn-stopping 规则扫描（cue 表按 7398 行体检收敛） | 真实会话新增候选 1 条（`fc-318619818c`） | `openLoop/scanFacts` 默认值可关 |
+| A-108 | `social.recordEvents` 开关没接线；启动无准入回执 | 〔默认〕 | 真接线（有 scene 才记）；启动打一行准入检查 | `diag.log` 有「准入检查：宿主未提供…」 | 关 `social.enabled` |
+| A-109 | 闲聊中不会主动带出旧事 | 〔默认〕 | `openLoop` 带出块（情绪/寒暄/隔 3 天；14 天冷却） | `test/open-loop.mjs` 4 项；合成样例带出正确 | `openLoop.enabled=false` |
+
+## 0.62.0（2026-12-08，正式版：待办区 / 召回 asOf / 用户背景 / 名片 / 写法表）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-110 | 待办写在核心卡或自我层，注入了也等于没记 | 〔默认〕 | 新增待办区（`behavior/todos.jsonl` + `memory_todo`），首轮注入必现、带 hash、做完划掉 | `test/todos.mjs`；首轮注入出现【待办】 | 删文件即无影响 |
+| A-111 | 问「当时我们是怎么定的」会被后来的更正带偏 | 〔接口〕 | `memory_search` 新增 `asOf`：候选须 `record_time <= logical_time`，超出直接丢、不降权；结果报「时间窗挡掉 N 条」，非法日期报错 | `test/asof.mjs` 10 项；64 题等价回归 64/64 diff=0 | 不传 `asOf` 即旧行为 |
+| A-112 | 用户背景散在日记里，每次重新拼 | 〔数据〕 | `behavior/user-background.md`：长期观察聚合，注入只读展示段，原文留文件 | `test/user-background.mjs`；注入出现【用户背景】 | 删文件/关开关 |
+| A-113 | 随口提到的人给整张卡、本人说话反而只给一句 | 〔默认〕 | `memory_people` 名片 + 亲疏 close/know；mention 一句、speaker 整卡 | `test/people.mjs` | `people.enabled=false` |
+| A-114 | 换个写法就搜不到（繁体/全角/别名） | 〔默认〕 | 词形归一（NFKC+繁简+大小写）+ 按文件的写法表 `deep/lexicon/*.jsonl` + 两段式扩展（×0.85、标「写法匹配」） | `test/lexicon.mjs` 17 项、`test/lexicon-search.mjs` 10 项 | 删 `deep/lexicon/` 即只剩折叠 |
