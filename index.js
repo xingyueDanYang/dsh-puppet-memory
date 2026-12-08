@@ -6964,12 +6964,19 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     if (diaryOnly && String(entry?.kind || "") === "turn") continue;
     // v0.37（B-76③）：三态 / 时间窗 / kind 过滤（先过滤再算分，省算力也让计数准确）
     if (statusFilter && String(entry?.state || "") !== statusFilter) continue;
+    // 0.62.1：挡掉计数只数「本来会命中」的候选。以前在扫描循环里无条件 +1，
+    // 结果报的是「全库有多少条晚于 asOf」——一万多条，看着像命中丢了一堆，其实是整库。
+    const wouldMatch = (d) => {
+      for (const t of tokens) if (d.low.includes(t)) return true;
+      for (const g of qTokens) if (d.low.includes(g)) return true;
+      return false;
+    };
     if (sinceMs !== null && !(Number(doc.ts) >= sinceMs)) {
-      droppedBySince += 1;
+      if (wouldMatch(doc)) droppedBySince += 1;
       continue;
     }
     if (untilMs !== null && !(Number(doc.ts) <= untilMs)) {
-      droppedByUntil += 1;
+      if (wouldMatch(doc)) droppedByUntil += 1;
       continue;
     }
     if (kindFilter) {

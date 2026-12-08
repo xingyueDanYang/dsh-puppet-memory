@@ -19,6 +19,12 @@ fs.writeFileSync(
     J({ kind: "note", hash: "cafe000000000001", text: "截断方案：先把时间窗做成硬截断", ts: "2026-12-01T10:00:00.000Z" }),
     J({ kind: "note", hash: "cafe000000000002", text: "截断方案改了口径：降权不算，必须直接丢", ts: "2026-12-06T10:00:00.000Z" }),
     J({ kind: "note", hash: "cafe000000000003", text: "截断方案后来又推翻：改成 asOf 参数", ts: "2026-12-10T10:00:00.000Z" }),
+    J({ kind: "note", hash: "cafe00000000a000", text: "无关条目 0：今天吃了白米饭", ts: "2026-12-08T09:00:00.000Z" }),
+    J({ kind: "note", hash: "cafe00000000a010", text: "无关条目 1：今天吃了白米饭", ts: "2026-12-07T09:01:00.000Z" }),
+    J({ kind: "note", hash: "cafe00000000a020", text: "无关条目 2：今天吃了白米饭", ts: "2026-12-08T09:02:00.000Z" }),
+    J({ kind: "note", hash: "cafe00000000a030", text: "无关条目 3：今天吃了白米饭", ts: "2026-12-07T09:03:00.000Z" }),
+    J({ kind: "note", hash: "cafe00000000a040", text: "无关条目 4：今天吃了白米饭", ts: "2026-12-08T09:04:00.000Z" }),
+    J({ kind: "note", hash: "cafe00000000a050", text: "无关条目 5：今天吃了白米饭", ts: "2026-12-07T09:05:00.000Z" }),
   ].join("\n") + "\n",
 );
 
@@ -44,6 +50,8 @@ try {
   ok("asOf 丢掉 12-10 那条（今后才发生的）", !asOf.includes("改成 asOf 参数"), asOf.slice(0, 200));
   ok("asOf 报出挡掉几条", /时间窗挡掉 \d+ 条/.test(asOf), asOf.slice(-120));
   ok("asOf 说明里用 asOf 这个名字", asOf.includes("晚于 asOf"), asOf.slice(-120));
+  // 0.62.1：挡掉数只数「本来会命中」的——12-07/12-08 有 6 条无关记录，不能算进去
+  ok("挡掉数只算会命中的（=2，不是 8）", /时间窗挡掉 2 条/.test(asOf), asOf.slice(-140));
 
   // ---- until 的老口径仍然有效 ----
   const until = await Promise.resolve(searchMemory("截断方案", { limit: 10, until: "2026-12-03" }));
