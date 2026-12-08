@@ -3,6 +3,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 export function readPool(file) {
   try {
@@ -12,7 +13,7 @@ export function readPool(file) {
 
 // 机制分界线：规则册成型的时间（读不到就返回 null，不猜）
 export function mechanismCutoff(memDir) {
-  const f = path.join(memDir, "deep", "workbook", "10-规则册.md");
+  const f = toPhysicalPath("deep/workbook/10-规则册.md", memDir, layoutNameOf(memDir));
   try { return fs.statSync(f).birthtimeMs || fs.statSync(f).mtimeMs; } catch { return null; }
 }
 

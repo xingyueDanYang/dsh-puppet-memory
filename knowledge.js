@@ -15,7 +15,12 @@ const file = (memDir, layout = "v1") => toPhysicalPath("deep/knowledge.jsonl", m
 export function readKnowledge(memDir, layout = "v1") {
   try {
     return fs.readFileSync(file(memDir, layout), "utf8").split("\n").filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter(Boolean);
-  } catch { return []; }
+  } catch (err) {
+    // 2026-12-07：原来所有读错误都当「文件不存在」返回空表，
+    // 紧接着 addKnowledge 会拿空表覆盖原文件——权限/磁盘错误会变成丢数据。
+    if (err && err.code === "ENOENT") return [];
+    throw err;
+  }
 }
 
 // term 原样保留（不再做大小写/空格规整）；aliases 用来兜住“我记得意思但叫法不确定”的情况

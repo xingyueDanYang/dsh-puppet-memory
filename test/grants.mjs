@@ -28,7 +28,7 @@ const rows = [
 writeFile("behavior/relations.jsonl", rows.slice(0, 5).map((r) => JSON.stringify(r)).join("\n") + "\n");
 writeFile("behavior/notes.jsonl", JSON.stringify(rows[2]) + "\n");
 writeFile("behavior/diary/2026-11.jsonl", JSON.stringify({ hash: "fff66666ffffffff", kind: "diary", text: "今天的事", source: "", ts: "2026-11-01T02:00:00.000Z" }) + "\n");
-writeFile("user.jsonl", JSON.stringify({ hash: "99977777", kind: "user", text: "用户档案", ts: "2026-11-01T03:00:00.000Z" }) + "\n");
+writeFile("behavior/user.jsonl", JSON.stringify({ hash: "99977777", kind: "user", text: "用户档案", ts: "2026-11-01T03:00:00.000Z" }) + "\n");
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const direct = await import(new URL("../grants.js", import.meta.url).href);

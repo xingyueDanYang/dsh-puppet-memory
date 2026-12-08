@@ -14,6 +14,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 const H = (s) => crypto.createHash("sha1").update(String(s)).digest("hex");
 
@@ -59,10 +60,11 @@ const clip = (s, n) => {
 
 export function createHookRegistry({ dir } = {}) {
   const root = dir || process.env.DSH_MEMORY_DIR || path.join(process.env.USERPROFILE || process.env.HOME || ".", ".dsh", "memory");
+  const layout = layoutNameOf(root);
   const files = {
-    rows: path.join(root, "deep", "hooks.jsonl"),
-    index: path.join(root, "deep", "hooks-index.json"),
-    legacy: path.join(root, "deep", "hooks.json"),
+    rows: toPhysicalPath("deep/hooks.jsonl", root, layout),
+    index: toPhysicalPath("deep/hooks-index.json", root, layout),
+    legacy: toPhysicalPath("deep/hooks.json", root, layout),
   };
 
   const rows = () => readJsonl(files.rows);

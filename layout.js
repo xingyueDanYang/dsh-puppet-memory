@@ -133,7 +133,9 @@ export function toLogicalPath(file, memDir, layout = "v1") {
 
 // 逻辑路径 → 当前布局下的绝对路径（读旧数据/旧指针时用）
 export function toPhysicalPath(logical, memDir, layout = "v1") {
-  const s = String(logical || "").replace(/\\/g, "/");
+  // 2026-12-07：逻辑串里带 .. 会跳出记忆目录（外部审查指出）。
+  // 这里只做「去掉 .. 与空段」的净化，不改变任何合法路径的行为。
+  const s = String(logical || "").replace(/\\/g, "/").split("/").filter((x) => x && x !== "." && x !== "..").join("/");
   if (layout !== "v2") return path.join(memDir, s);
   const v1 = buildPaths(memDir, "v1");
   const v2 = buildPaths(memDir, "v2");

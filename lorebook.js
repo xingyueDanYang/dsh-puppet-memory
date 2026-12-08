@@ -13,6 +13,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 function sha1(text) {
   return crypto.createHash("sha1").update(String(text)).digest("hex");
@@ -55,7 +56,7 @@ export const loreDefaults = {
 
 export function createLorebook({ dir } = {}) {
   const base = dir || process.cwd();
-  const files = { lore: path.join(base, "deep", "lorebook.jsonl") };
+  const files = { lore: toPhysicalPath("deep/lorebook.jsonl", base, layoutNameOf(base)) };
 
   function rows() {
     return readJsonl(files.lore);

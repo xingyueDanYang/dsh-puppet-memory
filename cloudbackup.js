@@ -20,6 +20,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 const MAGIC_RAW = Buffer.from("PMB1");
 const MAGIC_DEFLATE = Buffer.from("PMB2");
@@ -30,9 +31,21 @@ const IV_LEN = 12;
 const TAG_LEN = 16;
 const EXCLUDE_NAMES = new Set(["search-index.sqlite", "search-index.sqlite-journal"]);
 
+// 要备份的目录（逻辑路径，v1 形状，由 layout.js 翻成当前布局）。
+// 前六个是原有清单；后三个在 v1 里嵌在前面的目录下（去重时跳过），v2 把它们挪到了别的层，不列就会漏备份。
+const LOGICAL_DIRS = ["behavior", "deep", "array", "social", "assets", "state", "behavior/archive", "behavior/worklog", "assets/raw-sessions"];
+// 同理：v1 在 deep/ 下、v2 挪到 temp/ 根的单文件
+const LOGICAL_FILES = ["deep/compaction-log.jsonl", "deep/fact-candidates.jsonl"];
+
 /** 收集要备份的文件（rel 形如 memory/deep/xxx.jsonl、sessions/xxx/…） */
 export function collectEntries({ memDir, dshDir, includeSessions = false, includeAssets = true }) {
   const entries = [];
+  const layout = layoutNameOf(memDir);
+  // 包内按物理路径存放（恢复出来的目录才能直接被当前布局读懂）
+  const relOf = (abs) => path.join("memory", path.relative(memDir, abs));
+  // 已收集的物理目录：嵌在里面的逻辑目录/文件不再重复收
+  const covered = [];
+  const isCovered = (abs) => covered.some((d) => abs === d || abs.startsWith(d + path.sep));
   const walk = (dir, relBase) => {
     let list = [];
     try {
@@ -61,9 +74,23 @@ export function collectEntries({ memDir, dshDir, includeSessions = false, includ
     }
   };
 
-  for (const sub of ["behavior", "deep", "array", "social", "assets", "state"]) {
-    if (sub === "assets" && !includeAssets) continue;
-    walk(path.join(memDir, sub), path.join("memory", sub));
+  for (const sub of LOGICAL_DIRS) {
+    if (sub.startsWith("assets") && !includeAssets) continue;
+    const abs = toPhysicalPath(sub, memDir, layout);
+    if (isCovered(abs)) continue;
+    covered.push(abs);
+    walk(abs, relOf(abs));
+  }
+  for (const sub of LOGICAL_FILES) {
+    const abs = toPhysicalPath(sub, memDir, layout);
+    if (isCovered(abs)) continue;
+    let st;
+    try {
+      st = fs.statSync(abs);
+    } catch {
+      continue;
+    }
+    if (st.isFile()) entries.push({ abs, rel: relOf(abs), bytes: st.size });
   }
   const cfg = path.join(memDir, "config.json");
   if (fs.existsSync(cfg)) entries.push({ abs: cfg, rel: path.join("memory", "config.json"), bytes: fs.statSync(cfg).size });

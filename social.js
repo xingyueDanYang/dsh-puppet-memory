@@ -17,6 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 export const SOCIAL_KINDS = ["self", "person", "group", "shared"];
 export const EDGE_RELS = ["knows", "member", "role", "familiarity", "knows_person"];
@@ -49,7 +50,7 @@ export function socialConfigDefaults() {
 }
 
 export function socialPaths(memDir) {
-  const dir = path.join(memDir, "social");
+  const dir = toPhysicalPath("social", memDir, layoutNameOf(memDir));
   return {
     dir,
     entities: path.join(dir, "entities.jsonl"),

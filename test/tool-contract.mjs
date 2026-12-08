@@ -78,7 +78,9 @@ try {
   // 2026-11-22 QQ 通道拆除 -7；2026-11-24 工具合并 5 个（void→forget、cue→guide、identity→person、visibility→group、source→image）
   // 2026-12-04 加 memory_text（+1）
   // 2026-12-06 加 memory_hook（+1）：用掉最后一个名额（上限 26）
-  ok("注册数量 = 26", tools.length === 26, `实际 ${tools.length}`);
+  // 2026-12-08 加 memory_todo（+1 → 27）：待办要能被写、被划掉，只靠注入改不了；
+  // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超一个记在这里，不悄悄改。
+  ok("注册数量 = 27", tools.length === 27, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
   for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_text"]) {

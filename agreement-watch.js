@@ -9,6 +9,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 // 2026-11-20 丹阳（A 方案）：「明天十二点吃千斤顶」抽不到——SIGNAL 原来只认规矩类，
 // 整类漏掉了「事件+时间」。这里补上时间/期限/承诺，抽取放宽，噪声交给下面的荒诞线与黑名单拦。
@@ -116,7 +117,7 @@ export function parseWhen(text, now = Date.now()) {
 
 /** 读「被否掉的候选」黑名单（判错/荒诞的一句一条，永久跳过）。 */
 export function collectRejected(memDir) {
-  return readJsonl(path.join(memDir, "deep", "agreement-rejected.jsonl"))
+  return readJsonl(toPhysicalPath("deep/agreement-rejected.jsonl", memDir, layoutNameOf(memDir)))
     .map((r) => String(r.text || "").trim())
     .filter((t) => t.length >= 4);
 }
@@ -184,21 +185,23 @@ export function collectKnown(memDir) {
     const t = String(text || "").trim();
     if (t.length >= 6) out.push({ text: t, source });
   };
-  const book = readText(path.join(memDir, "deep", "workbook", "10-规则册.md"));
+  const layout = layoutNameOf(memDir);
+  const physical = (logical) => toPhysicalPath(logical, memDir, layout);
+  const book = readText(physical("deep/workbook/10-规则册.md"));
   for (const line of book.split(/\n/)) {
     if (!/^\|\s*(R|N|M|P|X)-\d+/.test(line.trim())) continue;
     const cells = line.split("|").map((c) => c.trim());
     if (cells.length >= 2) add(cells[1].replace(/\*\*/g, ""), "规则册");
   }
   for (const f of ["core.md", "core-rules.md", "core-state.md"]) {
-    for (const line of readText(path.join(memDir, "behavior", f)).split(/\n+/)) {
+    for (const line of readText(physical("behavior/" + f)).split(/\n+/)) {
       add(line.replace(/^[-*\s]+/, "").replace(/\*\*/g, ""), "核心卡");
     }
   }
-  for (const r of readJsonl(path.join(memDir, "deep", "sayings.jsonl"))) {
+  for (const r of readJsonl(physical("deep/sayings.jsonl"))) {
     add(String(r.keyword || "") + " " + String(r.meaning || ""), "常言");
   }
-  for (const r of readJsonl(path.join(memDir, "behavior", "habits.jsonl"))) {
+  for (const r of readJsonl(physical("behavior/habits.jsonl"))) {
     add(String(r.text || r.rule || ""), "习惯层");
   }
   return out;

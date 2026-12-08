@@ -17,6 +17,7 @@
 import fs from "node:fs";
 import path from "node:path";
 import { matchScore, sharedTerms, termsOf } from "./words.js";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 const DAY = 86400000;
 const MISRECALL_TTL = 30 * DAY;
@@ -167,7 +168,8 @@ export function verdictOf(text) {
 }
 
 export function createCuePrompter({ memDir, now = () => Date.now() } = {}) {
-  const dir = path.join(memDir, "deep");
+  const layout = layoutNameOf(memDir);
+  const dir = toPhysicalPath("deep", memDir, layout);
   const paths = {
     important: path.join(dir, "important.jsonl"),
     // v0.39（B-93 后续）：事件按月分片，外加一份月索引；旧的单文件仍兼容读取
@@ -178,7 +180,7 @@ export function createCuePrompter({ memDir, now = () => Date.now() } = {}) {
   };
 
   // v0.39：待判的回忆必须落盘——它原来只在内存 Map 里，宿主一重启就丢，闭环直接断。
-  const pendingPath = path.join(memDir, "state", "cue-pending.json");
+  const pendingPath = toPhysicalPath("state/cue-pending.json", memDir, layout);
   const PENDING_TTL = 24 * 60 * 60 * 1000;
   const readPendingMap = () => {
     try {
@@ -266,7 +268,7 @@ export function createCuePrompter({ memDir, now = () => Date.now() } = {}) {
    * 原文匹配（2026-11-28 丹阳定）：只比中文 4 字窗；已被其它文件引用过的原文（coveredHashes）不再参与。
    * 与关键词路并行，不替代：关键词管「同义/专名」，原文管「同一段话又出现」。
    */
-  const diaryDir = path.join(memDir, "behavior", "diary");
+  const diaryDir = toPhysicalPath("behavior/diary", memDir, layout);
   function diaryFiles(months = 2) {
     try {
       return fs.readdirSync(diaryDir)

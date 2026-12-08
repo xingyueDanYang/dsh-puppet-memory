@@ -11,6 +11,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 const RULE_ID = /^\|?\s*([MNPRX]-\d+)\s*\|/;
 const BULLET_ID = /^- \*\*([MNPRX]-\d+)\s+([^*]*)\*\*(.*)$/;
@@ -184,8 +185,9 @@ function shortTitle(text) {
  * @param {{memDir:string}} opts
  */
 export function createRules({ memDir } = {}) {
-  const mdPath = path.join(memDir, "deep", "workbook", "10-规则册.md");
-  const index = path.join(memDir, "deep", "rules.jsonl");
+  const layout = layoutNameOf(memDir);
+  const mdPath = toPhysicalPath("deep/workbook/10-规则册.md", memDir, layout);
+  const index = toPhysicalPath("deep/rules.jsonl", memDir, layout);
   let cache = { sig: "", rows: [], error: "" };
 
   const signatureOf = () => {

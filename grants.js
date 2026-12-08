@@ -21,6 +21,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 export const GRANT_ACTIONS = ["read", "inject", "cite", "share"];
 
@@ -55,7 +56,7 @@ const VAGUE_SOURCE = /^(据说|听说|好像|大概|不确定|记不清|网传|�
 function assetExistsOnDisk(rel) {
   const base = process.env.DSH_MEMORY_DIR || "";
   if (!base) return false;
-  try { return fs.existsSync(path.join(base, String(rel || "").replace(/^\.?[\\/]/, ""))); } catch { return false; }
+  try { return fs.existsSync(toPhysicalPath(String(rel || "").replace(/^\.?[\\/]/, ""), base, layoutNameOf(base))); } catch { return false; }
 }
 
 /** 纯函数：一条记忆条目 → 证据强度 strong | weak | none（旧数据按 source 文本推断，不报错） */
@@ -177,14 +178,16 @@ export function formatGrantRow(r) {
 }
 
 export function createGrants({ memDir, requireStrongForShare = true }) {
-  const behavior = path.join(memDir, "behavior");
-  const deep = path.join(memDir, "deep");
+  const layout = layoutNameOf(memDir);
+  const physical = (logical) => toPhysicalPath(logical, memDir, layout);
+  const behavior = physical("behavior");
+  const deep = physical("deep");
   const diaryDir = path.join(behavior, "diary");
   const index = path.join(deep, "grants.jsonl");
   const logFile = path.join(deep, "grants-shadow.jsonl");
 
   function sourceFiles() {
-    const out = [path.join(behavior, "relations.jsonl"), path.join(behavior, "notes.jsonl"), path.join(memDir, "user.jsonl"), path.join(memDir, "memo.jsonl"), path.join(deep, "sayings.jsonl")];
+    const out = [path.join(behavior, "relations.jsonl"), path.join(behavior, "notes.jsonl"), physical("behavior/user.jsonl"), physical("behavior/memo.jsonl"), path.join(deep, "sayings.jsonl")];
     try {
       if (fs.existsSync(diaryDir)) {
         for (const f of fs.readdirSync(diaryDir).filter((x) => x.endsWith(".jsonl")).sort()) out.push(path.join(diaryDir, f));

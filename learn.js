@@ -10,6 +10,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 export const OWNER_MARK = "[主人]";
 
@@ -94,10 +95,11 @@ export function markOwnerLine(text) {
  */
 export function createLearn({ dir, habitsConfig } = {}) {
   const base = dir || process.cwd();
+  const layout = layoutNameOf(base);
   const files = {
-    habits: path.join(base, "behavior", "habits.jsonl"),
-    archive: path.join(base, "behavior", "archive"),
-    sayings: path.join(base, "deep", "sayings.jsonl"),
+    habits: toPhysicalPath("behavior/habits.jsonl", base, layout),
+    archive: toPhysicalPath("behavior/archive", base, layout),
+    sayings: toPhysicalPath("deep/sayings.jsonl", base, layout),
   };
   const cfg = { ...HABIT_DEFAULTS, ...(habitsConfig || {}) };
 

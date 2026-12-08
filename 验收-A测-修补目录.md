@@ -101,6 +101,16 @@
 |---|---|---|---|---|---|
 | A-60 | 写入层没有任何门禁：`memory_write` 对乱码、超长粘贴、**把注入块整段复制进记忆**照收不误；便签/笔记只按完全相同去重，近似重复会一条条堆积；人设文件同一行写两遍会真的出现两遍 | 〔数据〕 | v0.34 加**写入守卫**：①乱码拦截（替换字符 `�`、`锟斤拷`/`烫烫烫`、`Ã¢`/`â€` 一类误编序列）；②按层设字数上限（relation/saying 1200、user 800、memo 4000、note 8000、persona 1200、diary 4000）；③注入块结构标记（`<puppet_memory>`、`【核心记忆】` 等）拒收；④便签/笔记近似重复合并进旧条目（字符二元组 Jaccard ≥0.82，或长度比 ≥0.7 且包含度 ≥0.9），标签取并集、新文本多两成以上才替换正文；⑤人设整行去重。拒收只返回可读原因，不抛异常 | `node test/write-guard.mjs` 23 项全过；全套 24 套测试无回归；`writeGuard.enabled=false` 时行为回到 0.33.1 | 配置里把 `writeGuard.enabled` 设 `false` 即可回到旧行为，数据格式没变 |
 
+## 0.62.0（2026-12-08，正式版：待办区 / 召回 asOf / 用户背景 / 名片 / 写法表）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-110 | 待办写在核心卡或自我层，注入了也等于没记 | 〔默认〕 | 新增待办区（`behavior/todos.jsonl` + `memory_todo`），首轮注入必现、带 hash、做完划掉 | `test/todos.mjs`；首轮注入出现【待办】 | 删文件即无影响 |
+| A-111 | 问「当时我们是怎么定的」会被后来的更正带偏 | 〔接口〕 | `memory_search` 新增 `asOf`：候选须 `record_time <= logical_time`，超出直接丢、不降权；结果报「时间窗挡掉 N 条」，非法日期报错 | `test/asof.mjs` 10 项；64 题等价回归 64/64 diff=0 | 不传 `asOf` 即旧行为 |
+| A-112 | 用户背景散在日记里，每次重新拼 | 〔数据〕 | `behavior/user-background.md`：长期观察聚合，注入只读展示段，原文留文件 | `test/user-background.mjs`；注入出现【用户背景】 | 删文件/关开关 |
+| A-113 | 随口提到的人给整张卡、本人说话反而只给一句 | 〔默认〕 | `memory_people` 名片 + 亲疏 close/know；mention 一句、speaker 整卡 | `test/people.mjs` | `people.enabled=false` |
+| A-114 | 换个写法就搜不到（繁体/全角/别名） | 〔默认〕 | 词形归一（NFKC+繁简+大小写）+ 按文件的写法表 `deep/lexicon/*.jsonl` + 两段式扩展（×0.85、标「写法匹配」） | `test/lexicon.mjs` 17 项、`test/lexicon-search.mjs` 10 项 | 删 `deep/lexicon/` 即只剩折叠 |
+
 ## 0.60.0（2026-12-06，正式版：编号永久 + 门牌修复 + 发言人可插拔）
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
@@ -182,6 +192,16 @@
 | A-102 | 工具太多（29 个），长尾工具挤占上下文；且六项测试断言跟不上 0.52.0 的行为改动（write-guard 仍断「近似合并」、tool-contract 断 36 个、core-memory 断三卡分行、inject-time 断插件产【现在】、query-params 断 turn=diary） | 〔接口〕〔文档〕 | 5 个工具并进同类：`memory_void`→`memory_forget action=void`、`memory_cue`→`memory_guide cue-*`、`memory_identity`→`memory_person identity-*`、`memory_visibility`→`memory_group visibility-*`、`memory_source`→`memory_image source-*`；六项测试按现行行为重写 | `node test/*.mjs` 94/94 全绿；`tool-contract` 断言 24；真机工具清单只有 24 个 | 无数据风险；回退到 0.52.1 即可恢复 29 个工具 |
 | A-103 | 面板「弱命中提示」按钮被截成「报」；「插件更新」页看不到本版发布时间（无法自查发版是否过密） | 〔接口〕 | 按钮文案改「报个数/不报个数」；检查流程顺手抓当前 tag 的发布时间（缓存 24h，`update-state` 仍不联网），面板加「本版发布 / 冷却 24h」一行 | 面板实际显示「报个数」；`本版发布 19 小时前` 出现；`update-api` 断言读状态 requests=0 仍过 | 纯 UI/只读缓存，回退无数据影响 |
 
+## 0.61.0（2026-12-06，正式版：v2 六层布局 / 知识指针 / 代称表 / 候选扫描 / 带出）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-104 | 切 v2 布局后 `knowledge.js` 仍读 `deep/`（冻结旧副本），知识写入重复 | 〔数据〕 | 读写都走 layout（`toPhysicalPath`） | `test/layout.mjs`、真实库 `memory_search` 能取到新写知识 | 回 v1 布局即可 |
+| A-105 | 小模型/人写的知识指针没有写入入口 | 〔接口〕 | `memory_write` 新增 `knowledge` 参数，同 term 覆盖 | 写入后库内 8 条、检索命中 | 不用该参数即无影响 |
+| A-106 | 「热载」这类个人叫法检索不到 | 〔默认〕 | 术语代称表 + 查询扩展，按说话人隔离 | `facts/lexicon.jsonl` 三条实测命中 | 删表或关开关 |
+| A-107 | 事实候选只在人工调用时入池 | 〔默认〕 | turn-stopping 规则扫描（cue 表按 7398 行体检收敛） | 真实会话新增候选 1 条（`fc-318619818c`） | `openLoop/scanFacts` 默认值可关 |
+| A-108 | `social.recordEvents` 开关没接线；启动无准入回执 | 〔默认〕 | 真接线（有 scene 才记）；启动打一行准入检查 | `diag.log` 有「准入检查：宿主未提供…」 | 关 `social.enabled` |
+| A-109 | 闲聊中不会主动带出旧事 | 〔默认〕 | `openLoop` 带出块（情绪/寒暄/隔 3 天；14 天冷却） | `test/open-loop.mjs` 4 项；合成样例带出正确 | `openLoop.enabled=false` |
 ## 0.52.1（2026-11-23，正式版：npm 元数据修正）
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |

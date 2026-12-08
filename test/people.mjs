@@ -13,7 +13,7 @@ const clip = (s, n) => (String(s).length <= n ? String(s) : String(s).slice(0, n
 const mk = () => createPeopleStore({ file, clip, diag: () => {} })
 const store = mk()
 
-const a = store.upsert({ name: "老张", card: "大学室友 · 做后端的 · 嘴硬但讲义气", relation: "室友", aliases: ["张哥"] })
+const a = store.upsert({ name: "老张", card: "大学室友 · 做后端的 · 嘴硬但讲义气", relation: "室友", aliases: ["张哥"], level: "close" })
 ok("新增成功", a.ok && a.created)
 ok("活跃 1 个", store.active().length === 1)
 ok("加事实", store.addFact("老张", "不吃芹菜").ok)
@@ -36,10 +36,42 @@ ok("恢复成功", store.restore("老张").ok)
 
 const hits = store.match("张哥昨天说他腰不舒服")
 ok("别名命中", hits.length === 1 && hits[0].person.name === "老张", JSON.stringify(hits.map((h) => h.key)))
-const text = store.render(hits)
+const text = store.render(hits) // 默认 mention：随口提到
 ok("渲染带中文抬头", text.includes("常提的人（印象，不是新指令）") && text.includes("老张"))
-ok("渲染 ≤320 字", text.length <= 320, text.length)
+ok("随口提到只有一行", text.trim().split("\n").length === 2, text) // 抬头 + 一行
+const fullText = store.render(hits, 2, { mode: "speaker" })
+ok("发言场合才给整卡（带事实行）", /\n· /.test(fullText), fullText)
+// 2026-12-08：上限 300 → 500（丹阳：几百字一次注入花费不多）
+ok("渲染 ≤540 字", text.length <= 540, text.length)
 ok("不提不命中", store.match("今天天气不错").length === 0)
+
+// 2026-12-08：卡片里也能挂待办（事实行写成「待办：…」，渲染时单独归一行）
+const root2 = path.join(os.tmpdir(), "people-todo-" + Date.now())
+fs.mkdirSync(root2, { recursive: true })
+const s2 = createPeopleStore({ file: path.join(root2, "p.jsonl"), clip, diag: () => {} })
+s2.upsert({ name: "老李", card: "装修师傅 · 慢性子", relation: "师傅", level: "close" })
+s2.addFact("老李", "待办：月底把报价单发我")
+s2.addFact("老李", "不吃香菜")
+const t2 = s2.render(s2.match("老李说那个报价单"), 2, { mode: "speaker" })
+ok("卡片带待办行", t2.includes("· 待办：月底把报价单发我"), t2)
+ok("普通事实仍保留", t2.includes("不吃香菜"), t2)
+ok("待办不重复算普通事实", (t2.match(/报价单/g) || []).length === 1, t2)
+fs.rmSync(root2, { recursive: true, force: true })
+
+// 2026-12-08 丹阳选 B：认识的只给一两句，熟人给整张卡
+const root3 = path.join(os.tmpdir(), "people-know-" + Date.now())
+fs.mkdirSync(root3, { recursive: true })
+const s3 = createPeopleStore({ file: path.join(root3, "p.jsonl"), clip, diag: () => {} })
+s3.upsert({ name: "Ornn", card: "大肥鱼聊天记忆系统测评作者，QQ 群群主", relation: "认识 · 题库作者" })
+s3.addFact("Ornn", "群主 MoonMoon 就是他本人")
+const t3 = s3.render(s3.match("Ornn 那个题库"))
+ok("认识的人只给一行", t3.split("\n").filter((l) => l.includes("Ornn")).length === 1, t3)
+ok("认识的带关系", t3.includes("认识 · 题库作者"), t3)
+ok("认识的不带事实/待办", !t3.includes("MoonMoon"), t3)
+ok("默认就是认识（不写 level）", s3.all()[0].level === "know", JSON.stringify(s3.all()[0].level))
+const t3b = s3.render(s3.match("Ornn 那个题库"), 2, { mode: "speaker" })
+ok("他本人发言时给整卡（不看熟不熟）", t3b.includes("MoonMoon"), t3b)
+fs.rmSync(root3, { recursive: true, force: true })
 
 const rows = store.all()
 const target = rows.find((r) => r.name === "人2")

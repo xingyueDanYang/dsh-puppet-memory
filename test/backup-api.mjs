@@ -197,7 +197,7 @@ try {
       ok(`快照含 ${sub}/`, fs.existsSync(path.join(snapDir, sub)));
     }
     ok("快照含 config/runtime.json", fs.existsSync(path.join(snapDir, "config", "runtime.json")));
-    ok("快照含 behavior/relations.jsonl", fs.existsSync(path.join(snapDir, "behavior", "relations.jsonl")));
+    ok("快照含 relations.jsonl（v1 或 v2 落点均可）", fs.existsSync(path.join(snapDir, "behavior", "relations.jsonl")) || fs.existsSync(path.join(snapDir, "facts", "relations.jsonl")));
     fs.rmSync(snapDir, { recursive: true, force: true });
     ok("测试快照已清理", !fs.existsSync(snapDir));
     // 还原运行态：lastBackupAt / lastBackupReason / lastSnapshot

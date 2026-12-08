@@ -16,6 +16,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 // v0.48：新增 state —— 状态卡（主线/待办/已发）并入自我层存储，但注入节奏仍按状态卡走
 export const SELF_KINDS = ["style", "habit", "fact", "lesson", "state", "other"];
@@ -105,11 +106,13 @@ export function normalizeSelfEntry(raw = {}) {
 }
 
 export function createSelfLayer({ memDir, log = () => {} }) {
-  const behavior = path.join(memDir, "behavior");
+  const layout = layoutNameOf(memDir);
+  const physical = (logical) => toPhysicalPath(logical, memDir, layout);
+  const behavior = physical("behavior");
   const entriesFile = path.join(behavior, "self.jsonl");
-  const mirrorFile = path.join(behavior, "archive", "self-mirror.jsonl");
-  const indexPath = path.join(memDir, "state", "self-index.json");
-  const pacingPath = path.join(memDir, "state", "self-audit.json");
+  const mirrorFile = physical("behavior/archive/self-mirror.jsonl");
+  const indexPath = physical("state/self-index.json");
+  const pacingPath = physical("state/self-audit.json");
 
   function entries() {
     return readJsonl(entriesFile)

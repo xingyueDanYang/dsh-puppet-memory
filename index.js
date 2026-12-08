@@ -103,6 +103,9 @@ export function nextPhaseTurn(prev, userKey) {
 import { harvestTodo } from "./self-promote.js";
 import { pickCandidates } from "./session-digest.js";
 import { appendCandidates } from "./session-pool.js";
+import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./todos.js";
+import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lexicon.js";
+import { renderUserBackgroundBlock } from "./userbg.js";
 import { judgePending as judgePoolPending } from "./session-pool-judge.js";
 import { extractDueItems, isDuplicateRow, shouldAutoRecord } from "./opening-autorecord.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./relation-extract.js";
@@ -5969,6 +5972,52 @@ const CJK_SEG = /[\u4e00-\u9fff]+|[a-z0-9_]+/g;
 const BM25_K1 = 1.2;
 const BM25_B = 0.75;
 
+// 2026-12-08：写法表（同义/别名/繁简）——只在查询与索引匹配面生效，不改存储。
+// 表放 deep/lexicon.jsonl（一行一组 {variants:[...]}），改完下一轮自动生效（按 mtime 缓存）。
+let LEX_CACHE = { sig: "", groups: null };
+// 2026-12-08 丹阳：「词表也是分文件的」——按文件分（deep/lexicon/*.jsonl），一行一组；
+// 单文件坏了只跳过它，不影响其它表；一个文件都没有时检索照常（等于没有写法扩展）。
+function getLexiconGroups() {
+  try {
+    const dir = path.join(MEM_DIR, "deep", "lexicon");
+    const files = [];
+    if (fs.existsSync(dir)) {
+      for (const name of fs.readdirSync(dir)) {
+        if (/\.jsonl$/i.test(name)) files.push(path.join(dir, name));
+      }
+      files.sort();
+    }
+    const legacy = path.join(MEM_DIR, "deep", "lexicon.jsonl");
+    if (fs.existsSync(legacy)) files.push(legacy);
+    const sig = files
+      .map((f) => {
+        try {
+          const st = fs.statSync(f);
+          // 单表上限 2MB：表是手写词表，真到这么大说明放错东西了，别让它拖住检索
+          if (st.size > 2 * 1024 * 1024) return `${path.basename(f)}:toobig`;
+          return `${path.basename(f)}:${Math.round(st.mtimeMs)}:${st.size}`;
+        } catch {
+          return "";
+        }
+      })
+      .join("|");
+    if (LEX_CACHE.sig === sig && Array.isArray(LEX_CACHE.groups)) return LEX_CACHE.groups;
+    const groups = [];
+    for (const f of files) {
+      try {
+        if (fs.statSync(f).size > 2 * 1024 * 1024) continue;
+        groups.push(...parseLexiconLines(readText(f).split(/\r?\n/)));
+      } catch {
+        /* 这一个文件坏了，别的照读 */
+      }
+    }
+    LEX_CACHE = { sig, groups: mergeGroups([], groups) };
+    return LEX_CACHE.groups;
+  } catch {
+    return [];
+  }
+}
+
 function searchTokensOf(text) {
   const out = [];
   const s = String(text || "").toLowerCase();
@@ -6041,7 +6090,7 @@ function ensureSearchIndex() {
         const entry = parseJsonlLine(line);
         const toks = searchTokensOf(searchableTextOf(entry, line));
         for (const t of new Set(toks)) df.set(t, (df.get(t) || 0) + 1);
-        docs.push({ file, lineNo: index + 1, line, low: line.toLowerCase(), entry, toks, len: toks.length, ts: Date.parse(entry?.ts || "") || 0 });
+        docs.push({ file, lineNo: index + 1, line, low: foldText(line), entry, toks, len: toks.length, ts: Date.parse(entry?.ts || "") || 0 });
       });
   }
   // 先扫一遍「谁取代了谁」，再给每条标 ended
@@ -6313,7 +6362,7 @@ function sqliteCandidateDocs(store, tokens, qTokens, now) {
         file: path.join(MEM_DIR, row.rel),
         lineNo: row.line_no,
         line: row.line,
-        low: row.line.toLowerCase(),
+        low: foldText(row.line),
         entry,
         toks,
         len: toks.length,
@@ -6745,10 +6794,14 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   const tagQuery = String(tag || "").trim();
   const tagNeedle = tagQuery.toLowerCase();
   const max = Math.max(1, Math.min(100, Number(limit) || 20));
-  const tokens = q
-    .toLowerCase()
-    .split(/[\s,，、;；|/]+/)
-    .filter(Boolean);
+  // 2026-12-08：查询侧做「词形 + 写法」扩展——查「胖头鱼」也能命中「大肥鱼」。
+  // 扩展只加词、不改用户原话；结果显示的仍是 q。
+  const lexGroups = getLexiconGroups();
+  const qExpanded = expandQueryText(q, lexGroups);
+  const splitTokens = (text) => foldText(text).split(/[\s,，、;；|/]+/).filter(Boolean);
+  const tokensBase = splitTokens(q); // 用户原话切出来的词
+  const tokens = splitTokens(qExpanded); // 原话 + 同组写法
+  const extraTokens = tokens.filter((t) => !tokensBase.includes(t));
 
   // ---- v0.37（B-76③）查询参数：层数 / 时间窗 / 三态 / kind ----
   const layerList = (() => {
@@ -6777,9 +6830,14 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   }
   const kindFilter = String(opts.kind || "").trim();
   const sinceMs = parseTimeBound(opts.since, false);
-  const untilMs = parseTimeBound(opts.until, true);
+  // 0.62（2026-12-08 / Kimi 审查 ③）：asOf = 按「那一刻」检索。
+  // 语义与 until 一致，是**硬截断**（超出的候选直接丢，不降权）——降权仍会排进上下文，
+  // 等于拿后来的更正去回答当时的问题。asOf 只是把这个意图写成名字，方便主动用。
+  const untilRaw =
+    opts.asOf !== undefined && opts.asOf !== null && String(opts.asOf).trim() ? opts.asOf : opts.until;
+  const untilMs = parseTimeBound(untilRaw, true);
   if (Number.isNaN(sinceMs)) return `since 不是合法日期：「${opts.since}」。用 YYYY-MM-DD 或带时区的 ISO。`;
-  if (Number.isNaN(untilMs)) return `until 不是合法日期：「${opts.until}」。用 YYYY-MM-DD 或带时区的 ISO。`;
+  if (Number.isNaN(untilMs)) return `${opts.asOf ? "asOf" : "until"} 不是合法日期：「${untilRaw}」。用 YYYY-MM-DD 或带时区的 ISO。`;
   if (sinceMs !== null && untilMs !== null && sinceMs > untilMs) {
     return "since 晚于 until，这个时间窗是空的；先改一下再查。";
   }
@@ -6827,7 +6885,8 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       ? diaryFilesWithCandidates(tokens)
       : null;
 
-  const qTokens = new Set(searchTokensOf(q));
+  const qTokensBase = new Set(searchTokensOf(foldText(q)));
+  const qTokens = new Set(searchTokensOf(foldText(qExpanded)));
   // v0.38（B-70）：默认全量扫；config.search.engine=sqlite 时走派生索引。
   // 任何异常（库坏了 / node:sqlite 不可用 / 查不出 token）都静默退回扫——检索绝不能因此失败。
   let docsToScan = [];
@@ -6883,6 +6942,13 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     charIdf = new Map(qChars.map((c) => [c, Math.log(1 + total / Math.max(1, df.get(c) || 0))]));
   }
   const now = Date.now();
+  // 2026-12-07：零字面重合默认丢弃（保住「没找到」契约）；
+  // 显式传 includeSoft 时才收最多 5 条低分兜底，给「换了说法的旧记录」一个机会。
+  const includeSoft = opts.includeSoft === true;
+  let softAdded = 0;
+  // 0.62：时间窗挡掉多少条要报出来——「静默少了三条」比「报个数字」难查得多
+  let droppedBySince = 0;
+  let droppedByUntil = 0;
   for (const doc of docsToScan) {
     if (!allowed.has(doc.file)) continue;
     if (diaryPre && diaryPre.size) {
@@ -6896,8 +6962,14 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     if (diaryOnly && String(entry?.kind || "") === "turn") continue;
     // v0.37（B-76③）：三态 / 时间窗 / kind 过滤（先过滤再算分，省算力也让计数准确）
     if (statusFilter && String(entry?.state || "") !== statusFilter) continue;
-    if (sinceMs !== null && !(Number(doc.ts) >= sinceMs)) continue;
-    if (untilMs !== null && !(Number(doc.ts) <= untilMs)) continue;
+    if (sinceMs !== null && !(Number(doc.ts) >= sinceMs)) {
+      droppedBySince += 1;
+      continue;
+    }
+    if (untilMs !== null && !(Number(doc.ts) <= untilMs)) {
+      droppedByUntil += 1;
+      continue;
+    }
     if (kindFilter) {
       const kindOfEntry = String(entry?.kind || "");
       const fileIsDiary = rel(doc.file).startsWith("behavior/diary/");
@@ -6932,6 +7004,16 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     // 于是契约改成：有字面重合就给结果，一个二元组都不重合才说「没有找到」。
     let kwMatched = 0;
     for (const t of tokens) if (doc.low.includes(t)) kwMatched += 1;
+    // 是否只靠「同组写法」命中：原词一个都没中，原词二元组也没中
+    let kwBase = 0;
+    for (const t of tokensBase) if (doc.low.includes(t)) kwBase += 1;
+    let baseGram = false;
+    if (!kwBase && qTokensBase.size) {
+      for (const g of qTokensBase) {
+        if (doc.low.includes(g)) { baseGram = true; break; }
+      }
+    }
+    const viaExpanded = kwBase === 0 && !baseGram;
     if (!kwMatched && qTokens.size) {
       let anyGram = false;
       for (const g of qTokens) {
@@ -6940,7 +7022,13 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
           break;
         }
       }
-      if (!anyGram) continue;
+      if (!anyGram) {
+        if (includeSoft && softAdded < 5) {
+          softAdded += 1;
+          candidates.push({ doc, score: 0.05, ts: Number.isFinite(doc.ts) ? doc.ts : 0, soft: true });
+        }
+        continue;
+      }
     }
     let score = bm25ScoreOf(doc, qTokens, scoreIndex);
     // 整词全中给一点加成：精确词（编号、人名、英文）仍应排在模糊匹配前面
@@ -6957,7 +7045,9 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     if (cueText && tokens.some((t) => cueText.includes(t))) score += 1.5;
     // 自动摘要降权：模型压出来的段落不能挤掉手写记忆
     if (entry?.kind === "auto-summary") score -= 1.5;
-    candidates.push({ doc, score, ts: Number.isFinite(tsMs) ? tsMs : 0 });
+    // 2026-12-08（Kimi 审查 B）：只有扩展写法才命中的，降权并标记，别和字面命中平起平坐
+    if (viaExpanded) score *= 0.85;
+    candidates.push({ doc, score, ts: Number.isFinite(tsMs) ? tsMs : 0, viaExpanded });
   }
   // v0.40（B-99）：guide 是「线索→条目」的衍生索引（同一 hash 会有多行），不当正文重复返回。
   // 规则：同一 hash 只留一条，优先留真条目（非 guide 文件）；只有 guide 行时留分数最高的一条。
@@ -6978,7 +7068,19 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     }
     return [...byHash.values(), ...noHash];
   };
-  const candidatesD = dedupeCandidates(candidates);
+  // 2026-12-07：软兜底单独放一边——只有在「硬候选与字面兜底都为空」时才顶上来，
+  // 否则它会抢先让 picked 非空，把更准的字面兜底整条路径挤掉。
+  const softCandD = dedupeCandidates(candidates.filter((c) => c.soft));
+  const candidatesD = dedupeCandidates(candidates.filter((c) => !c.soft));
+  // 2026-12-08（Kimi 审查 B）：先看原词命中够不够——够（≥3 条）就不用扩展写法凑数。
+  // 只统计「过滤后真的会被返回」的原词命中：否则过期/标废的条目会把扩展挤掉（小狐狸 2026-12-08 审出）
+  const eligibleCand = (c) => (includeEnded || !c.doc.ended) && !(c.doc.entry && c.doc.entry.voided && !includeVoided);
+  const baseHitCount = candidatesD.filter((c) => !c.viaExpanded && eligibleCand(c)).length;
+  if (baseHitCount >= 3) {
+    for (let i = candidatesD.length - 1; i >= 0; i -= 1) {
+      if (candidatesD[i].viaExpanded) candidatesD.splice(i, 1);
+    }
+  }
   const charCandD = dedupeCandidates(charCandidates);
   const filterNote = [
     statusFilter ? `status=${statusFilter}` : "",
@@ -6987,6 +7089,9 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     untilMs !== null ? `until=${opts.until}` : "",
     layerList.some((l) => l !== "all") ? `layers=${layerList.join(",")}` : "",
   ].filter(Boolean).join("、");
+  if (!candidatesD.length && !charCandD.length && softCandD.length) {
+    candidatesD.push(...softCandD.slice(0, 5));
+  }
   if (!candidatesD.length && !charCandD.length) {
     // 2026-11-24：关键词一条都没中，但问句点名了某个主体 —— 主体聚合仍应给答案
     if (layerList.includes("all") && q) {
@@ -7030,6 +7135,8 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     return `没有找到带标签「${tagQuery}」的记忆。`;
   }
   const srcIdx = sourceIndex();
+  // 本次结果里，哪些条目是「靠同组写法」才捞到的（结果行要标出来，别让人以为是字面命中）
+  const expandedDocs = new Set(candidatesD.filter((c) => c.viaExpanded).map((c) => c.doc));
   // 2026-11-20：区分「回忆」和「转头忘事」——
   // 同一会话里、最近一次压缩之后产生的 turn，此刻还在上下文里；
   // 搜到它不等于「想起了」，只是「刚才说过」。只标注，不改变召回。
@@ -7060,8 +7167,9 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   };
   const renderHit = (doc) => {
     const real = resolveGuideDoc(doc);
-    if (!real) return formatSearchHit(doc, srcIdx);
-    return `${formatSearchHit({ ...real, ended: doc.ended }, srcIdx)}（经线索找到）`;
+    const mark = expandedDocs.has(doc) ? "（写法匹配）" : "";
+    if (!real) return formatSearchHit(doc, srcIdx) + mark;
+    return `${formatSearchHit({ ...real, ended: doc.ended }, srcIdx)}（经线索找到）${mark}`;
   };
   // 2026-11-20 治乱回忆：还在当前上下文里的命中不展开正文，只留一句提示
   const inCtxDocs = [];
@@ -7092,6 +7200,15 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
         lines.push(renderHit(c.doc));
       }
     }
+  }
+  // 0.62：时间窗挡掉多少条要照实说——「静默少了几条」比报个数难查得多
+  if (droppedBySince || droppedByUntil) {
+    const why = [];
+    if (droppedBySince) why.push(`${droppedBySince} 条早于 since`);
+    if (droppedByUntil) why.push(`${droppedByUntil} 条晚于 ${opts.asOf ? "asOf" : "until"}`);
+    lines.push(
+      `（时间窗挡掉 ${droppedBySince + droppedByUntil} 条：${why.join("、")}——这些在你问的那一刻还不存在或已不在窗口里）`,
+    );
   }
   // 降级时要说清楚：以下是过期的，不是现状
   const degraded = !includeEnded && !live.length && ended.length > 0;
@@ -10579,13 +10696,9 @@ function writeTurnDiary(agent, events) {
     if ((loadConfig().todo || {}).autoHarvest !== true) return;
     const todos = harvestTodo(turn.user, { max: 2 });
     if (!todos.length) return;
-    const store = selfLayer();
-    const seen = new Set(store.list({ kind: "state", limit: 50, includeVoid: true }).rows.map((r) => String(r.text || "")));
-    for (const t of todos) {
-      const line = "【待办】" + t;
-      if (seen.has(line)) continue;
-      store.write({ kind: "state", importance: 2, text: line });
-    }
+    // 0.62（2026-12-08）：改落待办表——以前写进自我层 kind=state，跟风格习惯抢 400 字预算，
+    // 又在第 2 轮才注入，等于「记了但看不见」。现在进 todos.jsonl，首轮就带上。
+    for (const t of todos) addTodo(MEM_DIR, t, { source: "用户口述（自动捞）" });
   });
   const hash = sha1(`${sessionId}|${ts}|${turn.user}|${turn.assistant}`).slice(0, 16);
   const keywords = keywordsOf(`${turn.user} ${turn.assistant}`);
@@ -11496,10 +11609,16 @@ function apply(ctx) {
     /* 老版本宿主没有 connection 服务 */
   }
   // 2026-12-06（市场维护者 #18477 那条）：把“宿主到底给不给准入检查”打成回执，别再靠猜。
+  // 2026-12-06：原来整段包在 try 里，取 ctx.connection 一抛错连回执都没了——
+  // 回执都打不出来就等于没有这个回执。现在只包取值，结论必定落一行。
+  let admFn = null;
+  let admErr = "";
   try {
-    const adm = ctx?.connection?.requestRejection;
-    diag(`准入检查：${typeof adm === "function" ? "宿主提供 requestRejection" : "宿主未提供，退回 Host/Origin 自检"}`);
-  } catch { /* 拿不到 connection 服务时不影响启动 */ }
+    admFn = ctx?.connection?.requestRejection;
+  } catch (err) {
+    admErr = err?.message || String(err);
+  }
+  diag(`准入检查：${typeof admFn === "function" ? "宿主提供 requestRejection" : admErr ? `取 connection 抛错（${admErr}），退回 Host/Origin 自检` : "宿主未提供，退回 Host/Origin 自检"}`);
   diag(`apply 开始：tools=${typeof ctx?.tools} inject=${typeof ctx?.inject} node=${process.version}`);
   // v0.25：目录写不了不能让整个插件死掉——记诊断、继续注册工具，让 memory_doctor 能报出来
   let bootError = "";
@@ -11951,7 +12070,9 @@ function apply(ctx) {
 
   // v0.45.0「重要的人」：一人一张名片，提及时才注入；90 天不提自动冷宫。
   let peopleStoreRef = null;
-  const peopleInjected = new Map(); // sessionId -> Map(name -> turn)
+  // 0.62：名片不再按轮数节流（改成「压缩之间只发一次」，靠 dedupeBlocks 挡重复）；
+  // 这张表留给以后要看「谁在什么时候见过面」时用，别再拿它做注入门槛。
+  const peopleSeen = new Map(); // sessionId -> Map(name -> turn)
   function getPeopleStore() {
     if (!peopleStoreRef) {
       peopleStoreRef = createPeopleStore({
@@ -12547,19 +12668,44 @@ function apply(ctx) {
             const swept = people.sweepIdle();
             if (swept.length) diag("重要的人打入冷宫（久未提及）：" + swept.join("、"));
           }
-          const hits = people.match(userTextNow || "");
+          // 2026-12-08 实测：同一回合的后续步骤里，「最后一条用户消息」可能是我们自己的注入块
+          // （注入是按 user 角色插进去的），那样拿到的文本里根本没有他说的名字——名片就永远不出现。
+          // 这里只认「像人说的」那一条：跳过注入块（以【开头 / 带 <puppet_ / 三卡抬头 / system-reminder）。
+          const humanText = (() => {
+            const msgs = decision.messages || [];
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              const m = msgs[i];
+              if (!m || m.role !== "user") continue;
+              const t = String(
+                typeof m.content === "string"
+                  ? m.content
+                  : Array.isArray(m.content)
+                    ? m.content.map((b) => (b && typeof b.text === "string" ? b.text : "")).join("")
+                    : "",
+              ).trim();
+              if (!t) continue;
+              if (/^【|<puppet_|以下是三张卡|system-reminder/i.test(t)) continue;
+              return t;
+            }
+            return "";
+          })();
+          const peopleSource = humanText || userTextNow || "";
+          const hits = people.match(peopleSource);
+          if (!hits.length) diag(`重要的人：本轮没命中（文本 "${String(peopleSource).slice(0, 24)}"）`);
           if (hits.length) people.touch(hits.map(({ person }) => person.name)); // 提到过就算见过，避免老友被冷宫
           if (hits.length) {
-            const seen = peopleInjected.get(sessionId) || new Map();
-            const due = hits.filter(({ person }) => {
-              const last = seen.get(person.name);
-              return last === undefined || plan.turn - last >= 5;
-            });
+            // 0.62（2026-12-08 丹阳）：名片「压缩之间只发一次」——不再按 5 轮节流。
+            // 内容没变时由 dedupeBlocks 按块内容挡掉；压缩后 sentBlockHashes 清空，才会重发。
+            const due = hits;
             if (due.length) {
-              peopleText = people.render(due);
-              for (const { person } of due.slice(0, 2)) seen.set(person.name, plan.turn);
-              peopleInjected.set(sessionId, seen);
-              diag("熟人名片注入：" + due.slice(0, 2).map((x) => x.person.name).join("、"));
+              // 2026-12-08 丹阳：人名分两种场合——正文里随口提到只给几句介绍；
+              // 只有「其他平台的发言」（场景里认出发言人）才给整张卡。
+              const speaking = Boolean(scene && (scene.speakerId || scene.personId));
+              peopleText = people.render(due, 2, { mode: speaking ? "speaker" : "mention" });
+              diag(
+                `人物名片注入（${speaking ? "发言场合·整卡" : "随口提到·一句"}）：` +
+                  due.slice(0, 2).map((x) => x.person.name).join("、"),
+              );
             }
           }
         } catch (err) {
@@ -12773,6 +12919,24 @@ function apply(ctx) {
               ["【记忆·自我认知】以下是" + DISPLAY_NAME + "自己挑出来要记住的风格 / 习惯 / 事情（独立预算，不占核心卡）：", selfText].join("\n"),
             )
           : null;
+        // 0.62（2026-12-08 丹阳）：用户背景只跟自我卡同一轮露一次——
+        // 展示段 ≤1000 字进上下文，全文段留在文件里按需翻（别整篇灌）。
+        let userBgText = "";
+        try {
+          if (selfText) userBgText = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
+        } catch (err) {
+          diag(`用户背景注入失败：${err?.message || err}`);
+        }
+        const userBgMessage = userBgText ? injectionMessage(userBgText) : null;
+        // 0.62（2026-12-08 丹阳：「光记没有看」）：待办区单独成块，首轮/压缩后/每 100 轮各现一次；
+        // 内容没变时会被去重挡掉，不会每轮刷屏。
+        let todoText = "";
+        try {
+          todoText = renderTodoBlock(MEM_DIR, { max: 5, maxChars: 220 });
+        } catch (err) {
+          diag(`待办区注入失败：${err?.message || err}`);
+        }
+        const todoMessage = todoText ? injectionMessage(todoText) : null;
         return {
           kind: "enter",
           messages: [...stripStaleInjections(decision.messages || []), ...mergeInjectionMessages(dedupeBlocks(sessionId, [
@@ -12783,6 +12947,8 @@ function apply(ctx) {
             ["persona", personaMsg],
 
             ["self", selfMessage],
+            ["todos", todoMessage],
+            ["user_bg", userBgMessage],
             ["handoff", handoffMessage],
             ["recall", recallMessage],
             ["due", dueMessage],
@@ -13254,6 +13420,7 @@ function apply(ctx) {
           layers: { type: "array", items: { type: "string" }, description: "多层的写法（数组）：如 [\"behavior\",\"deep\"]；和 layer 同时给时以 layers 为准" },
           since: { type: "string", description: "只要这个时间之后的条目：YYYY-MM-DD（本机时区当天 00:00 起）或带时区的 ISO" },
           until: { type: "string", description: "只要这个时间之前的条目：YYYY-MM-DD（含当天 23:59:59）或带时区的 ISO" },
+          asOf: { type: "string", description: "按「那一刻」检索：只返回该时点及之前写下的记录，后来的更正/结论不掺进来（硬截断，不是降权）。查「当时我们是怎么定的」用它" },
           status: { type: "string", enum: ["done", "failed", "heard"], description: "只看某个可信状态：done 做过 / failed 没做成 / heard 听说（未标状态的条目不命中）" },
           kind: { type: "string", description: "只找某类条目：rule＝规则册（走 deep/rules.jsonl）、diary＝日记、turn／note／auto-summary 等按条目 kind 精确匹配" },
           limit: { type: "number", description: "最多返回条数，默认 20" },
@@ -13261,6 +13428,7 @@ function apply(ctx) {
           includeVoided: { type: "boolean", description: "把「已标废」的条目也返回（默认不返回；行首标〔已标废〕）" },
           minScore: { type: "number", description: "分数下限（默认 0 不过滤，量级 0–20）；结果杂时试 3–5" },
           includeEnded: { type: "boolean", description: "带出「已结束」的条目（默认不返回；一条生效的都没有时会自动带出并标注）" },
+          includeSoft: { type: "boolean", description: "零字面重合时也收最多 5 条低分候选（默认关；开着会把「没找到」变成「找到了但不确定」，只在想翻抽屉时用）" },
           scope: { type: "string", enum: ["context"], description: "context=只看当前场景可见的社交记忆（群聊=本群+发言人；私聊=对方+主人私事）。不传 personId/groupId 用最近场景" },
           personId: { type: "string", description: "scope=context 时：按某人的场景检索（不传就用最近场景）" },
           groupId: { type: "string", description: "scope=context 时：按某个群检索（不传就用最近场景）" },
@@ -13280,8 +13448,10 @@ function apply(ctx) {
             includeVoided: args?.includeVoided === true,
             minScore: Number(args?.minScore) || 0,
             includeEnded: args?.includeEnded === true,
+            includeSoft: args?.includeSoft === true,
             since: args?.since,
             until: args?.until,
+            asOf: args?.asOf,
             status: args?.status,
             kind: args?.kind,
           }));
@@ -13528,6 +13698,48 @@ function apply(ctx) {
 ` + res.rows.map((e) => `${e.id}〔${e.kind}·${e.importance}〕${e.voided ? "（已标废）" : ""}${e.text}`).join("\n");
         } catch (err) {
           return `自我层出错：${err?.message || err}`;
+        }
+      },
+    });
+
+    // 0.62（2026-12-08 丹阳：「光记没有看」）：待办区。跟自我层/笔记分开——它要的是「首轮就看见」。
+    register({
+
+      name: "memory_todo",
+      description:
+        "待办区：记「还没做的事」。首轮注入必现、每条带 hash、做完划掉。action=add（text 必填）/ list / done（hash，可只给前 8 位）/ drop（reason）。别把待办写进核心卡或自我层——那里看不见。",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["list", "add", "done", "drop"], description: "默认 list" },
+          text: { type: "string", description: "add 用：要办的事（一句话，≤300 字）" },
+          hash: { type: "string", description: "done/drop 用：条目 hash（可只给前 8 位）" },
+          reason: { type: "string", description: "drop 用：为什么不做（写进撤销行）" },
+          source: { type: "string", description: "add 用：谁提的/依据（可选）" },
+        },
+      },
+      output,
+      async execute(args) {
+        try {
+          const action = String(args?.action || "list");
+          if (action === "add") {
+            const res = addTodo(MEM_DIR, args?.text, { source: args?.source });
+            if (!res.ok) return `没写上：${res.error}`;
+            if (res.existed) return `这条已经在待办里了，没重复记：#${res.row.hash.slice(0, 8)} ${res.row.text}`;
+            return `记进待办：#${res.row.hash.slice(0, 8)} ${res.row.text}（首轮注入会带上它）`;
+          }
+          if (action === "done" || action === "drop") {
+            const res =
+              action === "done" ? doneTodo(MEM_DIR, args?.hash) : dropTodo(MEM_DIR, args?.hash, { reason: args?.reason });
+            if (!res.ok) return `没划掉：${res.error}`;
+            return `${action === "done" ? "做完" : "放弃"}：#${res.row.hash.slice(0, 8)} ${res.row.text}`;
+          }
+          const open = openTodos(MEM_DIR, { limit: 50 });
+          if (!open.length) return "待办是空的。要记就 add（一句话一件事）。";
+          const lines = open.map((r, i) => `${i + 1}. ${r.text}  #${r.hash.slice(0, 8)}${r.ts ? `（${String(r.ts).slice(0, 10)}）` : ""}`);
+          return `待办（未完成 ${open.length} 条）\n${lines.join("\n")}`;
+        } catch (err) {
+          return `读写待办失败：${err?.message || err}`;
         }
       },
     });
@@ -14305,7 +14517,7 @@ function apply(ctx) {
     // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
     register({
       name: "memory_people",
-      description: "重要的人：每人一张名片 + 事实预算；action=list/add/fact/shelve/restore，90 天没提自动冷宫。",
+      description: "重要的人：每人一张名片 + 事实预算；亲疏分 close（熟人，注入整张卡+事实）/ know（认识，只给一两句，默认）。action=list/add/fact/shelve/restore，90 天没提自动冷宫。",
       parameters: {
         type: "object",
         properties: {
@@ -14315,6 +14527,11 @@ function apply(ctx) {
           relation: { type: "string", description: "关系，≤20 字，如 大学室友" },
           aliases: { type: "string", description: "别名，逗号分隔" },
           text: { type: "string", description: "action=fact 用：一条属于他的事实" },
+          level: {
+            type: "string",
+            enum: ["close", "know"],
+            description: "亲疏：close=熟人（整张卡 + 事实 + 待办）/ know=认识（只给一两句，默认）",
+          },
         },
       },
       output,
@@ -14327,7 +14544,8 @@ function apply(ctx) {
           if (!rows.length) return "还没有重要的人。用 memory_people action=add name=… card=… 建一个。";
           const act = rows.filter((r) => r.status !== "shelved");
           const cold = rows.filter((r) => r.status === "shelved");
-          const line = (r) => "· " + r.name + (r.relation ? "（" + r.relation + "）" : "") + (r.card ? " — " + r.card : "") + "｜事实 " + ((r.facts || []).length) + " 条";
+          const line = (r) =>
+            "· " + r.name + (r.level === "close" ? "〔熟人〕" : "〔认识〕") + (r.relation ? "（" + r.relation + "）" : "") + (r.card ? " — " + r.card : "") + "｜事实 " + ((r.facts || []).length) + " 条";
           const head = "活跃 " + act.length + "/20";
           const tail = cold.length ? ["冷宫 " + cold.length].concat(cold.map(line)) : [];
           return [head].concat(act.map(line), tail).join("\n");
@@ -14335,7 +14553,13 @@ function apply(ctx) {
         if (action === "add") {
           if (!name) return "缺 name。";
           const aliases = String(args && args.aliases || "").split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
-          const res = p.upsert({ name, card: args && args.card, relation: args && args.relation, aliases });
+          const res = p.upsert({
+            name,
+            card: args && args.card,
+            relation: args && args.relation,
+            aliases,
+            level: args && args.level,
+          });
           if (!res.ok) return "没建成：" + res.error;
           // 联动③：关系层里如果已经有这人，留一条指针（只加一次，不重复）
           let linkNote = "";

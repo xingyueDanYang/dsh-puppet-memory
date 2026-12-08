@@ -13,6 +13,7 @@
 import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 export const circleDefaults = {
   enabled: true,
@@ -47,7 +48,7 @@ function writeJsonl(file, rows) {
 
 export function createCircles({ dir } = {}) {
   const base = dir || process.cwd();
-  const file = path.join(base, "state", "circles.jsonl");
+  const file = toPhysicalPath("state/circles.jsonl", base, layoutNameOf(base));
 
   function rows() {
     return readJsonl(file);

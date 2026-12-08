@@ -10,18 +10,21 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 const SPECIAL_KEYS = ["core", "state", "social", "persona"]; // 注入块级屏蔽（没有 hash 的那几块）
 
 export function sessionMemoryPaths(memDir) {
+  const layout = layoutNameOf(memDir);
+  const physical = (logical) => toPhysicalPath(logical, memDir, layout);
   return {
-    dir: path.join(memDir, "state"),
-    file: path.join(memDir, "state", "session-memory.json"),
-    diaryDir: path.join(memDir, "behavior", "diary"),
-    archiveDir: path.join(memDir, "behavior", "archive"),
-    arrayIndex: path.join(memDir, "array", "index.jsonl"),
-    guide: path.join(memDir, "deep", "guide.jsonl"),
-    sessionsIndex: path.join(memDir, "array", "sessions.jsonl"),
+    dir: physical("state"),
+    file: physical("state/session-memory.json"),
+    diaryDir: physical("behavior/diary"),
+    archiveDir: physical("behavior/archive"),
+    arrayIndex: physical("array/index.jsonl"),
+    guide: physical("deep/guide.jsonl"),
+    sessionsIndex: physical("array/sessions.jsonl"),
   };
 }
 
