@@ -139,8 +139,8 @@ const renderTab = (tab) => {
 };
 
 const tabJoined = renderTab("features").join("|");
-// 2026-11-27：备份并入「插件更新」tab；观察器改名「记忆查看」
-check("合并页六个 tab 都在", ["记忆", "功能开关", "记忆查看", "自动摘要", "会话记忆", "插件更新 / 备份"].every((t) => tabJoined.includes(t)), tabJoined.slice(0, 200));
+// 2026-11-27：备份并入设置页 tab；2026-12-09：版本区撤掉，第五个 tab 改叫「备份」
+check("合并页六个 tab 都在", ["记忆", "功能开关", "记忆查看", "自动摘要", "会话记忆", "备份"].every((t) => tabJoined.includes(t)), tabJoined.slice(0, 200));
 check("取词器搬进功能开关", /h\(CuePromptCard\)/.test(src) && src.indexOf("h(CuePromptCard)") < src.indexOf("function BackupPanel"), "cue card 位置");
 check("观察器设置搬进功能开关", /tab === 'features' \? h\('div', null, h\(FeaturesPanel\), h\(ObserverPanel\)\)/.test(src.replace(/\s+/g, " ")), "features 分支");
 check("记忆查看页是 AI 记住的清单", /function MemoryViewerPanel/.test(src) && /tab === 'observer' \? h\(MemoryViewerPanel\)/.test(src) && src.includes("AI 记住的"), "viewer");
@@ -148,7 +148,9 @@ check("记忆查看页是 AI 记住的清单", /function MemoryViewerPanel/.test
 check("深度回想切换", /setDeep\(!deep\)/.test(src) && src.includes("深度回想 ✓"), "toggle");
 check("面板搜索按空格分多词", /deep \? \x27\d\.pmb-hint\x27|示例：蓝色星原 露米/.test(src) || src.includes("多个关键词，空格分隔"), "hint");
 check("原文命中不给屏蔽按钮", /it\.type === \x27raw\x27 \? null/.test(src), "raw 无屏蔽");
-check("备份渲染在插件更新 tab 里", /tab === 'update' \? h\('div', null, h\(CompactionBackupCard\), h\(UpdatePanel\), h\(BackupPanel\)\)/.test(src.replace(/\s+/g, " ")), "update 分支");
+check("备份渲染在备份 tab 里", /tab === 'update' \? h\('div', null, h\(CompactionBackupCard\), h\(BackupPanel\)\)/.test(src.replace(/\s+/g, " ")), "update 分支");
+// 2026-12-09（丹阳）：版本区整块撤掉，版本交给 DSH 插件页——源码里不该再有 UpdatePanel
+check("版本区已撤（无 UpdatePanel）", !src.includes("UpdatePanel") && !src.includes("立即检查"), "源码仍含版本区");
 // 压缩与备份卡已搬走：组件在，且源码里「累计压缩」只出现一次（不再是 overview + 新组件两份）
 check("压缩与备份卡搬进插件更新", src.indexOf("function CompactionBackupCard") > 0 && (src.match(/累计压缩/g) || []).length === 1, "累计压缩 出现次数=" + (src.match(/累计压缩/g) || []).length);
 

@@ -626,20 +626,21 @@ window.__ModuleLoader__.load({
       const { useState } = React
       // initialTab 只给测试用（宿主不传）；页面仍按点 tab 切换
       const [tab, setTab] = useState((props && props.initialTab) || 'features')
-      // 2026-11-27（丹阳）：备份并进「插件更新」；观察器改名「记忆查看」（后面做 A：看自己记了什么）
+      // 2026-11-27（丹阳）：备份并进设置页；观察器改名「记忆查看」（后面做 A：看自己记了什么）
+      // 2026-12-09（丹阳）：版本区整块撤掉，版本信息交给 DSH 自己的插件页——大多数插件就是这个样子
       const tabs = [
         ['overview', '记忆'],
         ['features', '功能开关'],
         ['observer', '记忆查看'],
         ['summary', '自动摘要'],
         ['session', '会话记忆'],
-        ['update', '插件更新 / 备份'],
+        ['update', '备份'],
       ]
       const body = tab === 'overview' ? h(OverviewPanel)
         : tab === 'features' ? h('div', null, h(FeaturesPanel), h(ObserverPanel))
         : tab === 'summary' ? h(AutoSummaryPanel)
         : tab === 'observer' ? h(MemoryViewerPanel)
-        : tab === 'update' ? h('div', null, h(CompactionBackupCard), h(UpdatePanel), h(BackupPanel))
+        : tab === 'update' ? h('div', null, h(CompactionBackupCard), h(BackupPanel))
         : h(SessionMemoryPanel)
       return h('div', { className: 'pmb' },
         h('div', { style: { display: 'flex', gap: 8, flexWrap: 'wrap', borderBottom: '1px solid var(--dsw-alias-border-l1)', paddingBottom: 8 } },
@@ -1058,7 +1059,7 @@ window.__ModuleLoader__.load({
       )
     }
 
-    // 2026-11-27（丹阳）：压缩与备份的概览卡从「记忆」页搬到「插件更新 / 备份」页
+    // 2026-11-27（丹阳）：压缩与备份的概览卡从「记忆」页搬到备份页
     function CompactionBackupCard() {
       const { useState, useEffect, useCallback } = React
       const [data, setData] = useState(null)
@@ -1858,109 +1859,6 @@ window.__ModuleLoader__.load({
         row(mine.pinned ? '值班台：收进「更多」' : '值班台：固定到侧栏', togglePin))
     }
 
-    // ---------------------------------------------------------------
-    // v0.46.0：插件更新（只查不装）
-    // 仅打开本页或保存到期设置时自动检查；手动检查可绕过间隔，无后台定时器。
-    // ---------------------------------------------------------------
-    function UpdatePanel() {
-      const { useState, useEffect, useCallback, useRef } = React
-      const [data, setData] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const [error, setError] = useState('')
-      const pending = useRef(null)
-
-      const run = useCallback((work) => {
-        if (pending.current) return pending.current
-        setBusy(true)
-        setError('')
-        const task = (async () => {
-          try { await work() }
-          catch (err) { setError(err && err.message ? err.message : String(err)) }
-        })().finally(() => {
-          pending.current = null
-          setBusy(false)
-        })
-        pending.current = task
-        return task
-      }, [])
-
-      const check = useCallback(async (force) => {
-        const res = await callApi('update-check', { force })
-        if (res && res.currentVersion !== undefined) setData(res)
-        if (!res || (res.ok !== true && !res.skipped)) throw new Error((res && (res.error || res.message)) || '检查失败')
-      }, [])
-
-      const load = useCallback(() => run(async () => {
-        const res = await callApi('update-state')
-        if (!res || res.ok !== true) throw new Error((res && res.error) || '读取失败')
-        setData(res)
-        if (res.enabled && res.due) await check(false)
-      }), [run, check])
-
-      useEffect(() => { load() }, [load])
-
-      const save = (patch) => run(async () => {
-        const res = await callApi('update-configure', patch)
-        if (!res || res.ok !== true) throw new Error((res && res.error) || '保存失败')
-        setData(res)
-        if (res.enabled && res.due) await check(false)
-      })
-
-      const checkNow = () => run(() => check(true))
-
-      if (error && !data) return h('div', { className: 'pmb' },
-        h('div', { className: 'pmb-error' }, error),
-        h('button', { type: 'button', className: 'pmb-btn', disabled: busy, onClick: load }, '重试'))
-      if (!data) return h('div', { className: 'pmb' }, h('div', { className: 'pmb-hint' }, '读取中…'))
-
-      const latest = data.latest
-      const status = data.lastError ? '检查失败，以下为上次结果' : data.hasUpdate
-        ? '有新版本 ' + latest.version
-        : (latest ? '未发现更新' : '还没查过')
-      const name = 'pmb-update'
-      return h('div', { className: 'pmb', id: name },
-        h('div', { className: 'pmb-title' }, '插件更新'),
-        h('div', { className: 'pmb-hint' }, '只查 GitHub 上的稳定版，只显示版本号和链接；不会下载、也不会替换插件。'),
-        h('div', { className: 'pmb-card' },
-          h(Row, { label: '当前版本' }, h('div', null, data.currentVersion || '(未读到)')),
-          // 2026-11-24 丹阳：「面板显示本版发布于 X 天前」，配合发版 24h 冷却（release.mjs 里有硬门禁）
-          h(Row, { label: '本版发布' }, h('div', null,
-            data.currentRelease && data.currentRelease.publishedAt ? relTime(data.currentRelease.publishedAt) : '（没取到发布时间）',
-            h('span', { className: 'pmb-hint', style: { marginLeft: '8px' } },
-              '发版冷却 ' + (data.cooldownHours || 24) + ' 小时；不到就别急着发下一版'),
-          )),
-          h(Row, { label: '最新版' }, h('div', null,
-            status,
-            latest && latest.url
-              ? h('a', { href: latest.url, target: '_blank', rel: 'noreferrer', style: { marginLeft: '8px' } }, '打开 Release')
-              : null,
-          )),
-          h(Row, { label: '自动检查' },
-            h('button', {
-              type: 'button', className: 'pmb-btn', disabled: busy,
-              onClick: () => save({ enabled: data.enabled !== true }),
-            }, data.enabled === true ? '开' : '关'),
-            h('span', { className: 'pmb-hint' }, '每'),
-            h('select', {
-              className: 'pmb-input', value: String(data.intervalDays || 7), disabled: busy,
-              onChange: (e) => save({ intervalDays: Number(e.target.value) }),
-            }, Array.from({ length: 30 }, (_, i) => i + 1).map((d) => h('option', { key: d, value: String(d) }, d + ' 天'))),
-            h('span', { className: 'pmb-hint' }, '查一次'),
-          ),
-          h(Row, { label: '上次检查' },
-            h('div', null, data.lastCheckedAt ? relTime(data.lastCheckedAt) : '还没查过'),
-            data.nextCheckAt ? h('span', { className: 'pmb-hint', style: { marginLeft: '8px' } }, '（下次约 ' + fmtLocal(data.nextCheckAt) + '）') : null,
-          ),
-          data.lastError ? h(Row, { label: '上次错误' }, h('div', { className: 'pmb-error' }, data.lastError)) : null,
-          h('div', { className: 'pmb-actions' },
-            h('button', { type: 'button', className: 'pmb-btn', disabled: busy, onClick: checkNow },
-              busy ? '检查中…' : '立即检查'),
-            h('span', { className: 'pmb-hint' }, '检查完只看结果，装不装由你决定。'),
-          ),
-        ),
-        error ? h('div', { className: 'pmb-error' }, error) : null,
-      )
-    }
     function apply(ctx) {
       if (typeof document !== 'undefined') {
         const style = document.createElement('style')
