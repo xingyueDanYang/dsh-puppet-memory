@@ -4597,76 +4597,6 @@ function readRequestBody(req, limit = 64 * 1024) {
 
 // 把 API 挂到宿主 webServer 上；返回 disposer，方便插件被关开关/热重载时摘掉路由
 // ---------------------------------------------------------------------------
-// v0.35（B-53 / B-54）观察器设置：~/.dsh/qq-watch/settings.json
-// 为什么放在插件里：面板在 client 半边、读不了文件，得有一条 host 路由替它读写。
-// 字段口径与 `tools/napcat/bridge/settings.mjs` 保持一致（那边是观察器自己的读取端）：
-//   watchMinutes 1–30 / replyMinutes 1–30 / peakHalf / peakWindows / skip[]
-// 只认这几项，其余字段原样保留；写坏了也只影响观察器下一次读，不会把设置文件搞丢。
-// ---------------------------------------------------------------------------
-// QQ_WATCH_DIR 仅用于本地测试；正常运行时是 ~/.dsh/qq-watch
-const QQ_WATCH_DIR = process.env.QQ_WATCH_DIR || path.join(DSH_DIR, "qq-watch");
-const QQ_WATCH_SETTINGS = path.join(QQ_WATCH_DIR, "settings.json");
-const QQ_PEAK_DEFAULT = [["09:00", "12:00"], ["14:00", "18:00"]];
-
-function qqClampMinutes(v, fallback) {
-  const n = Number(v);
-  if (!Number.isFinite(n)) return fallback;
-  return Math.min(30, Math.max(1, Math.round(n)));
-}
-
-function qqSanitizeSettings(raw) {
-  const input = raw && typeof raw === "object" ? raw : {};
-  const out = { ...input };
-  // 2026-11-10：腾讯对 QQ 机器人生态发律师函（SnowLuma 转私有、NapCat 频繁掉线），
-  // QQ 观察器默认停用；接口与字段全部保留，config 里把 enabled 打开即可恢复。
-  out.enabled = input.enabled === true;
-  out.watchMinutes = qqClampMinutes(input.watchMinutes, 1);
-  out.replyMinutes = qqClampMinutes(input.replyMinutes, 15);
-  out.peakHalf = Boolean(input.peakHalf);
-  const wins = Array.isArray(input.peakWindows) ? input.peakWindows.filter((w) => Array.isArray(w) && w.length === 2 && /^\d{2}:\d{2}$/.test(String(w[0])) && /^\d{2}:\d{2}$/.test(String(w[1]))).slice(0, 6) : [];
-  out.peakWindows = wins.length ? wins.map((w) => [String(w[0]), String(w[1])]) : QQ_PEAK_DEFAULT;
-  // 2026-11-22 丹阳定：观察器的「自定义查看项」——别人也能往这里加，
-  // 每轮观察时按条目去查（名称 + 一句话提示）。只做字符串清洗，不校验语义。
-  out.extras = (Array.isArray(input.extras) ? input.extras : [])
-    .slice(0, 20)
-    .filter((e) => e && typeof e === "object" && String(e.name || "").trim())
-    .map((e) => ({ name: String(e.name).trim().slice(0, 40), text: String(e.text || "").trim().slice(0, 300) }));
-  out.skip = (Array.isArray(input.skip) ? input.skip : [])
-    .slice(0, 50)
-    .filter((s) => s && typeof s === "object" && ["keyword", "regex", "group"].includes(String(s.type || "").toLowerCase()) && String(s.value || "").trim())
-    .map((s) => ({ type: String(s.type).toLowerCase(), value: String(s.value).slice(0, 200) }));
-  return out;
-}
-
-function readQqWatchSettings() {
-  try {
-    return qqSanitizeSettings(JSON.parse(fs.readFileSync(QQ_WATCH_SETTINGS, "utf8")));
-  } catch {
-    return qqSanitizeSettings({});
-  }
-}
-
-function writeQqWatchSettings(patch) {
-  const current = readQqWatchSettings();
-  const next = qqSanitizeSettings({ ...current, ...(patch && typeof patch === "object" ? patch : {}) });
-  fs.mkdirSync(QQ_WATCH_DIR, { recursive: true });
-  fs.writeFileSync(QQ_WATCH_SETTINGS, `${JSON.stringify(next, null, 2)}\n`, "utf8");
-  return next;
-}
-
-// 与观察器同一套算法：峰时（左闭右开）内两个间隔都 ×2
-function qqInPeak(settings, when = new Date()) {
-  const mins = when.getHours() * 60 + when.getMinutes();
-  for (const [a, b] of settings.peakWindows || []) {
-    const [ah, am] = String(a).split(":").map(Number);
-    const [bh, bm] = String(b).split(":").map(Number);
-    const start = ah * 60 + am;
-    const end = bh * 60 + bm;
-    if (start <= end ? mins >= start && mins < end : mins >= start || mins < end) return true;
-  }
-  return false;
-}
-
 // ---- 记忆查看（A，2026-11-27 丹阳）：把「记了什么」摊开给人看，可看、可删 ----
 const BROWSE_TYPES = {
   wiki: () => readJsonl(PATHS.wiki).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'wiki', id: e.id || e.hash, ts: e.ts, title: e.subject || '（无主体）', text: e.text || '', meta: e.source ? '出处：' + e.source : '', canDelete: true })),
@@ -4780,22 +4710,6 @@ function browseVoid(type, id, reason) {
   writeJsonl(file, next);
   return { ok: true, message: `已标废：${hit.subject || hit.id || want}` };
 }
-function qqWatchView() {
-  const settings = readQqWatchSettings();
-  const peak = Boolean(settings.peakHalf) && qqInPeak(settings);
-  return {
-    ok: true,
-    settings,
-    effective: {
-      watchMinutes: settings.watchMinutes * (peak ? 2 : 1),
-      replyMinutes: settings.replyMinutes * (peak ? 2 : 1),
-      inPeak: qqInPeak(settings),
-      peakApplied: peak,
-      file: QQ_WATCH_SETTINGS,
-      exists: fs.existsSync(QQ_WATCH_SETTINGS),
-    },
-  };
-}
 
 // v0.46.0：插件更新检查——**只查版本号与 Release 链接，不下载、不替换**。
 // 状态存在 config.json 的 update 段；没有定时器，只在面板请求时判断是否到期。
@@ -4838,7 +4752,6 @@ function registerBackupApi(service) {
         }
         if (action === "now") return sendJson(res, nowView());
         if (action === "persona-hint") return sendJson(res, { ok: true, personaHint: memoryOverview().personaHint });
-        if (action === "qq-watch") return sendJson(res, qqWatchView());
         if (action === "session-memory") {
           const mem = sessionMemory();
           const wanted = normalizeSessionId(url.searchParams.get("session") || "");
@@ -4931,19 +4844,6 @@ function registerBackupApi(service) {
       if (action === "save") {
         const result = updateBackupPolicy(body);
         return sendJson(res, result, result.ok ? 200 : 400);
-      }
-      if (action === "qq-watch") {
-        // B-53/B-54：面板保存两个间隔 + 峰时减半 + 跳过规则。只写 settings.json，不重启观察器。
-        const patch = {};
-        if (body.enabled !== undefined) patch.enabled = body.enabled === true;
-        if (body.watchMinutes !== undefined) patch.watchMinutes = body.watchMinutes;
-        if (body.replyMinutes !== undefined) patch.replyMinutes = body.replyMinutes;
-        if (body.peakHalf !== undefined) patch.peakHalf = body.peakHalf;
-        if (Array.isArray(body.skip)) patch.skip = body.skip;
-        if (Array.isArray(body.extras)) patch.extras = body.extras;
-        if (!Object.keys(patch).length) return sendJson(res, { ok: false, error: "没有要改的字段（watchMinutes / replyMinutes / peakHalf / skip / extras）" }, 400);
-        const settings = writeQqWatchSettings(patch);
-        return sendJson(res, { ...qqWatchView(), settings, message: "已保存（观察器下一轮热读生效，不用重启）" });
       }
       if (action === "save-cueprompt") {
         const result = updateCuePrompt(body);
@@ -14807,7 +14707,7 @@ const plugin = {
   apply,
 };
 
-export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, readQqWatchSettings, writeQqWatchSettings, qqWatchView, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

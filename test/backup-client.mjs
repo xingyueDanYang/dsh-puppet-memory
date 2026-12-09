@@ -156,7 +156,10 @@ const tabJoined = renderTab("features").join("|");
 // 2026-11-27：备份并入设置页 tab；2026-12-09：版本区撤掉，第五个 tab 改叫「备份」
 check("合并页六个 tab 都在", ["记忆", "功能开关", "记忆查看", "自动摘要", "会话记忆", "备份"].every((t) => tabJoined.includes(t)), tabJoined.slice(0, 200));
 check("取词器搬进功能开关", /h\(CuePromptCard\)/.test(src) && src.indexOf("h(CuePromptCard)") < src.indexOf("function BackupPanel"), "cue card 位置");
-check("观察器设置搬进功能开关", /tab === 'features' \? h\('div', null, h\(FeaturesPanel\), h\(ObserverPanel\)\)/.test(src.replace(/\s+/g, " ")), "features 分支");
+// 2026-12-09（丹阳）：QQ 观察器 2026-11-22 下线，那张「省 token」卡连两个接口一起撤了
+check("观察器设置整块撤掉（features 只剩功能开关）",
+  /tab === 'features' \? h\(FeaturesPanel\)/.test(src.replace(/\s+/g, " ")) && !/ObserverPanel/.test(src) && !src.includes("省 token（观察器）"),
+  "features 分支");
 check("记忆查看页是 AI 记住的清单", /function MemoryViewerPanel/.test(src) && /tab === 'observer' \? h\(MemoryViewerPanel\)/.test(src) && src.includes("AI 记住的"), "viewer");
 
 check("深度回想切换", /setDeep\(!deep\)/.test(src) && src.includes("深度回想 ✓"), "toggle");
