@@ -7,6 +7,7 @@
   "exports": {
     ".": "./index.js",
     "./client": "./client.js",
+    "./toggle": "./tools-toggle.js",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },

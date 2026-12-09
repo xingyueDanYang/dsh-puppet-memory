@@ -39,7 +39,6 @@ import { createSocial, detectScene, normalizeName, personIdOf, registerSocialToo
 import { lastAssistantTextId, lastUserText } from "./state.js";
 import { createPeopleStore } from "./people.js";
 import { createUpdateChecker, UPDATE_REPO } from "./update-check.js";
-import { registerToolsToggle } from "./tools-toggle.js";
 import { normalizePersonaHint, personaHintLine } from "./persona-hint.js";
 
 // 注入相位（2026-11-21 定，2026-11-22 清理）：会话首轮 / 压缩后首轮 / 每 100 轮 = 全量注入，其余不注入。
@@ -11462,12 +11461,8 @@ function apply(ctx) {
   }
   diag(`准入检查：${typeof admFn === "function" ? "宿主提供 requestRejection" : admErr ? `取 connection 抛错（${admErr}），退回 Host/Origin 自检` : "宿主未提供，退回 Host/Origin 自检"}`);
   diag(`apply 开始：tools=${typeof ctx?.tools} inject=${typeof ctx?.inject} node=${process.version}`);
-  // 2026-12-09（丹阳定）：工具开关并进来（原 dsh-tools-toggle）。它必须是「最后关掉的那个」，所以放在核心组件里、无条件注册。
-  try {
-    registerToolsToggle(ctx);
-  } catch (err) {
-    diag(`工具开关注册失败：${err?.message || err}`);
-  }
+  // 2026-12-09（丹阳定）：工具开关是同一个包里的第二个组件（dsh-puppet-memory/toggle），
+  // 有自己的开关；不在这里注册——关掉开关不影响记忆本体，关掉记忆也不影响开关。
   // v0.25：目录写不了不能让整个插件死掉——记诊断、继续注册工具，让 memory_doctor 能报出来
   let bootError = "";
   try {

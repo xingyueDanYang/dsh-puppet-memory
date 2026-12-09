@@ -219,3 +219,8 @@ export function registerToolsToggle(ctx) {
 
   ctx.logger?.info?.(`[tools-toggle] 已挂上（状态文件：${状态文件}，上次：${读状态().mode || 'work'}）`)
 }
+
+// 组件入口：本文件作为同一包里的第二个子组件（dsh-puppet-memory/toggle）挂载时，
+// cordis 调用 apply(ctx)。核心组件不再调用 registerToolsToggle。
+export const apply = registerToolsToggle
+
