@@ -1,4 +1,4 @@
-// v0.62.1：第二个组件（dsh-puppet-memory/toggle）的注册契约。
+// v0.63.0：第二个组件（dsh-puppet-memory/toggle）的注册契约。
 // 起因：把 tools_toggle 从核心组件拆成独立组件后，test/ 里没有任何测试执行新导出的 apply，
 // 等于这块没有保护（小狐狸 2026-12-09 审出来的）。
 import fs from "node:fs";

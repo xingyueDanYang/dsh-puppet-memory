@@ -6674,7 +6674,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
 
   const qTokensBase = new Set(searchTokensOf(foldText(q)));
   const qTokens = new Set(searchTokensOf(foldText(qExpanded)));
-  // v0.62.1（2026-12-08，丹阳定）：SQLite 派生索引整条移除，检索只走全量扫。
+  // v0.63.0（2026-12-08，丹阳定）：SQLite 派生索引整条移除，检索只走全量扫。
   const scanIndex = ensureSearchIndex();
   const docsToScan = scanIndex.docs;
   const scoreIndex = scanIndex;
@@ -6729,7 +6729,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     if (diaryOnly && String(entry?.kind || "") === "turn") continue;
     // v0.37（B-76③）：三态 / 时间窗 / kind 过滤（先过滤再算分，省算力也让计数准确）
     if (statusFilter && String(entry?.state || "") !== statusFilter) continue;
-    // 0.62.1：挡掉计数只数「本来会命中」的候选。以前在扫描循环里无条件 +1，
+    // 0.63.0：挡掉计数只数「本来会命中」的候选。以前在扫描循环里无条件 +1，
     // 结果报的是「全库有多少条晚于 asOf」——一万多条，看着像命中丢了一堆，其实是整库。
     const wouldMatch = (d) => {
       for (const t of tokens) if (d.low.includes(t)) return true;
