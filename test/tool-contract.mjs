@@ -80,7 +80,8 @@ try {
   // 2026-12-06 加 memory_hook（+1）：用掉最后一个名额（上限 26）
   // 2026-12-08 加 memory_todo（+1 → 27）：待办要能被写、被划掉，只靠注入改不了；
   // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超一个记在这里，不悄悄改。
-  ok("注册数量 = 27", tools.length === 27, `实际 ${tools.length}`);
+  // 2026-12-09 工具开关 tools_toggle 并入（+1 → 28）：原 dsh-tools-toggle，必须永远在核心组件里，不能是需要它来开的可选组件。
+  ok("注册数量 = 28", tools.length === 28, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
   for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_text"]) {
