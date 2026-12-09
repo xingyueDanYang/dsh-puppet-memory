@@ -20,7 +20,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import zlib from "node:zlib";
 import { execFileSync } from "node:child_process";
-import { layoutNameOf, toPhysicalPath } from "./layout.js";
+import { buildPaths, layoutNameOf, toPhysicalPath } from "./layout.js";
 
 const MAGIC_RAW = Buffer.from("PMB1");
 const MAGIC_DEFLATE = Buffer.from("PMB2");
@@ -80,6 +80,24 @@ export function collectEntries({ memDir, dshDir, includeSessions = false, includ
     if (isCovered(abs)) continue;
     covered.push(abs);
     walk(abs, relOf(abs));
+  }
+  // 2026-12-09（v2 审计 P0）：v2 里 memo/sources/hooks/guide/opening-table/agreement-log 都落到 hooks/ 根，
+  // 上面 6 个逻辑目录覆盖不到它 → 会静默漏备（hooks.jsonl 是钩子唯一事实源）。
+  if (layout === "v2") {
+    const abs = buildPaths(memDir, "v2").hooks;
+    if (!isCovered(abs)) {
+      covered.push(abs);
+      walk(abs, relOf(abs));
+    }
+  }
+  // 2026-12-09（小狐狸审查 D1）：hooks 根里的 array/ 已被上面的 "array" 目录收过，按绝对路径去重
+  {
+    const seen = new Set();
+    for (let i = 0; i < entries.length; i++) {
+      const a = entries[i].abs;
+      if (seen.has(a)) { entries.splice(i, 1); i--; continue; }
+      seen.add(a);
+    }
   }
   for (const sub of LOGICAL_FILES) {
     const abs = toPhysicalPath(sub, memDir, layout);

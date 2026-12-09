@@ -9,6 +9,10 @@
   ⑥ **「插件更新」页整块撤掉**（丹阳 2026-12-09 定）：版本与更新改由 DSH 自己的插件页显示，跟大多数插件一致；设置页第五个 tab 改名「备份」，只留压缩与备份。后端一并清掉：`update-check.js`、`update-* ` 三个接口、`updateRequestIsLoopback` 与两个测试全部删除（丹阳「清掉吧」）；config.json 里旧的 `update` 字段不再被读。发版口径另定：只晚上发。
   ⑦ **开关组件补兜底与测试**（小狐狸 2026-12-09 审出来的两条）：拆成独立组件后由 cordis 直接调 `apply`，注册失败不再无声——记一条 `[tools-toggle] 注册失败` 的 error 日志并原样抛出，让宿主把组件标成失败；新增 `test/tools-toggle-contract.mjs`（13 项，含失败路径），接进 `npm test`。
   ⑧ **值班台拆成独立组件**（丹阳 2026-12-09 定）：值班台从主插件里搬出来，成为同一包里的第三个组件（`dsh-puppet-memory/duty`，代码 `duty.js`），路由也归它自己挂（`/dsh-puppet-memory-duty`）。**默认开**；不要的人在 profile 的 `cordis.patch.yml` 里给 `dsh-puppet-memory-duty` 写 `disabled: true` 就整块关掉——关掉后那条路由根本不存在，面板和侧栏行也不注册（客户端先探一次路由，探不到就一行都不出现）。顺手删掉 **QQ 观察器那一列**（观察器 2026-11-22 已下线，`~/.dsh/qq-watch` 不再更新），面板现在只剩「B站值班」一条心跳。主插件的 `?action=duty-board` 与 `dutyBoardData()` 随之删除。连带把记忆设置里那张「省 token（观察器）」卡和它的两个接口（`?action=qq-watch` 的读写、`qqWatchView` / `readQqWatchSettings` / `writeQqWatchSettings`）一起删掉——观察器 2026-11-22 就下线了，卡没有读者；`~/.dsh/qq-watch/settings.json` 本身没动，要复活观察器直接手改 JSON（测试 132 → 131 套）。
+  ⑨ **卡片出处不占注入预算**（`cards.js`）：三张卡的 `〔出处：…〕`／`〔来源：…〕`／行尾 `｜来源：…` 注入前剥掉、不计字数；`memory_core` 的 set／append／get 都按剥后正文算，另给「含出处总长 ≤ 硬上限×2」的兜底。
+  ⑩ **笔记／引导按年龄打折**：检索排序对 `notes` 与 `guide` 乘时间系数（≤90 天 1、≤180 天 0.9、≤365 天 0.8、≤1095 天 0.6、更久 0.4）；事实层与 `since/until/asOf` 范围查询不打折；`config.search.ageDecay.enabled=false` 可关。
+  ⑪ **v2 路径收口补完**（六层审计 P0）：`resolveGuideDoc` 改用 `toPhysicalPath`（原来 v2 下静默返回 null）、`state/` 十处走 `PATHS.stateDir`、云备份补收 v2 的 `hooks/` 根（否则漏备 8 个文件，含钩子唯一事实源）。
+  ⑫ **迁移脚本修四处 + 审查补丁**：`--reverse` 非 jsonl 死代码改成按 mtime 拷回、`--rollback` 删前核对 sha、日志增量写、conflicts 计入退出码；另补「老日志无 sha 不删」「复制失败删残件」「日志写失败即停」「路径越界不删」「追加前补换行」。
 - **0.62.0（2026-12-08）**：**待办看得见、时间不再说谎、说法能对上**。
   ① **待办区**（`memory_todo`）：记「还没做的事」，首轮注入必现、每条带 hash，`done`/`drop` 划掉；待办不再塞进核心卡或自我层（那里看不见）。
   ② **召回按「那一刻」截断**（`asOf`）：候选必须满足 `record_time <= logical_time`，超出的直接丢、不降权；结果里报「时间窗挡掉 N 条」，非法日期明确报错。

@@ -118,7 +118,8 @@ import { createLearn, coreLock, checkAbsurd } from "./learn.js";
 import { createConflictChecker, conflictDefaults } from "./conflict.js";
 import { createLorebook, loreDefaults } from "./lorebook.js";
 import { createHookRegistry, HOOK_KINDS } from "./hooks.js";
-import { buildPaths, layoutNameOf, toLogicalPath } from "./layout.js";
+import { buildPaths, layoutNameOf, toLogicalPath, toPhysicalPath } from "./layout.js";
+import { stripCardSources, countCardSources } from "./cards.js";
 import { createCircles, circleDefaults } from "./circle.js";
 import { bigramsOf, createCuePrompter, selfEchoOf, stripInjected, verdictOf, worthCueing } from "./cueprompt.js";
 import { createRules, formatRuleRow, parseRulesMarkdown, rulesDefaults } from "./rules.js";
@@ -147,7 +148,7 @@ const DSH_DIR = path.join(os.homedir(), ".dsh");
 const MEM_DIR = process.env.DSH_MEMORY_DIR || path.join(DSH_DIR, "memory");
 const SESSION_DIR = path.join(DSH_DIR, "sessions");
 const CONFIG_PATH = path.join(MEM_DIR, "config.json");
-const STATE_PATH = path.join(MEM_DIR, "state", "runtime.json");
+// STATE_PATH 依赖 PATHS（v2 下 stateDir → temp/runtime），所以定义挪到 PATHS 初始化之后（见下方 0.61 段）。
 
 // v0.25：默认备份到家目录（多数机器没有 F 盘）；配置里显式写的目录仍以配置为准。
 // 目录不可写时自动回退到 <记忆目录>/backups，并在返回信息里说明。
@@ -222,6 +223,8 @@ const PATHS = {
 // 换成 v2 布局时由 layout.js 覆盖同一批键。布局在启动时读一次（config.layout，缺省 v1），改它要重启。
 const LAYOUT = layoutNameOf(MEM_DIR);
 if (LAYOUT !== "v1") Object.assign(PATHS, buildPaths(MEM_DIR, LAYOUT));
+// 运行时状态文件：必须在 PATHS 定稿之后（v2 里 stateDir = temp/runtime）
+const STATE_PATH = path.join(PATHS.stateDir, "runtime.json");
 
 // 2026-10-26（A-71）：默认人设模板改成中性占位。
 // 老版本这里写死了「用户叫我『大肥鱼』」——那是我们自己的称呼，却会被 ensure() 写进
@@ -292,7 +295,7 @@ function sha1(text) {
 
 const IMAGE_EXT = new Set([".png", ".jpg", ".jpeg", ".webp", ".gif", ".avif", ".bmp"]);
 const AUDIO_EXT = new Set([".mp3", ".wav", ".m4a", ".aac", ".ogg", ".opus", ".flac", ".webm", ".amr"]);
-const ASSET_INDEX = path.join(MEM_DIR, "assets", "index.json");
+const ASSET_INDEX = path.join(PATHS.assets, "index.json");
 
 // 附件路径常常没有扩展名（~/.dsh/attachments/v1/objects/…/<sha256>），按扩展名会直接判「不存」，
 // 于是图片/音频被静默丢掉（2026-10-31 实测踩到：几张官方立绘写完记忆后资产库里没有）。
@@ -354,7 +357,7 @@ function attachmentsRoot() {
 }
 
 function inboxIndexPath() {
-  return path.join(MEM_DIR, "assets", "inbox", "index.jsonl");
+  return path.join(PATHS.assets, "inbox", "index.jsonl");
 }
 
 function readInboxIndex() {
@@ -383,7 +386,7 @@ function archiveAttachments(userText, { session = "", nowMs = Date.now() } = {})
     try {
       const sniff = sniffAssetExt(src);
       const ext = (sniff && sniff.ext) || ".bin";
-      const dir = path.join(MEM_DIR, "assets", "inbox", day);
+      const dir = path.join(PATHS.assets, "inbox", day);
       fs.mkdirSync(dir, { recursive: true });
       const dst = path.join(dir, sha + ext);
       if (!fs.existsSync(dst)) fs.copyFileSync(src, dst);
@@ -701,7 +704,7 @@ function mediaMetaOf(entry, field) {
     .map((item) => {
       const raw = typeof item === "string" ? item : item?.ref || "";
       if (!raw) return null;
-      const file = path.join(MEM_DIR, String(raw).replace(/^\.\//, ""));
+      const file = toPhysicalPath(String(raw).replace(/^\.\//, ""), MEM_DIR, LAYOUT);
       const label = typeof item === "object" && item?.name ? item.name : path.basename(file);
       const transcript = typeof item === "object" ? String(item?.transcript || "") : "";
       return { ref: raw, label, file, exists: fs.existsSync(file), transcript };
@@ -839,7 +842,7 @@ export function buildDailyRecall(cfg, sessionId) {
     }
     const pool = [];
     for (const m of months) {
-      const file = path.join(MEM_DIR, "behavior", "diary", `${m}.jsonl`);
+      const file = path.join(PATHS.behavior, "diary", `${m}.jsonl`);
       if (!fs.existsSync(file)) continue;
       for (const r of readJsonl(file)) {
         if (!r) continue;
@@ -1011,7 +1014,7 @@ function ensureDirs() {
     PATHS.assets,
     path.dirname(STATE_PATH),
     socialPaths(MEM_DIR).dir,
-    path.join(MEM_DIR, "state"),
+    PATHS.stateDir,
   ]) {
     fs.mkdirSync(dir, { recursive: true });
   }
@@ -1929,7 +1932,7 @@ function coreInjection(cfg) {
   const stateFromStore = (() => {
     if (!opt.state.enabled) return "";
     try {
-      const rows = readJsonl(path.join(MEM_DIR, "behavior", "self.jsonl"))
+      const rows = readJsonl(path.join(PATHS.behavior, "self.jsonl"))
         .filter((e) => e && !e.voided && e.kind === "state" && String(e.text || "").trim());
       if (!rows.length) return "";
       rows.sort((a, b) => (Number(b.importance) || 0) - (Number(a.importance) || 0));
@@ -1945,9 +1948,10 @@ function coreInjection(cfg) {
   const weakCore = opt.levels.core === "weak";
   const weakRules = opt.levels.rules === "weak";
   const weakState = opt.levels.state === "weak";
-  const corePart = weakCore ? { text: "", clipped: false } : clipTo(rawCore, opt.budget);
-  const rulesPart = weakRules ? { text: "", clipped: false } : clipTo(rawRules, opt.rules.budget);
-  const statePart = weakState ? { text: "", clipped: false } : clipTo(rawState, opt.state.budget);
+  // 2026-12-09 丹阳：卡片里的出处〔出处：…〕/｜来源：… 只留在文件里，不注入、不计入预算。
+  const corePart = weakCore ? { text: "", clipped: false } : clipTo(stripCardSources(rawCore), opt.budget);
+  const rulesPart = weakRules ? { text: "", clipped: false } : clipTo(stripCardSources(rawRules), opt.rules.budget);
+  const statePart = weakState ? { text: "", clipped: false } : clipTo(stripCardSources(rawState), opt.state.budget);
   const weakNames = [weakRules && rawRules ? "规则卡" : "", weakCore && rawCore ? "核心卡" : "", weakState && rawState ? "状态卡" : ""].filter(Boolean);
   const weakLine = weakNames.length
     ? `（${weakNames.join("、")}这一轮只给提示；全文用 memory_core action=get target=core|rules|state 取。）`
@@ -3183,7 +3187,7 @@ function buildDueInjection(cfg, { nowMs = Date.now(), persist = true } = {}) {
 const PERSON_TAGS = ["称呼", "身份"];
 function relationCuePersons() {
   let rows = [];
-  try { rows = readJsonl(path.join(MEM_DIR, "behavior", "relations.jsonl")); } catch { return []; }
+  try { rows = readJsonl(PATHS.relations); } catch { return []; }
   const out = [];
   for (const r of rows) {
     if (!r || r.voided) continue;
@@ -3626,7 +3630,7 @@ export function speakerFromEvents(events, override) {
   // 键是 source.kind，"*" 是兜底；值是点路径。写坏了/不存在都当没有，退回 config 与内置默认。
   let smap = {};
   try {
-    const mf = path.join(MEM_DIR, "state", "speaker-map.json");
+    const mf = path.join(PATHS.stateDir, "speaker-map.json");
     if (fs.existsSync(mf)) smap = JSON.parse(fs.readFileSync(mf, "utf8")) || {};
   } catch { smap = {}; }
   const fromMap = (kind) => {
@@ -3906,7 +3910,8 @@ function backupNow(reason, options = {}) {
       .filter((d) => d.isDirectory() && !TOP_SKIP.has(d.name))
       .map((d) => d.name);
     for (const name of tops) {
-      if (name === "behavior" && backup.behavior === false) continue;
+      // 2026-12-09（小狐狸 C2）：v2 下没有 behavior 目录，按布局映射回逻辑名判断开关
+      if (backup.behavior === false && toLogicalPath(path.join(MEM_DIR, name), MEM_DIR, LAYOUT) === "behavior") continue;
       const src = path.join(MEM_DIR, name);
       try {
         fs.cpSync(src, path.join(dest, name), { recursive: true });
@@ -4344,7 +4349,7 @@ function memoryOverview() {
   const opt = coreOptions(cfg);
   // v0.47.0：人设弱注入的当前状态（只读展示；切换由 AI 侧决定）
   const ph = normalizePersonaHint(cfg.personaHint || null);
-  const phFile = path.join(MEM_DIR, "state", "persona-hint.json");
+  const phFile = path.join(PATHS.stateDir, "persona-hint.json");
   const phState = readJson(phFile, null) || {};
   const personaHint = { mode: ph.mode, lastIntegrity: String(phState.lastIntegrity || ""), hasEncourage: Boolean(ph.encourage) };
   const countLines = (p) => {
@@ -5016,7 +5021,7 @@ function spawnPoolJudge(reason) {
     const endpoint = String(j.endpoint || (cfg.conflict && cfg.conflict.endpoint) || "").trim();
     if (!endpoint) return;
     const model = j.model || (cfg.conflict && cfg.conflict.model) || "";
-    void judgePoolPending(path.join(MEM_DIR, "deep", "session-candidates.jsonl"), { ...j, endpoint, model })
+    void judgePoolPending(path.join(PATHS.deep, "session-candidates.jsonl"), { ...j, endpoint, model })
       .then((r) => { if (r && (r.judged || r.note)) diag(`候选池判定（${reason}）：判 ${r.judged} 条、丢 ${r.dropped} 条｜${r.note || "ok"}`); })
       .catch(() => { /* 判不了就当没发生 */ });
   } catch {
@@ -5053,7 +5058,7 @@ function flushAgreementInbox(sessionId) {
   const key = String(sessionId || "");
   const rows = inboxPending.get(key) || [];
   if (!rows.length) return { ok: true, flushed: 0 };
-  const file = path.join(MEM_DIR, "deep", "agreement-inbox.md");
+  const file = path.join(PATHS.deep, "agreement-inbox.md");
   let head = "";
   try { head = fs.readFileSync(file, "utf8"); } catch { head = renderInbox([]) + "\n"; }
   // 去掉旧标题，只续内容，避免每次压缩都堆一层标题
@@ -5069,8 +5074,8 @@ function flushAgreementInbox(sessionId) {
 // ---- 活日记整理（2026-11-20 丹阳：「约定待整理 有小模型用小模型处理，没有才是你」）----
 // 小模型判「是不是要长期照做的约定」：通过 → 书签（主=事件，次=内容+状态）；判否 → 黑名单。
 // 判完的句子挪进 agreement-inbox-done.md，inbox 只留没处理的；引擎不可用就整批留着，等我手动。
-const inboxFile = () => path.join(MEM_DIR, "deep", "agreement-inbox.md");
-const inboxDoneFile = () => path.join(MEM_DIR, "deep", "agreement-inbox-done.md");
+const inboxFile = () => path.join(PATHS.deep, "agreement-inbox.md");
+const inboxDoneFile = () => path.join(PATHS.deep, "agreement-inbox-done.md");
 
 function readInboxRows() {
   let txt = "";
@@ -5192,7 +5197,7 @@ function rejectAgreement(text, reason) {
   if (t.length < 4) return false;
   const rows = collectRejectedAgreements(MEM_DIR);
   if (rows.some((r) => r === t)) return false;
-  appendJsonl(path.join(MEM_DIR, "deep", "agreement-rejected.jsonl"), {
+  appendJsonl(path.join(PATHS.deep, "agreement-rejected.jsonl"), {
     text: t,
     reason: String(reason || ""),
     ts: new Date().toISOString(),
@@ -5590,7 +5595,7 @@ function diaryFilesWithCandidates(tokens) {
 // 只回「文件 › 小节 + 前 300 字」，命中多小节时每个文件最多回几条（perFile）。
 function mdSectionHits(tokens, { perFile = 3 } = {}) {
   const out = [];
-  const dirs = [path.join(MEM_DIR, "deep", "workbook"), path.join(MEM_DIR, "deep")];
+  const dirs = [path.join(PATHS.deep, "workbook"), path.join(MEM_DIR, "deep")];
   const files = [];
   for (const d of dirs) {
     try {
@@ -5809,7 +5814,7 @@ let LEX_CACHE = { sig: "", groups: null };
 // 单文件坏了只跳过它，不影响其它表；一个文件都没有时检索照常（等于没有写法扩展）。
 function getLexiconGroups() {
   try {
-    const dir = path.join(MEM_DIR, "deep", "lexicon");
+    const dir = path.join(PATHS.deep, "lexicon");
     const files = [];
     if (fs.existsSync(dir)) {
       for (const name of fs.readdirSync(dir)) {
@@ -5817,7 +5822,7 @@ function getLexiconGroups() {
       }
       files.sort();
     }
-    const legacy = path.join(MEM_DIR, "deep", "lexicon.jsonl");
+    const legacy = path.join(PATHS.deep, "lexicon.jsonl");
     if (fs.existsSync(legacy)) files.push(legacy);
     const sig = files
       .map((f) => {
@@ -6048,7 +6053,7 @@ function recentUserTexts(messages = [], n = 2, maxScan = 40) {
 }
 
 /** 每会话记住「上次真正看到他的话」和「上次给哪句话抛过回忆」——宿主有些 pre-step 调用里 messages 是空的 */
-const CUE_SEEN_PATH = path.join(MEM_DIR, "state", "cue-last-seen.json");
+const CUE_SEEN_PATH = path.join(PATHS.stateDir, "cue-last-seen.json");
 function cueSeenGet(sessionId) {
   const all = readJson(CUE_SEEN_PATH, {});
   const row = all && typeof all === "object" ? all[sessionId] : null;
@@ -6105,7 +6110,8 @@ function resolveGuideDoc(doc) {
   const e = doc?.entry;
   if (!e || !e.file || !e.hash) return null;
   if (rel(doc.file) !== "deep/guide.jsonl") return null;
-  const target = path.resolve(MEM_DIR, String(e.file));
+  // 2026-12-09（v2 审计 P0）：e.file 是逻辑路径，必须过布局映射；直接 resolve 在 v2 下定到旧位置，静默 null。
+  const target = toPhysicalPath(String(e.file), MEM_DIR, LAYOUT);
   const root = path.resolve(MEM_DIR);
   if (!target.startsWith(root)) return null; // 防越界
   try {
@@ -6615,6 +6621,11 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   // 0.62：时间窗挡掉多少条要报出来——「静默少了三条」比「报个数字」难查得多
   let droppedBySince = 0;
   let droppedByUntil = 0;
+  // 2026-12-09 丹阳：时间衰减只压「提示层」（笔记/引导），事实层与范围查询不打折。
+  let ageDecayOn = true;
+  try { const _d = (loadConfig()?.search || {}).ageDecay; if (_d && _d.enabled === false) ageDecayOn = false; } catch {}
+  // 显式给了时间窗 = 范围查询：按时间排，不再按年龄二次打折（丹阳 2026-12-09）
+  if (sinceMs !== null || untilMs !== null) ageDecayOn = false;
   for (const doc of docsToScan) {
     if (!allowed.has(doc.file)) continue;
     if (diaryPre && diaryPre.size) {
@@ -6720,6 +6731,13 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     if (entry?.kind === "auto-summary") score -= 1.5;
     // 2026-12-08（Kimi 审查 B）：只有扩展写法才命中的，降权并标记，别和字面命中平起平坐
     if (viaExpanded) score *= 0.85;
+    // 2026-12-09：笔记/引导按年龄打折（3 个月 1.0 / 半年 0.9 / 一年 0.8 / 三年 0.6 / 更久 0.4）
+    if (ageDecayOn) {
+      const _lg = rel(doc.file);
+      if (_lg === "behavior/notes.jsonl" || _lg === "deep/guide.jsonl") {
+        score *= ageDays <= 90 ? 1 : ageDays <= 180 ? 0.9 : ageDays <= 365 ? 0.8 : ageDays <= 1095 ? 0.6 : 0.4;
+      }
+    }
     candidates.push({ doc, score, ts: Number.isFinite(tsMs) ? tsMs : 0, viaExpanded });
   }
   // v0.40（B-99）：guide 是「线索→条目」的衍生索引（同一 hash 会有多行），不当正文重复返回。
@@ -7473,7 +7491,7 @@ function recallSession(args) {
     }
     const cands = pickCandidates(asTurns, { max: 8 });
     if (cands.length) {
-      const res = appendCandidates(path.join(MEM_DIR, "deep", "session-candidates.jsonl"), cands, { source: "session:" + id });
+      const res = appendCandidates(path.join(PATHS.deep, "session-candidates.jsonl"), cands, { source: "session:" + id });
       if (res && res.added) spawnPoolJudge("入池后");
       if (res.added) poolNote = `\n（已把 ${res.added} 条候选放进会话候选池，待确认）`;
     }
@@ -8322,7 +8340,7 @@ function exportArchive(args = {}) {
 
   let workbook = [];
   try {
-    const dir = path.join(MEM_DIR, "deep", "workbook");
+    const dir = path.join(PATHS.deep, "workbook");
     if (fs.existsSync(dir)) {
       workbook = fs.readdirSync(dir).filter((f) => f.endsWith(".md")).sort().map((f) => {
         const text = readText(path.join(dir, f));
@@ -9686,7 +9704,7 @@ function appendInteractionLedger(interactions, iso = nowISO()) {
     written.push({ who, rel: relPath, line });
   }
   for (const [relPath, box] of byRel) {
-    const abs = path.join(MEM_DIR, relPath);
+    const abs = toPhysicalPath(relPath, MEM_DIR, LAYOUT);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     if (!fs.existsSync(abs)) {
       fs.writeFileSync(
@@ -9710,7 +9728,7 @@ function ledgerLabelOf(entry) {
 function ledgerTailLines(entry, n = LEDGER_TAIL_SHOWN) {
   const relPath = String(entry?.ledger || "").trim();
   if (!relPath) return [];
-  const abs = path.join(MEM_DIR, relPath);
+  const abs = toPhysicalPath(relPath, MEM_DIR, LAYOUT);
   if (!fs.existsSync(abs)) return [];
   try {
     return readText(abs)
@@ -9832,7 +9850,7 @@ function appendEventLedger(events, iso = nowISO()) {
     written.push({ topic, rel: relPath, line });
   }
   for (const [relPath, box] of byTopic) {
-    const abs = path.join(MEM_DIR, relPath);
+    const abs = toPhysicalPath(relPath, MEM_DIR, LAYOUT);
     fs.mkdirSync(path.dirname(abs), { recursive: true });
     if (!fs.existsSync(abs)) {
       fs.writeFileSync(
@@ -10213,7 +10231,7 @@ function writeMemoryCore(args) {
       const slug = rawSlug.replace(/[^\p{L}\p{N}_-]+/gu, "-").replace(/^-+|-+$/g, "").slice(0, 40) || `cold-${Date.now()}`;
       fs.mkdirSync(PATHS.cold, { recursive: true });
       const rel = path.join("behavior", "cold", `${slug}.md`);
-      fs.writeFileSync(path.join(MEM_DIR, rel), coldBody, "utf8");
+      fs.writeFileSync(toPhysicalPath(rel, MEM_DIR, LAYOUT), coldBody, "utf8");
       entry.cold = rel;
     }
     if (jsonlHasHash(PATHS.notes, entry.hash)) return `已存在相同内容的笔记（hash ${entry.hash}），未重复写入；可用 memory_locate 定位原文`;
@@ -11670,7 +11688,7 @@ function apply(ctx) {
   function getPeopleStore() {
     if (!peopleStoreRef) {
       peopleStoreRef = createPeopleStore({
-        file: path.join(MEM_DIR, "social", "people.jsonl"),
+        file: path.join(PATHS.social, "people.jsonl"),
         clip,
         diag,
       });
@@ -11757,7 +11775,7 @@ function apply(ctx) {
         //   2–5   = 静默：三张卡都不注入
         //   ≥6    = 常规；每 100 轮再来一次全量（人设锚点刷新），并给人设分 −20
         // 压缩时由 compaction 事件把 turn 归零（见 session/event 处理）
-        const phaseFile = path.join(MEM_DIR, "state", "inject-phase.json");
+        const phaseFile = path.join(PATHS.stateDir, "inject-phase.json");
         const phaseAll = readJson(phaseFile, {}) || {};
         const phPhase = sessionId && phaseAll[sessionId] && typeof phaseAll[sessionId].turn === "number"
           ? phaseAll[sessionId] : { turn: 0 };
@@ -11779,7 +11797,7 @@ function apply(ctx) {
         try {
           const phCfg0 = normalizePersonaHint((loadConfig() || {}).personaHint || null);
           if (phCfg0.mode !== "off" && isNewUserTurn) {
-            const phFile0 = path.join(MEM_DIR, "state", "persona-hint.json");
+            const phFile0 = path.join(PATHS.stateDir, "persona-hint.json");
             const ph0 = readJson(phFile0, null) || { turn: 0 };
             ph0.turn = (Number(ph0.turn) || 0) + 1;
             writeJson(phFile0, ph0);
@@ -11832,11 +11850,12 @@ function apply(ctx) {
         // 2026-11-22：走 cardPartText，levels 生效（strong=全文 / weak=一行提示）
         const cardLevels = coreOptions(cfg).levels;
         const rulesForInject = filterBoundRules(
-          !coreAllowed ? "" : cardPartText({ mode: modeRules, level: cardLevels.rules, raw: core.rawRules, budget: core.rulesBudget, label: "规则卡", target: "rules", changed: Boolean(changedNow.rules) }),
+          !coreAllowed ? "" : cardPartText({ mode: modeRules, level: cardLevels.rules, raw: stripCardSources(core.rawRules), budget: core.rulesBudget, label: "规则卡", target: "rules", changed: Boolean(changedNow.rules) }),
           activeBinder(),
         );
-        const coreText = !coreAllowed ? "" : cardPartText({ mode: modeCore, level: cardLevels.core, raw: core.rawCore, budget: core.budget, label: "核心卡", target: "core", changed: Boolean(changedNow.core) });
-        const coreStateForInject = !coreAllowed ? "" : cardPartText({ mode: modeState, level: cardLevels.state, raw: core.rawState, budget: core.stateBudget, label: "状态卡", target: "state", changed: Boolean(changedNow.state) });
+        // 2026-12-09（小狐狸审查 A1）：这里原来传 raw*，出处会照样注入、截断也按含出处算；改成先剥再裁。
+        const coreText = !coreAllowed ? "" : cardPartText({ mode: modeCore, level: cardLevels.core, raw: stripCardSources(core.rawCore), budget: core.budget, label: "核心卡", target: "core", changed: Boolean(changedNow.core) });
+        const coreStateForInject = !coreAllowed ? "" : cardPartText({ mode: modeState, level: cardLevels.state, raw: stripCardSources(core.rawState), budget: core.stateBudget, label: "状态卡", target: "state", changed: Boolean(changedNow.state) });
         // B-47：复位时若带了一句临时约束，这一步跟着三张卡一起注入，之后删除（只生效一次）
         const resetNote = sessionResetNotes.get(sessionId) || "";
         // 完整摘要（人设+关系+笔记+日记）：mode=first-step 时只在第一次注入
@@ -12380,7 +12399,7 @@ function apply(ctx) {
           try {
             const phCfg = normalizePersonaHint((loadConfig() || {}).personaHint || null);
             if (phCfg.mode === "off") return null;
-            const phFile = path.join(MEM_DIR, "state", "persona-hint.json");
+            const phFile = path.join(PATHS.stateDir, "persona-hint.json");
             const phState = readJson(phFile, null) || { turn: 0 };
             // 轮次与分数由上面的「每轮记账」写好了，这里只读（别重复 +1）
             // 分数跟「上下文里人设部分是否完整」走，不跟扮演好坏走：
@@ -12718,11 +12737,11 @@ function apply(ctx) {
           dedupeLogged.delete(sid);
           // 2026-11-21：注入相位归零（下一轮 = 首轮全量）；人设分 −随机(1–10)
           try {
-            const pf = path.join(MEM_DIR, "state", "inject-phase.json");
+            const pf = path.join(PATHS.stateDir, "inject-phase.json");
             const pall = readJson(pf, {}) || {};
             pall[sid] = { turn: 0 };
             writeJson(pf, pall);
-            const hpf = path.join(MEM_DIR, "state", "persona-hint.json");
+            const hpf = path.join(PATHS.stateDir, "persona-hint.json");
             const hps = readJson(hpf, null);
             if (hps) { hps.turn = 0; hps.value = Math.max(0, Number(hps.value || 0) - (1 + Math.floor(Math.random() * 10))); writeJson(hpf, hps); }
           } catch {}
@@ -13588,7 +13607,7 @@ function apply(ctx) {
             lastRawCardHashes.delete(sid);
             lastCardsTurn.delete(sid);
             try {
-              const pf = path.join(MEM_DIR, "state", "inject-phase.json");
+              const pf = path.join(PATHS.stateDir, "inject-phase.json");
               const pall = readJson(pf, {}) || {};
               pall[sid] = { turn: 0 };
               writeJson(pf, pall);
@@ -13612,10 +13631,11 @@ function apply(ctx) {
           const cur = fs.existsSync(file) ? readText(file).replace(/\r\n/g, "\n") : "";
           if (action === "get") {
             if (!cur.trim()) return targetSpec.empty.replace("%B", String(budget));
-            const len = cur.trim().length;
+            const len = stripCardSources(cur).length;
+            const srcLen = countCardSources(cur);
             // A-40：规则卡不是每步注入（digest 相同就跳过），标签不能再写「每步注入」。
             const cadence = target === "rules" ? "，规则改过或上下文压缩后补一次" : opt.everyStep ? "，每步注入" : "";
-            return `${label}（${len}/${budget} 字${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----`;
+            return `${label}（${len}/${budget} 字${srcLen ? `，另有 ${srcLen} 字出处不计预算` : ""}${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----`;
           }
           if (action === "clear") {
             const lockedClear = coreLock.ownerLinesOf(cur);
@@ -13642,11 +13662,16 @@ function apply(ctx) {
             }
             const appendBody = args?.owner ? coreLock.markOwnerLine(body) : body;
             const next = cur.trim() ? `${cur.trim()}\n${appendBody}` : appendBody;
-            if (next.length > hardLimit) return `太长：追加后 ${next.length} 字，硬上限 ${hardLimit}（预算 ${budget}）。先精简或 action=set 重写。`;
+            const shownNext = stripCardSources(next).length;   // 出处不计预算（2026-12-09）
+            if (shownNext > hardLimit) return `太长：追加后正文 ${shownNext} 字，硬上限 ${hardLimit}（预算 ${budget}）。先精简或 action=set 重写。`;
+            // 2026-12-09（小狐狸 A2）：出处不占注入预算，但仍占文件——单独给个上限，防止几万字出处塞进来
+            if (next.length > hardLimit * 2) return `太长：含出处共 ${next.length} 字，超过 ${hardLimit * 2}（出处只免注入预算，不免文件大小）。`;
             fs.writeFileSync(file, `${next}\n`, "utf8");
-            return `已追加${label}：${next.length}/${budget} 字${next.length > budget ? "（超预算，注入时会截断）" : ""}`;
+            return `已追加${label}：${shownNext}/${budget} 字${shownNext > budget ? "（超预算，注入时会截断）" : ""}`;
           }
-          if (body.length > hardLimit) return `太长：${body.length} 字，硬上限 ${hardLimit}（预算 ${budget}）。核心卡必须短，请先精简再 set。`;
+          const shownBody = stripCardSources(body).length;   // 出处不计预算（2026-12-09）
+          if (shownBody > hardLimit) return `太长：正文 ${shownBody} 字，硬上限 ${hardLimit}（预算 ${budget}）。核心卡必须短，请先精简再 set。`;
+          if (body.length > hardLimit * 2) return `太长：含出处共 ${body.length} 字，超过 ${hardLimit * 2}（出处只免注入预算，不免文件大小）。`;
           const setGate = guardWrite({ kind: "core", text: body, meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
           if (!setGate.ok) {
             return "拒绝写入：新文本里有" + setGate.reason + "要真写，带 force=true 重来。";
@@ -13656,7 +13681,7 @@ function apply(ctx) {
             return `拒绝覆盖：以下主人锁行在新文本里不见了或被改了（共 ${lock.missing.length} 行）。\n${lock.missing.map((l) => "  - " + l).join("\n")}\n要么把它们原样留着，要么带 ownerRelease=true 重试（用户明确同意后才可）。`;
           }
           fs.writeFileSync(file, `${body}\n`, "utf8");
-          return `已写入${label}：${body.length}/${budget} 字${body.length > budget ? "（超预算，注入时会截断）" : ""}`;
+          return `已写入${label}：${shownBody}/${budget} 字${shownBody > budget ? "（超预算，注入时会截断）" : ""}`;
         } catch (err) {
           return `核心记忆操作失败：${err?.message || err}`;
         }
@@ -14159,7 +14184,7 @@ function apply(ctx) {
           let linkNote = "";
           try {
             const keys = [name].concat(aliases);
-            const rels = readJsonl(path.join(MEM_DIR, "behavior", "relations.jsonl"));
+            const rels = readJsonl(PATHS.relations);
             const hit = rels.find((r) => {
               const hay = String(r.keyword || "") + String(r.meaning || "");
               return keys.some((k) => k && hay.includes(k));
