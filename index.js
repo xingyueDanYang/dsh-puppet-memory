@@ -38,7 +38,6 @@ import zlib from "node:zlib";
 import { createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths } from "./social.js";
 import { lastAssistantTextId, lastUserText } from "./state.js";
 import { createPeopleStore } from "./people.js";
-import { createUpdateChecker, UPDATE_REPO } from "./update-check.js";
 import { normalizePersonaHint, personaHintLine } from "./persona-hint.js";
 
 // 注入相位（2026-11-21 定，2026-11-22 清理）：会话首轮 / 压缩后首轮 / 每 100 轮 = 全量注入，其余不注入。
@@ -4075,31 +4074,6 @@ function hostIsLoopback(req) {
   return LOOPBACK_HOSTS.has(name.toLowerCase());
 }
 
-// 更新接口需要真实的本机 TCP 对端；无 socket 的 Web Worker 隧道不提供此能力。
-// 旧备份/记忆接口仍沿用原来的 hostIsLoopback 契约，不在此 PR 改变其传输支持。
-function updateRequestIsLoopback(req) {
-  const remote = String(req?.socket?.remoteAddress || "").toLowerCase();
-  let local = isIP(remote) === 4 && remote.startsWith("127.");
-  if (isIP(remote) === 6 && !remote.includes("%")) {
-    const normalized = new URL("http://[" + remote + "]").hostname;
-    local = normalized === "[::1]" || /^\[::ffff:7f[0-9a-f]{2}:[0-9a-f]{1,4}\]$/.test(normalized);
-  }
-  if (!local) return false;
-  const host = req?.headers?.host;
-  if (typeof host !== "string" || !/^(?:localhost|127\.0\.0\.1|\[::1\])(?::\d{1,5})?$/i.test(host)) return false;
-  try {
-    // URL 同时验证端口范围；不接收转发头来代替 TCP 对端、Host 或 Origin。
-    new URL("http://" + host);
-    const origin = req?.headers?.origin;
-    if (origin === undefined) return true; // 本机 CLI 没有浏览器 Origin
-    if (typeof origin !== "string") return false;
-    const url = new URL(origin);
-    const protocol = req.socket.encrypted ? "https:" : "http:";
-    return url.protocol === protocol
-      && url.origin === origin && url.host === new URL(protocol + "//" + host).host;
-  } catch { return false; }
-}
-
 // 2026-11-25：面板接口统一来源校验（市场维护者 fkysly 在条目简介里公开披露的缺口——
 // 路由 /dsh-puppet-memory-api 原先只验 Host 是否回环，任意网页都能向 127.0.0.1 发请求）。
 // 规则：
@@ -4825,27 +4799,6 @@ function qqWatchView() {
 
 // v0.46.0：插件更新检查——**只查版本号与 Release 链接，不下载、不替换**。
 // 状态存在 config.json 的 update 段；没有定时器，只在面板请求时判断是否到期。
-const PLUGIN_VERSION = (() => {
-  try {
-    return JSON.parse(fs.readFileSync(new URL("./package.json", import.meta.url), "utf8")).version || "";
-  } catch {
-    return "";
-  }
-})();
-
-const updateChecker = createUpdateChecker({
-  repo: UPDATE_REPO,
-  version: PLUGIN_VERSION,
-  store: {
-    get: () => loadConfig().update || null,
-    set: (next) => {
-      const cfg = loadConfig();
-      cfg.update = next;
-      saveConfig(cfg);
-    },
-  },
-});
-
 function registerBackupApi(service) {
   const sendJson = (res, obj, status = 200) => {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
@@ -4859,9 +4812,6 @@ function registerBackupApi(service) {
       if (!guard.ok) return sendJson(res, { ok: false, error: guard.error }, guard.status);
       const url = new URL(req.url || "/", "http://localhost");
       const action = url.searchParams.get("action") || "status";
-      if (["update-state", "update-configure", "update-check"].includes(action) && !updateRequestIsLoopback(req)) {
-        return sendJson(res, { ok: false, error: "更新检查只接受本机 TCP 回环请求，Host / Origin 必须匹配；无 socket 的隧道不支持" }, 403);
-      }
       if (req.method === "GET") {
         if (action === "status") return sendJson(res, { ...backupPolicySummary(), compaction: compactionStats() });
         // 取词器/提词器：面板读当前开关与模式
@@ -4888,7 +4838,6 @@ function registerBackupApi(service) {
           return sendJson(res, browseItems(url.searchParams.get("type") || "all", bq, Number(url.searchParams.get("limit") || 200), url.searchParams.get("voided") === "1", bmonth));
         }
         if (action === "now") return sendJson(res, nowView());
-        if (action === "update-state") return sendJson(res, { ok: true, repo: UPDATE_REPO, ...updateChecker.state() });
         if (action === "persona-hint") return sendJson(res, { ok: true, personaHint: memoryOverview().personaHint });
         if (action === "qq-watch") return sendJson(res, qqWatchView());
         if (action === "session-memory") {
@@ -4949,12 +4898,6 @@ function registerBackupApi(service) {
         const r = updateNowMode(body || {});
         return sendJson(res, r, r.ok ? 200 : 400);
       }
-      if (action === "update-check") {
-        // 只查不装：返回最新版本与 Release 链接；force=true 时忽略间隔与冷却
-        if (body.force !== undefined && typeof body.force !== "boolean") return sendJson(res, { ok: false, error: "force 必须是布尔值" }, 400);
-        const r = await updateChecker.check({ force: body.force === true });
-        return sendJson(res, { ...r, message: r.ok ? "已检查" : r.skipped || "检查失败" }, r.ok || r.skipped ? 200 : 502);
-      }
       if (action === "persona-hint-set") {
         // 用户侧决定：只切开关，不写鼓励词（鼓励词由「看完大段记忆后的总结」写）
         // 2026-11-22：三档合并成两档，旧的 score / roleplay 仍收，按「开」处理。
@@ -4976,16 +4919,6 @@ function registerBackupApi(service) {
         cfg.sessionPool = next;
         saveConfig(cfg);
         return sendJson(res, { ok: true, sessionPool: next, message: "已保存（立即生效）" });
-      }
-      if (action === "update-configure") {
-        const patch = {};
-        if (body && body.enabled !== undefined) patch.enabled = body.enabled;
-        if (body && body.intervalDays !== undefined) patch.intervalDays = body.intervalDays;
-        if (!Object.keys(patch).length) return sendJson(res, { ok: false, error: "没有要改的字段（enabled / intervalDays）" }, 400);
-        let s;
-        try { s = updateChecker.configure(patch); }
-        catch (err) { return sendJson(res, { ok: false, error: err.message }, 400); }
-        return sendJson(res, { ok: true, ...s, message: "已保存" });
       }
       if (action === "recall-view") return sendJson(res, recallView());
       if (action === "recall-update") {

@@ -44,7 +44,6 @@
     "social.js",
     "state.js",
     "people.js",
-    "update-check.js",
     "persona-hint.js",
     "session-decode.js",
     "session-digest.js",
@@ -109,6 +108,6 @@
   "scripts": {
     "check:privacy": "node 脱敏检查.mjs",
     "test:all": "node test-all.mjs",
-    "test": "node test/smoke.mjs && node test/update-check.mjs && node test/update-api.mjs && node test/backup-client.mjs && node test/tools-toggle-contract.mjs"
+    "test": "node test/smoke.mjs && node test/backup-client.mjs && node test/tools-toggle-contract.mjs"
   }
 }
