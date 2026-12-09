@@ -52,6 +52,24 @@ const 一眼看清 = (agent) => {
 }
 
 export function registerToolsToggle(ctx) {
+  try {
+    注册开关(ctx)
+  } catch (error) {
+    // 组件挂载失败不能没声音：记一笔自己的日志，再原样往外抛（让宿主把组件标成失败）。
+    const 消息 = `[tools-toggle] 注册失败：${error?.message || error}`
+    try {
+      ctx.logger?.error?.(消息)
+    } catch {
+      /* 日志都写不了就算了，别在错误路径上再抛一次 */
+    }
+    console.error(消息)
+    throw error
+  }
+}
+
+// 真正的注册逻辑；抛错由上面的包装统一记录。以前这段在 index.js 里被 try/catch 包着，
+// 拆成独立组件后由 cordis 直接调 apply，所以兜底挪到这里。
+function 注册开关(ctx) {
   // 注册开关本身。它在聊天模式下也必须活着，否则就再也切不回来了。
   ctx.tools.register({
     name: 工具名,

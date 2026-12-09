@@ -6,6 +6,7 @@
   ③ **SQLite 检索引擎整条移除**（丹阳 2026-12-08 定）：实测 asOf 下结果与计数都与全量扫不一致、预热后又慢一倍多；`searchindex.js`、sqlite 分支、`search.engine` 开关、两个引擎测试一并删除，检索只走全量扫（测试 136→134 套）。
   ④ **多人记忆默认开**（`social.js`）：关系读取与记录都跑稳了，`social.enabled` / `recordEvents` 默认改成 true——识别出场景就注入档案并记一条事件；不想用可在 config.json 设回 false。
   ⑤ **工具开关并入**（丹阳 2026-12-09 定）：原 `dsh-tools-toggle` 整块搬进木偶记忆（`tools-toggle.js`），工具名仍是 `tools_toggle`；开着时能收起/挑开包括木偶记忆在内的一切全局工具，关掉时木偶记忆照常工作——它是同一个包里的第二个组件（`dsh-puppet-memory/toggle`），有独立开关：关掉它记忆照常工作，关掉记忆也不影响它。对应地，profile 里的 `dsh-tools-toggle` 摘除，补丁层里那条多余的单独插入也清掉。
+  ⑥ **开关组件补兜底与测试**（小狐狸 2026-12-09 审出来的两条）：拆成独立组件后由 cordis 直接调 `apply`，注册失败不再无声——记一条 `[tools-toggle] 注册失败` 的 error 日志并原样抛出，让宿主把组件标成失败；新增 `test/tools-toggle-contract.mjs`（13 项，含失败路径），接进 `npm test`。
 - **0.62.0（2026-12-08）**：**待办看得见、时间不再说谎、说法能对上**。
   ① **待办区**（`memory_todo`）：记「还没做的事」，首轮注入必现、每条带 hash，`done`/`drop` 划掉；待办不再塞进核心卡或自我层（那里看不见）。
   ② **召回按「那一刻」截断**（`asOf`）：候选必须满足 `record_time <= logical_time`，超出的直接丢、不降权；结果里报「时间窗挡掉 N 条」，非法日期明确报错。
