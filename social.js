@@ -23,8 +23,8 @@ export const SOCIAL_KINDS = ["self", "person", "group", "shared"];
 export const EDGE_RELS = ["knows", "member", "role", "familiarity", "knows_person"];
 
 const DEFAULT_SOCIAL = {
-  // 总开关：关着时「注入」永不发生；工具仍可显式读写（骨架要用，也方便你先录数据）
-  enabled: false,
+  // 总开关（2026-12-09 默认改为开：关系读取与记录都跑稳了，开着更好用；不想用可在 config.json 设 false）
+  enabled: true,
   // 场景识别成功时是否真的往上下文里注入社交档案
   inject: true,
   // 社交注入的字符预算（独立于行为记忆预算，装在同一个 pre-step 里）
@@ -33,8 +33,8 @@ const DEFAULT_SOCIAL = {
   pendingThreshold: 0.8,
   // 绝不自动合并；打开也只是「按分数自动合并」，保留给以后，默认关死
   autoMerge: false,
-  // 每回合自动记一条社交事件（默认关：先把「读」跑稳，写要人看着）
-  recordEvents: false,
+  // 每回合自动记一条社交事件（2026-12-09 默认改为开；只记识别出场景的回合，怕脏就设 false）
+  recordEvents: true,
   // 主人是谁（用于「主人的事只对主人说」）。默认放当前使用的 QQ 号，可在 config.json 里改
   ownerIds: [],
   // 场景识别：session header 里哪些字段当群号 / 发言人（宿主/渠道变了可在这里补）

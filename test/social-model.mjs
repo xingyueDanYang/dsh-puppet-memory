@@ -40,7 +40,8 @@ const social = createSocial({ memDir: TMP, getConfig: cfgOn });
 try {
   // ---- 1. 默认配置 ----
   const def = socialConfigDefaults();
-  ok("默认不启用注入", def.enabled === false);
+  ok("默认启用注入（2026-12-09 改默认开）", def.enabled === true);
+  ok("默认记录事件（2026-12-09 改默认开）", def.recordEvents === true);
   ok("默认 inject=true 但受 enabled 管", def.inject === true && def.autoMerge === false);
   ok("默认不硬编码主人 id（改由 config.social.ownerIds 提供）", Array.isArray(def.ownerIds) && def.ownerIds.length === 0);
   const defWithOwner = { ...def, ownerIds: ["10000001"] };
