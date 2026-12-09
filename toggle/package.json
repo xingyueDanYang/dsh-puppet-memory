@@ -1,7 +1,0 @@
-{
-  "displayName": "工具开关",
-  "name": "工具开关",
-  "description": "聊天时把工具全收起来，干活时一键放回；关掉它不影响记忆本体。",
-  "icon": "../icon.png",
-  "type": "module"
-}
