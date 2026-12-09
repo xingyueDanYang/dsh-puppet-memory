@@ -8,6 +8,8 @@
     ".": "./index.js",
     "./client": "./client.js",
     "./toggle": "./tools-toggle.js",
+    "./toggle/package.json": "./toggle-package.json",
+    "./toggle/icon": "./icon.png",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
@@ -24,6 +26,7 @@
     "relation-extract.js",
     "when.js",
     "tools-toggle.js",
+    "toggle-package.json",
     "promise-due.js",
     "calendar-table.json",
     "circle.js",
