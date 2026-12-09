@@ -13385,7 +13385,7 @@ function apply(ctx) {
 
       name: "memory_grants",
       description:
-        "记忆授权判定：read/inject/cite/share 四项；list/check/stats。",
+        "记忆条目的授权索引：按四条判据算「这条记忆允许我做什么」——read 本地读 / inject 进注入 / cite 对外引用 / share 原样发出。判据确定：出处分三档——强（库内门牌 hash / 本地资产）、弱（外链，只能转述引用）、无（听说或没有出处，不许引用）；share 只认强出处 + 原文照抄（verbatim），writeGuard.requireStrongForShare 可放宽。list 列条目、check 按 hash/keyword 看四项判定与理由、stats 看分布、shadow 看影子记录（当前无写入点，恒为 0，别当成「没有误伤」）。只读，只维护 deep/grants.jsonl。",
       parameters: {
         type: "object",
         properties: {
@@ -13590,7 +13590,7 @@ function apply(ctx) {
 
       name: "memory_opening",
       description:
-        "开幕表：特殊日子/一次性提醒，每天首次打开读一次；add/list/remove。",
+        "开幕表的读写口：一张「特殊日子/一次性提醒」表，每天第一次打开 DSH 时读一次（不是每轮注入）。add 给 inDays（30=一个月后）或 date（YYYY-MM-DD），到那天提示一次、提示完自动删；每年的事给 repeat=yearly 或 lunar（09-16）。list 看全部、remove 按 hash 或 label 删。写进来的东西会进 deep 层检索，事后搜得到。",
       parameters: {
         type: "object",
         properties: {
@@ -13913,7 +13913,7 @@ function apply(ctx) {
     register({
       name: "memory_learn",
       description:
-        "学习层：habit-* 习惯（会毕业）与 feedback 表达反馈。",
+        "学习层：管两样会变、都不进核心卡的东西。①习惯（标点/禁用词/交互小规矩）：habit-add 加一条（forbid/require 要带 pattern 正则；note 只记录）；每轮结束自动拿回复跑 pattern，连对 8 轮毕业退场、反弹复活。②表达库反馈：feedback kind=helpful|harmful 给常言/例句加减分，累计 3 次负反馈自动停用。另有 habit-list / habit-stats / habit-remove（归档不丢）。",
       parameters: {
         type: "object",
         properties: {
@@ -13985,7 +13985,7 @@ function apply(ctx) {
     register({
       name: "memory_lorebook",
       description:
-        "约定书签：挂在关键词上、命中才注入；add/update/remove/list/check。",
+        "约定书签（世界书）：把「跨会话要守的约定/口径/禁令」挂在关键词上，命中才注入，不命中一条都不带。**不是规则册**（R 编号是唯一源，书签不能覆盖规则），也不放背景设定/名词解释。**一条=一个事件**（name 是事件名，同一事件只存一条；换值用 update 改 state，不新开）。action=add（name+content+keywords，或 always=true）| update（按 id）| remove（按 id）| list | check（试命中）。**locked=true 的书签不计入 30 条上限**（白名单）：长期要守的约定锁上就不占名额，也不会因为「到上限了」被逼着合并。注入时每条正文压到 200 字，超了会标原字数并指向 list——长文别塞书签，另存笔记。",
       parameters: {
         type: "object",
         properties: {
@@ -14057,7 +14057,7 @@ function apply(ctx) {
     register({
       name: "memory_hook",
       description:
-        "钩子注册表：link/file/procedure 三类，add/list/read/void。",
+        "钩子注册表（0.60）：把「谁连着谁 / 改过哪些文件 / 一条流程怎么走的」记成**可回查的钩子**，解决「事后想不起为什么」。三类可写：link（两个锚点之间的一条边）、file（一次改动涉及的文件）、procedure（一条做过的步骤序列）。一条钩子 = 两个以上锚点（回合门牌 #hash / 记忆 hash / 文件路径 / 命令）+ 一句是什么 + 一句为什么。编号 H1/H2 **永久有效**，append-only 不重写历史，作废用 void（留理由）。和 memory_locate 的旧 N 号（config.recall.hooks）不是一回事：那个是长笔记折叠，这个是统一读写层。action=schema 看字段，kinds 看种类，list 浏览，read 取回，add 新增，void 标废，rebuild 重建索引。默认关（config.hookRegistry.enabled），关着只读不写。",
       parameters: {
         type: "object",
         properties: {
@@ -14158,7 +14158,7 @@ function apply(ctx) {
     register({
       name: "memory_circle",
       description:
-        "圈子印象：按网站记语气/禁忌；add/update/list/remove。",
+        "圈子印象（v1.0，2026-11-16）：**按网站/社区**记住「那里的人怎么说话、什么别碰、我怎么看它」——B站、小黑盒、贴吧、知乎、微博、抖音各一条。**零模型成本**：只按名字/别名关键词命中，命中才注入（一次最多 2 个、每个 ≤200 字）。**它不是事实，也不是规则**：只影响表达方式，不参与判定。action=add（name 必填，可带 aliases/tone/taboos/impression）| update（按 id 或 name 改，改完立即生效）| list | remove。",
       parameters: {
         type: "object",
         properties: {
@@ -14210,7 +14210,7 @@ function apply(ctx) {
     register({
       name: "memory_forget",
       description:
-        "会话记忆管理：list/suppress/unsuppress/delete/overview。",
+        "会话记忆管理（v0.28）：管「当前会话」的记忆片段，避免脏记忆每轮污染上下文（坏记忆会被反复注入、把检索带偏）。action=list 看本会话产生的片段（turn 日记 / 自动摘要）和当前屏蔽表 | suppress 把条目加进本会话屏蔽（hashes=[...]；也可以传 core/state/social/persona 屏蔽整块）| unsuppress 解除屏蔽（hashes 省略=全部）| delete 真删本会话的一条（hash=…，删前自动归档到 behavior/archive，可找回）| overview 看状态。session 省略时用当前会话。屏蔽只影响注入，不动数据。【使用规则】delete 属于不可逆面：先说出删的是哪一条、为什么删，并确认后再动手；能屏蔽就别删（屏蔽可撤销）。",
       parameters: {
         type: "object",
         properties: {
@@ -14358,7 +14358,7 @@ function apply(ctx) {
     // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
     register({
       name: "memory_people",
-      description: "重要的人：名片 + 事实预算；list/add/fact/shelve/restore。",
+      description: "重要的人：每人一张名片 + 事实预算；亲疏分 close（熟人，注入整张卡+事实）/ know（认识，只给一两句，默认）。action=list/add/fact/shelve/restore，90 天没提自动冷宫。",
       parameters: {
         type: "object",
         properties: {
@@ -14440,7 +14440,7 @@ function apply(ctx) {
 
       name: "memory_pickup",
       description:
-        "确定性读回三张卡 + 自我层 + 最近日记，压缩后/新会话用。",
+        "确定性读回自己的记忆：三张卡（核心/规则/状态；它们只在首轮和每 100 轮注入，所以这里读回更可靠）+ 自我层最近几条 + 最近几天日记片段，原样返回。**上下文被压缩之后、换了新会话、或用户问「你还记得吗/之前那个」时用它**——它不检索、不猜，只把已经在盘上的东西读回来（和「让模型自己想起来」是两件事）。比记忆注入更可靠的地方是：它是被明确调用的，不依赖模型自觉。",
       parameters: {
         type: "object",
         properties: {
@@ -14647,7 +14647,7 @@ function apply(ctx) {
 
       name: "memory_facts",
       description:
-        "稳定事实候选：list/extract/accept/reject（默认只提案）。",
+        "三期：从【自动摘要】里提炼「稳定事实」候选，**默认只提案、不写记忆**。action=list 看待确认候选；action=extract 现在跑一次提炼（用当前会话的模型路由，结果只写 deep/fact-candidates.jsonl，不碰 user/relation/saying）；action=accept 把一条候选写进对应记忆层——这是唯一会写 user/relation/saying 的入口，必须人明确调用；action=reject 拒绝一条。id 用 list 里的 fc-xxxx。",
       parameters: {
         type: "object",
         properties: {
@@ -14738,7 +14738,7 @@ function apply(ctx) {
 
       name: "memory_image",
       description:
-        "记忆资产（图/音频）：list/rename/meta/index 与 source-* 出处。",
+        "管理记忆资产（图片/音频）：action=list 列出图片与音频（文件名/大小/哈希，音频带分类〔对话/独白/音乐/环境〕、时长与转写摘要，出处显示在行尾），可按 kind 筛选；action=meta 看单个资产的详情；action=index 重建 assets/音频索引.md（人读的引导文件）；action=rename 给资产改名（会自动同步更新所有引用它的记忆条目和出处表）。音频分类只有一维四值：kind=dialog（对话）/ monolog（独白）/ music（音乐）/ ambient（环境，含原 mixed）。",
       parameters: {
         type: "object",
         properties: {
@@ -14793,7 +14793,7 @@ function apply(ctx) {
 
       name: "memory_recall",
       description:
-        "读已归档会话原文：按 session 取，可加 query 过滤、seq 定位。",
+        "读取已归档的会话原文：session 传会话 id（可带 session- 前缀）；session=list 列出最近会话；query 过滤关键词；limit 默认 30（取最近 N 条）；给了 seqFrom/seqTo 就按门牌只取那一段。返回「[用户][#seq]/[我][#seq] 文本」片段。用于「上一次会话干到哪了」这类跨会话交接，以及按 memory_locate 给的门牌跳回原话。",
       parameters: {
         type: "object",
         properties: {
@@ -14817,7 +14817,7 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_handoff",
       description:
-        "工作台移交：跨会话留/取结构化交接；send/pull/list。",
+        "工作台移交（PC 上不同会话/工作区之间）：action=send 留一条结构化交接（summary 必填：在做什么/做到哪；可带 next_steps 下一步、blockers 卡点、files 相关文件、target 指定给哪个会话，默认 any）；action=pull 取一条待取的交接（取走即标记 taken，不会被第二个会话重复取）；action=list 看全部（可筛 status=open/taken）。用于「这个会话做不完了，交给下一张桌子」——比人肉复制上下文可靠。",
       parameters: {
         type: "object",
         properties: {
@@ -14850,7 +14850,7 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_guide",
       description:
-        "引导索引：rebuild/stats/links，附 cue-* 与冷门标签卡。",
+        "引导索引（树干的链接）：action=rebuild 重建「线索→条目」映射（标签共现 + cue 共现 + 时间邻近 + 替代链，保留溢出转存条目）；action=stats 看索引概况与孤立节点；action=links 查某条记忆的关联/被引用/替代链（给 keyword 或 hash）。",
       parameters: {
         type: "object",
         properties: {

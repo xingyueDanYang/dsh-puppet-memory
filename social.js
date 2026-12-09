@@ -855,7 +855,7 @@ export function registerSocialTools(register, output, social) {
   const personTool = {
     name: "memory_person",
     description:
-      "多人记忆：人的档案与私聊事件；add/list/get/update/alias/event/resolve/identity-*。",
+      "多人记忆（v0.21 骨架）：人的档案与私聊事件。action=add（登记一个人：nickname/aliases/platformIds，平台 id 如 {qq:\"123\"}/{bilibili:\"uid\"}）| list（列人）| get（一个人 + 跨群视图：在哪些群、什么角色、跟他聊过什么、熟悉度）| update（改昵称/别名/平台 id）| alias（加别名）| event（记一条私聊事件）| resolve（给昵称+平台 id 判是不是同一个人：同平台 id 直接命中，否则只提案进待确认，绝不自动合并）。多人记忆默认关闭注入，只有 config.social.enabled=true 且识别出场景才注入。关系不做数值分（v0.29）：要记就记具体的事（memory_visibility / facts / event）。",
     parameters: {
       type: "object",
       properties: {
@@ -1016,7 +1016,7 @@ export function registerSocialTools(register, output, social) {
   const groupTool = {
     name: "memory_group",
     description:
-      "群档案：群性格与我在群里的位置；add/get/update/event/self/visibility-*。",
+      "群档案（v0.21 骨架）：群的性格与我在群里的位置。action=add（id=群号，name/aliases，culture={tone,medianLen,atRate,emojiRate,activeHours,topics[],taboo[]}）| list | get（群档案 + 我在本群的 self 档案 + 本群事实 + 最近事件）| update（改 name/culture）| event（记一条群事件：groupId/speakerId/summary）| self（设置我在该群的地位/习惯）。不同群说话不一样，出站前先看这里的 culture。",
     parameters: {
       type: "object",
       properties: {
