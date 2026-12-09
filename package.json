@@ -10,6 +10,8 @@
     "./toggle": "./tools-toggle.js",
     "./toggle/locale/*.json": "./toggle/locale/*.json",
     "./toggle/icon": "./icon.png",
+    "./duty": "./duty.js",
+    "./duty/locale/*.json": "./duty/locale/*.json",
     "./locale/*.json": "./locale/*.json",
     "./package.json": "./package.json"
   },
@@ -27,6 +29,8 @@
     "when.js",
     "tools-toggle.js",
     "toggle/locale/*.json",
+    "duty.js",
+    "duty/locale/*.json",
     "promise-due.js",
     "calendar-table.json",
     "circle.js",

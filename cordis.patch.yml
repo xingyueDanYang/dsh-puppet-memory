@@ -9,3 +9,8 @@
     # 2026-12-09（丹阳定）：工具开关是同一包里的第二个组件——独立开关，同包发布。
     - id: dsh-puppet-memory-toggle
       name: dsh-puppet-memory/toggle
+    # 2026-12-09（丹阳定）：值班台也是同一包里的独立组件——默认开，不要的人在
+    # profile 的 cordis.patch.yml 里写 `- id: dsh-puppet-memory-duty\n  disabled: true` 即可整块关掉；
+    # 关掉后 /dsh-puppet-memory-duty 路由不挂，面板与侧栏行也不出现。
+    - id: dsh-puppet-memory-duty
+      name: dsh-puppet-memory/duty

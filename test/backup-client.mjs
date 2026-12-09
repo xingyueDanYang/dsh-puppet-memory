@@ -54,7 +54,18 @@ const fakePrimitives = {
   IconCheckOutlineRegular: (props) => ({ type: "IconCheck", props }),
 };
 
+// 2026-12-09：值班台拆成独立组件后，客户端要先探一次它的路由（探不到就不注册任何 UI）。
+// 这里给一个「组件在」的假 fetch，探测才放行。
+const fakeDutyBoard = { ok: true, at: new Date().toISOString(), bili: { configured: true, schedule: null, lastReport: null, lastLog: "" } };
+const fakeFetch = async (url) => {
+  if (String(url).startsWith("/dsh-puppet-memory-duty")) {
+    return { ok: true, status: 200, json: async () => fakeDutyBoard };
+  }
+  return { ok: false, status: 404, json: async () => ({ ok: false, error: "not registered" }) };
+};
+
 const sandbox = {
+  fetch: fakeFetch,
   window: {
     __ModuleLoader__: {
       load(entry) {
@@ -113,6 +124,9 @@ if (module?.apply) {
     console.log("  ✗ apply 抛错：" + err.message);
   }
 }
+
+// 值班台的注册挂在一次路由探测的 Promise 后面：放行一轮宏任务，等它跑完再断言。
+await new Promise((resolve) => setTimeout(resolve, 0));
 
 check("注入了 settings.section", injected.includes("settings.section"), JSON.stringify(injected));
 const regs = registered.filter((r) => r.spec && r.spec.name === "settings.section");
@@ -267,7 +281,11 @@ try {
 check("面板根节点是 .pmb-page（自带滚动与内边距）", mainTree?.props?.className === "pmb-page", mainTree?.props?.className);
 const mainText = textOf(mainTree).join("|");
 check("面板有标题「值班台」", mainText.includes("值班台"));
-check("面板三块心跳都在", mainText.includes("QQ 观察器") && mainText.includes("B站值班") && mainText.includes("记忆"));
+// 2026-12-09：QQ 观察器 2026-11-22 已下线，那一列整块删掉——面板上只该剩 B站值班一张卡
+// （副标题里那句「QQ 观察器已于 2026-11-22 下线」是说明文字，不算卡；所以按卡的字段名断言）。
+check("面板只剩 B站值班一张心跳卡（QQ 那列的字段不该再出现）",
+  mainText.includes("B站值班") && mainText.includes("记忆") &&
+  !mainText.includes("今日额度") && !mainText.includes("观察器 pid"));
 check("面板有刷新按钮", mainText.includes("刷新"));
 
 console.log(failed === 0 ? "\n全部通过" : `\n失败 ${failed} 项`);

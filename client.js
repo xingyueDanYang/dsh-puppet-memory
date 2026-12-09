@@ -31,6 +31,8 @@ window.__ModuleLoader__.load({
     const React = require('react')
     const h = React.createElement
     const API = '/dsh-puppet-memory-api'
+    // 值班台组件自己的路由（组件关掉就不存在）
+    const API_DUTY = '/dsh-puppet-memory-duty'
 
     // 宿主自带的菜单行/图标原语：侧栏「更多」里要长得像原生行就得用它
     let primitives = null
@@ -161,6 +163,29 @@ window.__ModuleLoader__.load({
         return { ...(data || {}), ok: false, error: (data && data.error) || 'HTTP ' + res.status }
       }
       return data
+    }
+
+    // 值班台是独立组件（dsh-puppet-memory/duty）：路由由它自己挂，关掉组件这条路由就不存在。
+    // 客户端只认这条路由，不看主插件——这样「关掉」才是真的关掉。
+    async function dutyBoardFetch() {
+      let res
+      try {
+        res = await fetch(API_DUTY + '?action=board', { method: 'GET' })
+      } catch (err) {
+        return { ok: false, error: '连不上值班台接口（' + (err && err.message ? err.message : err) + '）' }
+      }
+      if (!res.ok) return { ok: false, error: '值班台组件没有启用（HTTP ' + res.status + '）' }
+      try {
+        return await res.json()
+      } catch {
+        return { ok: false, error: '值班台接口返回的不是 JSON（HTTP ' + res.status + '）' }
+      }
+    }
+
+    // 组件在不在：探一次它的路由。探不到就不注册任何 UI（侧栏行、菜单行、主面板）。
+    async function dutyAvailable() {
+      const res = await dutyBoardFetch()
+      return Boolean(res && res.ok === true)
     }
 
     function formFromConfig(config) {
@@ -1764,7 +1789,7 @@ window.__ModuleLoader__.load({
         setBusy(true)
         setError('')
         try {
-          const res = await callApi('duty-board')
+          const res = await dutyBoardFetch()
           if (!res || res.ok !== true) throw new Error((res && res.error) || '读取值班台失败')
           setData(res)
         } catch (err) {
@@ -1786,30 +1811,20 @@ window.__ModuleLoader__.load({
           h('div', { className: 'pmb-grid' }, rows.map((r) => h('div', { key: r[0], className: 'pmb-kv' }, h('div', { className: 'pmb-k' }, r[0]), h('div', { className: 'pmb-v' }, String(r[1]))))),
           note ? h('div', { className: 'pmb-sub' }, note) : null)
 
-      const qq = (data && data.qq) || {}
       const bili = (data && data.bili) || {}
-      const quota = qq.quota || {}
 
       return h('div', { className: 'pmb-page' },
         h('div', { className: 'pmb-page-inner' },
         h('div', { className: 'pmb' },
         h('div', { className: 'pmb-head' },
           h('div', { className: 'pmb-title' }, '值班台'),
-          h('div', { className: 'pmb-sub' }, '两样心跳：QQ 观察器 / B站值班。记忆的去设置页「记忆设置」看。每 30 秒自动刷新。'),
+          h('div', { className: 'pmb-sub' }, '一条心跳：B站值班（QQ 观察器已于 2026-11-22 下线）。记忆的去设置页「记忆设置」看。每 30 秒自动刷新。'),
         ),
         error ? h('div', { className: 'pmb-err' }, error) : null,
         h('div', { className: 'pmb-actions' },
           h('button', { className: 'pmb-btn', disabled: busy, onClick: () => load() }, busy ? '读取中…' : '刷新'),
           data ? h('span', { className: 'pmb-sub' }, '更新于 ' + fmtLocal(data.at)) : null,
         ),
-        card('QQ 观察器', [
-          ['今日额度', (quota.sent || 0) + ' / ' + (quota.max || '-')],
-          ['观察器 pid', qq.watcherPid || '（无）'],
-          ['最近扫描', qq.lastScan ? String(qq.lastScan).slice(0, 90) : '（暂无）'],
-          // 开机自启那一行以前把 boot.log 整条怼进来（含暂停原因长句），面板被撑开还容易被误读；
-          // 现在只留「时间 + 前 28 字」摘要，完整内容去 ~/.dsh/qq-watch/boot.log 看。
-          ['开机自启', qq.lastBoot ? (String(qq.lastBoot).length > 34 ? String(qq.lastBoot).slice(0, 34) + '…' : String(qq.lastBoot)) : '（暂无）'],
-        ], (qq.alert ? ('⚠️ 有未清告警：' + qq.alert.ago + '，连续失败 ' + qq.alert.failures + ' 次') : '无未清告警') + ' ｜ 日志 ~/.dsh/qq-watch/'),
         card('B站值班', [
           ['配置', bili.configured ? '已配置' : '未配置'],
           ['最近报告', bili.lastReport ? (bili.lastReport.file + '（' + bili.lastReport.ago + '）') : '（还没跑过）'],
@@ -1881,21 +1896,27 @@ window.__ModuleLoader__.load({
 
         // v0.49.x（2026-11-21 丹阳定）：插件更新并进「记忆设置」的第五个 tab，不再单独占侧栏一行
 
-        // 值班台：侧栏面板行（sidebar.panellist 才进侧栏列表、才有固定状态）
-        slots.inject('sidebar.panellist', () => slots.register(
-          { name: 'sidebar.panellist', id: 'puppet-duty-board', order: 40, label: '值班台' },
-          DutyBoardIcon,
-        ))
-        // 「更多」菜单里的入口，行样式用宿主原语
-        slots.inject('sidebar.panellist.actions', () => slots.register(
-          { name: 'sidebar.panellist.actions', id: 'puppet-duty-board.actions', order: 40, label: '值班台' },
-          DutyBoardMenuRow,
-        ))
-        // 面板本体：main 是 keyed slot，key 必须与上面 id 一致
-        slots.inject('main', () => slots.register(
-          { name: 'main', key: 'puppet-duty-board' },
-          DutyBoardPanel,
-        ))
+        // 值班台是同一包里的独立组件（dsh-puppet-memory/duty）。
+        // 组件被关掉时 /dsh-puppet-memory-duty 根本不存在，所以先探一次再注册：
+        // 探不到就一行都不出现（侧栏行、更多菜单、主面板都不注册）。
+        dutyAvailable().then((on) => {
+          if (!on) return
+          // 侧栏面板行（sidebar.panellist 才进侧栏列表、才有固定状态）
+          slots.inject('sidebar.panellist', () => slots.register(
+            { name: 'sidebar.panellist', id: 'puppet-duty-board', order: 40, label: '值班台' },
+            DutyBoardIcon,
+          ))
+          // 「更多」菜单里的入口，行样式用宿主原语
+          slots.inject('sidebar.panellist.actions', () => slots.register(
+            { name: 'sidebar.panellist.actions', id: 'puppet-duty-board.actions', order: 40, label: '值班台' },
+            DutyBoardMenuRow,
+          ))
+          // 面板本体：main 是 keyed slot，key 必须与上面 id 一致
+          slots.inject('main', () => slots.register(
+            { name: 'main', key: 'puppet-duty-board' },
+            DutyBoardPanel,
+          ))
+        })
       })
     }
 
