@@ -60,6 +60,19 @@ ok("点不回原文进线索", String(entry.clues || "").includes("猜的"), Str
 const again = await mod.runAutoSummary({ sessionId: "s-rebuild", reason: "manual", force: true, caller });
 ok("没有新回合就不重摘", again.ok === false && again.skipped === "too-few-turns", again.message);
 
+
+// 只返回线索：不能写出空正文摘要，也不能把回合计成已覆盖
+const clueTurns = [0, 1].map((i) => ({
+  kind: "turn", ts: new Date(now - (2 - i) * 1000).toISOString(), session: "s-clue",
+  user: "线索轮" + i, assistant: "答" + i, hash: ("clue" + i).padEnd(16, "0"),
+}));
+fs.appendFileSync(diaryFile, clueTurns.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+const clueCaller = async () => ({ text: "线索（未核）：只有一条猜测" });
+const clueRes = await mod.runAutoSummary({ sessionId: "s-clue", reason: "manual", force: true, caller: clueCaller });
+ok("只返回线索不写摘要", clueRes.ok === false && clueRes.skipped === "empty", JSON.stringify(clueRes));
+const clueRows = fs.readFileSync(diaryFile, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l)).filter((r) => r.session === "s-clue" && r.kind === "auto-summary");
+ok("只返回线索时零落盘", clueRows.length === 0, String(clueRows.length));
+
 console.log((fails.length ? "✗ " : "✓ ") + `auto-summary-rebuild: ${pass} 通过，${fails.length} 失败`);
 for (const f of fails) console.log("  ✗ " + f);
 if (fails.length) process.exit(1);

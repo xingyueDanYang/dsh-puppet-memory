@@ -10409,7 +10409,7 @@ function writeCompactionDiary(sessionId, record = {}) {
   let before = null;
   let scanOk = true;
   try {
-    for (const f of dirJsonl(PATHS.diaryDir)) {
+    for (const f of dirJsonl(PATHS.diaryDir).sort()) {
       for (const row of readJsonl(f)) {
         if (!row) continue;
         if (row.kind === "compaction" && String(row.session) === sid) nth += 1;
@@ -10418,6 +10418,9 @@ function writeCompactionDiary(sessionId, record = {}) {
     }
   } catch (err) {
     scanOk = false;
+    nth = 0;
+    before = null;
+    turnsBefore = 0;
     try { diag(`压缩日记统计失败（${sid}）：${err?.message || err}`); } catch {}
   }
   if (scanOk) nth += 1;
@@ -10725,33 +10728,25 @@ function parseSummaryText(raw, maxChars) {
   if (!text) return "";
   text = text.replace(/^```[a-zA-Z]*\s*/, "").replace(/```\s*$/, "").trim();
   text = text.replace(/^【自动摘要】\s*/, "");
-  // 2026-12-10：只在线索段前保留换行——「线索（未核）」要和事实分开，其余仍按旧口径压成空格。
-  {
-    const CLUE = "线索（未核）";
-    const at = text.indexOf(CLUE);
-    if (at >= 0) {
-      const head = text.slice(0, at).replace(/\s*\n\s*/g, " ").trim();
-      const tail = text.slice(at).replace(/[ \t]+/g, " ").trim();
-      text = head ? head + "\n" + tail : tail;
-    } else {
-      text = text.replace(/\s*\n\s*/g, " ").trim();
-    }
-  }
-  if (!text) return "";
+  // 2026-12-10：线索段只保留在尾段；截断只作用于正文，别把线索整段截掉。
+  const CLUE_RE = /(?:^|\n)\s*线索（未核）[：:]/;
+  const m = CLUE_RE.exec(text);
+  const tailText = m ? text.slice(m.index).replace(/^\s*线索（未核）[：:]\s*/, "").replace(/[ \t]+/g, " ").trim().slice(0, 600) : "";
+  let headText = (m ? text.slice(0, m.index) : text).replace(/\s*\n\s*/g, " ").trim();
   const limit = Math.max(120, Number(maxChars) || 400);
-  if (text.length > limit) {
-    const cut = text.slice(0, limit);
+  if (headText.length > limit) {
+    const cut = headText.slice(0, limit);
     const stop = Math.max(cut.lastIndexOf("。"), cut.lastIndexOf("；"), cut.lastIndexOf("，"));
     if (stop > limit * 0.6) {
-      text = cut.slice(0, stop + 1);
+      headText = cut.slice(0, stop + 1);
     } else {
-      // 没找到句读：别把英文词/配置项名切断，宁可退到最后一个空格或中文断点
       let cut2 = cut.replace(/[A-Za-z0-9._:/\\-]+$/, "").trim();
       if (cut2.length < limit * 0.5) cut2 = cut;
-      text = `${cut2.replace(/[，,；;：:\s]+$/, "")}…`;
+      headText = `${cut2.replace(/[，,；;：:\s]+$/, "")}…`;
     }
   }
-  return text;
+  if (tailText) return headText ? headText + "\n线索（未核）：" + tailText : "线索（未核）：" + tailText;
+  return headText;
 }
 
 function buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns, windowTurns, anchors }) {
@@ -10766,14 +10761,16 @@ function buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns, windowTurn
   const seqFrom = seqs.length ? Math.min(...seqs) : null;
   const seqTo = seqs.length ? Math.max(...seqs) : null;
   // 2026-12-10：线索段只进 clues，不留在正文（它是「未核」，不能混进事实）。
-  let head = `${AUTO_SUMMARY_PREFIX}${body}`;
+  let headBody = String(body || "").trim();
   let clues = "";
-  const clueIdx = head.search(/线索（未核）[：:]/);
-  if (clueIdx >= 0) {
-    clues = head.slice(clueIdx).replace(/^线索（未核）[：:]\s*/, "").trim().slice(0, 600);
-    head = head.slice(0, clueIdx).trim();
+  const clueRe = /(?:^|\n)\s*线索（未核）[：:]/;
+  const cm = clueRe.exec(headBody) || /^\s*线索（未核）[：:]/.exec(headBody);
+  if (cm) {
+    clues = headBody.slice(cm.index).replace(/^\s*线索（未核）[：:]\s*/, "").trim().slice(0, 600);
+    headBody = headBody.slice(0, cm.index).trim();
   }
-  const text = head;
+  if (!headBody) return null;
+  const text = `${AUTO_SUMMARY_PREFIX}${headBody}`;
   const hash = sha1(`${AUTO_SUMMARY_PREFIX}${sessionId}|${from}|${to}|${text}`).slice(0, 16);
   return {
     kind: "auto-summary",
@@ -10899,14 +10896,23 @@ async function runAutoSummary(options = {}) {
 
   const cwd = options.cwd || covered[covered.length - 1]?.cwd || "";
   const entry = buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns: covered, windowTurns, anchors });
-  appendJsonl(path.join(PATHS.diaryDir, `${monthKey()}.jsonl`), entry);
-  appendJsonl(PATHS.guide, {
-    ts: entry.ts,
-    kind: "auto-summary",
-    hash: entry.hash,
-    keywords: entry.keywords,
-    file: `behavior/diary/${monthKey()}.jsonl`,
-  });
+  if (!entry) {
+    diag(`自动摘要只有线索、没有正文（${reason}，session=${sessionId}）`);
+    return { ok: false, skipped: "empty", message: "模型只返回了线索，没有摘要正文" };
+  }
+  try {
+    appendJsonl(path.join(PATHS.diaryDir, `${monthKey()}.jsonl`), entry);
+    appendJsonl(PATHS.guide, {
+      ts: entry.ts,
+      kind: "auto-summary",
+      hash: entry.hash,
+      keywords: entry.keywords,
+      file: `behavior/diary/${monthKey()}.jsonl`,
+    });
+  } catch (err) {
+    diag(`自动摘要落盘失败（${reason}，session=${sessionId}）：${err?.message || err}`);
+    return { ok: false, skipped: "io-error", message: "自动摘要写盘失败，未记覆盖" };
+  }
   diag(`自动摘要写入：${entry.hash} session=${sessionId} 覆盖${covered.length}回合 reason=${reason}`);
   noteAutoSummary(sessionId, covered.length, entry.hash);
   pruneAutoSummaries(opts.maxEntries);
