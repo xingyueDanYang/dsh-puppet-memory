@@ -42,6 +42,7 @@ try {
   // ---- 1. 显式关掉 fullText：只存短字段（2026-12-04 起默认改开，这里显式关）----
   const cfg0 = loadConfig();
   ok("默认 diary.fullText=true", cfg0.diary?.fullText === true, JSON.stringify(cfg0.diary));
+  ok("默认 diary.maxChars=200000", cfg0.diary?.maxChars === 200000, String(cfg0.diary?.maxChars));
   setConfig({ diary: { fullText: false } });
 
   writeTurnDiary(agent, events);
@@ -81,6 +82,13 @@ try {
   writeTurnDiary(agent, events);
   const r4 = tailRows(1)[0];
   ok("maxChars 限制了 userFull 长度（≤301）", String(r4.userFull || "").length <= 301 && String(r4.userFull).endsWith("…"), String(String(r4.userFull || "").length));
+
+  // ---- 6. maxChars=0：不截断（丹阳 2026-12-10：2 万字太少；C 端记忆能装 40 万字以上）----
+  setConfig({ diary: { fullText: true, maxChars: 0 } });
+  writeTurnDiary(agent, events);
+  const r5 = tailRows(1)[0];
+  ok("maxChars=0 时 userFull 不截断", String(r5.userFull || "") === LONG_USER, String(String(r5.userFull || "").length));
+  ok("maxChars=0 时 assistantFull 不截断", String(r5.assistantFull || "") === LONG_ASSIST, String(String(r5.assistantFull || "").length));
 
   console.log(fails.length ? `FAIL ${fails.length}/${pass + fails.length}` : `PASS ${pass}`);
   if (fails.length) {

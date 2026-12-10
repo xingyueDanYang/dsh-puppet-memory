@@ -206,3 +206,4 @@
 | A-112 | 用户背景散在日记里，每次重新拼 | 〔数据〕 | `behavior/user-background.md`：长期观察聚合，注入只读展示段，原文留文件 | `test/user-background.mjs`；注入出现【用户背景】 | 删文件/关开关 |
 | A-113 | 随口提到的人给整张卡、本人说话反而只给一句 | 〔默认〕 | `memory_people` 名片 + 亲疏 close/know；mention 一句、speaker 整卡 | `test/people.mjs` | `people.enabled=false` |
 | A-114 | 换个写法就搜不到（繁体/全角/别名） | 〔默认〕 | 词形归一（NFKC+繁简+大小写）+ 按文件的写法表 `deep/lexicon/*.jsonl` + 两段式扩展（×0.85、标「写法匹配」） | `test/lexicon.mjs` 17 项、`test/lexicon-search.mjs` 10 项 | 删 `deep/lexicon/` 即只剩折叠 |
+| A-137 | B-108「SQLite 用于小、临时、查得勤的派生数据」在 2026-12-08 被放弃：实测 asOf 下 SQLite 与 JSONL 全量扫的结果/计数对不上（生日 7 条 vs 2 条），预热后还慢一倍多 | 〔无〕（只归档口径，不动代码） | 从 `验收-B测-待办.md` 删掉该行、在本目录留档；结论固定为检索只走 JSONL 全量扫，不再评估 SQLite | `grep -c "B-108" 验收-B测-待办.md` 应为 0；本目录有 A-137 | 删掉本行并把 B-108 行贴回 B 清单（原文在 git 历史与 `.bak-20261210` 里） |

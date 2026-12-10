@@ -1,7 +1,7 @@
 {
   "name": "dsh-puppet-memory",
-  "version": "0.63.0",
-  "description": "木偶记忆：给 DSH 的本地跨会话记忆。三张卡（核心/规则/状态，400/400/300 字）+ 人设骨架 + 关系按人名提示 + 记录册（主词｜副词｜状态）+ 日记与自动摘要 + 会话级屏蔽与删除 + 家目录备份与自检。纯文本、零依赖、MIT。",
+  "version": "0.64.0",
+  "description": "面向 DeepSeek Harness 的本地跨会话记忆：三张卡（核心/规则/状态，600/800/400 字，首轮、每 100 轮、压缩后注入）＋人设骨架＋关系/记录册/日记与自动摘要＋待办与出处＋多人多群可见性＋会话级屏蔽与删除＋备份与自检；纯文本、零依赖、不调向量、数据全在家目录，条目可带按内容哈希落盘的图片与音频。",
   "type": "module",
   "main": "index.js",
   "exports": {
@@ -54,7 +54,6 @@
     "session-pool.js",
     "session-pool-judge.js",
     "knowledge.js",
-    "lorebook.js",
     "hooks.js",
     "layout.js",
     "sessionmem.js",
@@ -70,8 +69,13 @@
     "验收-A测-修补目录.md",
     "self-promote.js",
     "例句-大肥鱼说话.md",
-    "docs/*.md",
-    "验收-B测-待办.md",
+    "docs/三卡注入设计史.md",
+    "docs/人设注入节奏.md",
+    "docs/使用手册.md",
+    "docs/检索与索引设计史.md",
+    "docs/注入设计史.md",
+    "docs/维护与发版.md",
+    "docs/触发钩子对照.md",
     "CHANGELOG.md"
   ],
   "dsh": {

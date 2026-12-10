@@ -1154,7 +1154,9 @@ function defaultConfig() {
     // **短字段照样保留**——注入与检索只读短字段，所以开全文不会让上下文变长。
     // 为什么要这个开关：原文只活在宿主的会话文件里，宿主哪天清理就没了；日记全文是第二份底。
     // 2026-12-04：默认开全文。原文只活在本字段和会话文件里，宿主清理会话后就没了。
-    diary: { fullText: true, maxChars: 8000 },
+    // 2026-12-10 丹阳：日记记全部对话——单回合默认上限 20 万字（C 端记忆都装 40 万字以上），
+    // 设 0 表示不截断；压缩后只看日记就够。
+    diary: { fullText: true, maxChars: 200000 },
     // 自动摘要（v0.11.0）：压缩后 / 会话结束时用模型把本段回合压成一条【自动摘要】。
     // 默认关闭（模型调用要花 token，先手动开验证效果）。只写 diary 层，不进每轮注入。
     autoSummary: {
@@ -1262,6 +1264,15 @@ function loadConfig() {
   merged.backup.work = { ...defaultConfig().backup.work, ...((cfg.backup && cfg.backup.work) || {}) };
   merged.sessions = { ...defaultConfig().sessions, ...(cfg.sessions || {}) };
   merged.autoSummary = { ...defaultConfig().autoSummary, ...(cfg.autoSummary || {}) };
+  // 2026-12-10：diary 以前只做顶层覆盖，旧配置把新默认整个盖掉；改深合并。
+  const diaryDefaults = defaultConfig().diary;
+  merged.diary = { ...diaryDefaults, ...(cfg.diary || {}) };
+  // 旧默认（fullText:false + maxChars:8000）一次性迁到新默认；用户显式改过的值不动。
+  if (cfg.diary && cfg.diary.fullText === false && Number(cfg.diary.maxChars) === 8000 && cfg.diary.fullTextMigrated !== true) {
+    merged.diary.fullText = true;
+    merged.diary.maxChars = diaryDefaults.maxChars;
+    merged.diary.fullTextMigrated = true;
+  }
   merged.facts = { ...defaultConfig().facts, ...(cfg.facts || {}) };
   merged.writeGuard = { ...defaultConfig().writeGuard, ...(cfg.writeGuard || {}) };
   merged.writeGuard.maxChars = { ...defaultConfig().writeGuard.maxChars, ...((cfg.writeGuard && cfg.writeGuard.maxChars) || {}) };
@@ -2465,7 +2476,9 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
   try {
     const recHits = matchRecordHits(String(userText || ""));
     strongRecordRows = recHits.filter((h) => h.attrHit).map((h) => h.row);
-    weakRecordRows = recHits.filter((h) => !h.attrHit).map((h) => h.row);
+    // 2026-12-10 丹阳：推断条目（certainty=未确认 / source=自动抽取）只是候选，不进【链】弱提示，
+    // 只留检索可查（memory_search records 仍能捞到）。起因：一只被猜出来的猫被当成链注入了。
+    weakRecordRows = recHits.filter((h) => !h.attrHit && !h.candidate).map((h) => h.row);
   } catch {}
   const recordLines = strongRecordRows.slice(0, 3).map((r) => `· [记录] ${formatRecordRow(r)}`);
   // 2026-12-04：只命中主词的记录不再只报数量，直接把该主词的链带出来（最多 4 条）
@@ -5301,6 +5314,11 @@ function ingestCompactionEvent(ev, sessionId) {
   const summary = compactionPending.get(id) || {};
   compactionPending.delete(id);
   const data = ev.data || {};
+  const shadowedSeqs = Array.isArray(summary.shadowedSeqs)
+    ? summary.shadowedSeqs.map((n) => Number(n)).filter((n) => Number.isFinite(n))
+    : [];
+  const seqFrom = shadowedSeqs.length ? Math.min(...shadowedSeqs) : null;
+  const seqTo = shadowedSeqs.length ? Math.max(...shadowedSeqs) : null;
   const record = {
     id,
     at: new Date(Number(ev.time) || Date.now()).toISOString(),
@@ -5314,6 +5332,7 @@ function ingestCompactionEvent(ev, sessionId) {
     maxTokens: Number(summary.maxTokens) || 0,
     inputTokens: Number(summary.usage?.inputTokens) || 0,
     outputTokens: Number(summary.usage?.outputTokens) || 0,
+    ...(seqFrom !== null && seqTo !== null ? { seqFrom, seqTo, where: `${String(sessionId || "")}#${seqFrom}-${seqTo}` } : {}),
   };
   appendCompactionRecord(record);
   // v0.49.0：压缩后归档本会话的「非工作原文」，我整理约定书签时只读这个文件。
@@ -7972,7 +7991,7 @@ function isVideoLikeText(text) {
 function entryProvenance(entry, idx) {
   const tags = [];
   const src = String(entry?.source || "").trim();
-  if (src) {
+  if (src && src !== NO_SOURCE) {
     const q = quoteLabel(entry?.quote);
     tags.push(`〔${isVideoLikeText(src) ? "▶视频出处" : "出处"}：${src}${q ? ` · ${q}` : ""}〕`);
   }
@@ -8031,7 +8050,7 @@ function addSource(args) {
 function autoRegisterSources(entry, refs) {
   if (!refs?.length) return 0;
   const src = String(entry?.source || "").trim();
-  if (!src) return 0;
+  if (!src || src === NO_SOURCE) return 0;
   const parsed = parseSourceString(src);
   if (!parsed.author && !parsed.id) return 0;
   let added = 0;
@@ -9342,7 +9361,7 @@ function matchRecordHits(text, map) {
     // 自动抽取的条目只是候选：永远降级，让模型回原文核对，别当既成事实往正文里塞。
     const candidate = String(r.certainty || "") === "未确认" || String(r.source || "") === "自动抽取";
     const demote = candidate || (selfAsk && layer !== "self");
-    out.push({ row: r, subHit: true, attrHit: Boolean(attrHit) && !demote });
+    out.push({ row: r, subHit: true, attrHit: Boolean(attrHit) && !demote, candidate });
   }
   return out;
 }
@@ -9945,6 +9964,13 @@ function wikiPagesOf(subject) {
   return readJsonl(PATHS.wiki).filter((r) => r && r.kind === "wiki" && (!name || r.subject === name));
 }
 
+// 2026-12-10 丹阳：写入时没有出处，就显式标成「无出处（自述）」，不再留空冒充有出处。
+const NO_SOURCE = "无出处（自述）";
+function sourceOrSelf(raw) {
+  const s = String(raw || "").trim();
+  return s || NO_SOURCE;
+}
+
 function writeMemory(args) {
   const a = args || {};
   // 工作日志是独立模式：给了 worklog 就只记日志，不写任何记忆层（2026-11-25 丹阳定）
@@ -10067,7 +10093,7 @@ function writeMemoryCore(args) {
     const hash = sha1(`${keyword}|${meaning}`).slice(0, 16);
     const { tags, note: tagsNote } = checkedTags(args.tags);
     const relTools = clampToolsList(args.tools);
-    const entry = { kind: "relation", ts, keyword, meaning, links: String(args.links || ""), source: String(args.source || ""), ...(sourceKind ? { source_kind: sourceKind } : {}), ...(relTools.length ? { tools: relTools } : {}), useCount: 0, hash };
+    const entry = { kind: "relation", ts, keyword, meaning, links: String(args.links || ""), source: sourceOrSelf(args.source), ...(sourceKind ? { source_kind: sourceKind } : {}), ...(relTools.length ? { tools: relTools } : {}), useCount: 0, hash };
     // 2026-11-23：带日期的「约定/欠账」加一次判定——够格才挂 due，到点播报原话。
     // 判据在 promise-due.js（日期 + 约定动作 + 具体对象，三条同时满足），宁可漏判不乱提醒。
     const promiseDue = judgePromiseDue(`${meaning} ${String(args.note || "")}`, Date.now());
@@ -10095,7 +10121,7 @@ function writeMemoryCore(args) {
       if (!entry.images && old.images) entry.images = old.images;
       if (!entry.audios && old.audios) entry.audios = old.audios;
       if (!entry.links && old.links) entry.links = old.links;
-      if (!entry.source && old.source) entry.source = old.source;
+      if (!String(args.source || "").trim() && old.source) entry.source = old.source;
       if (!entry.quote && old.quote) entry.quote = old.quote;
       if (!entry.state && old.state) entry.state = old.state;
       if (!entry.proof && old.proof) entry.proof = old.proof;
@@ -10134,7 +10160,7 @@ function writeMemoryCore(args) {
     const entry = { kind: "user", ts, keyword, text, ...(sourceKind ? { source_kind: sourceKind } : {}), hash };
     if (aliases.length) entry.aliases = aliases;
     markState(entry);
-    const userSource = String(args.source || "").trim();
+    const userSource = sourceOrSelf(args.source);
     if (userSource) entry.source = userSource;
     if (quote) entry.quote = quote;
     if (tags.length) entry.tags = tags;
@@ -10145,7 +10171,7 @@ function writeMemoryCore(args) {
     if (at >= 0) {
       const old = rows[at];
       if (!userNote && old.note) entry.note = old.note;
-      if (!entry.source && old.source) entry.source = old.source;
+      if (!String(args.source || "").trim() && old.source) entry.source = old.source;
       if (!entry.quote && old.quote) entry.quote = old.quote;
       if (!entry.state && old.state) entry.state = old.state;
       if (!entry.proof && old.proof) entry.proof = old.proof;
@@ -10177,7 +10203,7 @@ function writeMemoryCore(args) {
     const entry = { kind: "memo", ts, text, ...(sourceKind ? { source_kind: sourceKind } : {}), hash: sha1(text).slice(0, 16) };
     if (aliases.length) entry.aliases = aliases;
     markState(entry);
-    const memoSource = String(args.source || "").trim();
+    const memoSource = sourceOrSelf(args.source);
     if (memoSource) entry.source = memoSource;
     if (quote) entry.quote = quote;
     if (tags.length) entry.tags = cleanTags(tags);
@@ -10214,7 +10240,7 @@ function writeMemoryCore(args) {
     const entry = { kind: "note", ts, text, keywords: keywordsOf(text), ...(sourceKind ? { source_kind: sourceKind } : {}), ...(noteTools.length ? { tools: noteTools } : {}), hash: sha1(text).slice(0, 16) };
     if (aliases.length) entry.aliases = aliases;
     markState(entry);
-    const noteSource = String(args.source || "").trim();
+    const noteSource = sourceOrSelf(args.source);
     if (noteSource) entry.source = noteSource;
     if (quote) entry.quote = quote;
     if (tags.length) entry.tags = cleanTags(tags);
@@ -10260,7 +10286,7 @@ function writeMemoryCore(args) {
     }
     const hash = sha1(`${keyword}|${meaning}`).slice(0, 16);
     const { tags, note: tagsNote } = checkedTags(args.tags);
-    const entry = { kind: "saying", ts, keyword, meaning, source: String(args.source || ""), links: String(args.links || ""), ...(sourceKind ? { source_kind: sourceKind } : {}), useCount: 0, hash };
+    const entry = { kind: "saying", ts, keyword, meaning, source: sourceOrSelf(args.source), links: String(args.links || ""), ...(sourceKind ? { source_kind: sourceKind } : {}), useCount: 0, hash };
     if (aliases.length) entry.aliases = aliases;
     markState(entry);
     if (quote) entry.quote = quote;
@@ -10283,7 +10309,7 @@ function writeMemoryCore(args) {
       if (!entry.images && old.images) entry.images = old.images;
       if (!entry.audios && old.audios) entry.audios = old.audios;
       if (!entry.links && old.links) entry.links = old.links;
-      if (!entry.source && old.source) entry.source = old.source;
+      if (!String(args.source || "").trim() && old.source) entry.source = old.source;
       if (!entry.quote && old.quote) entry.quote = old.quote;
       if (!entry.state && old.state) entry.state = old.state;
       if (!entry.proof && old.proof) entry.proof = old.proof;
@@ -10372,6 +10398,62 @@ function writeMemoryCore(args) {
   return `未知 layer：${layer}（可选 relation/note/saying/persona/diary）`;
 }
 
+// 2026-12-10 丹阳：压缩提示也记进日记——多次压缩后只翻日记就能接上，不用回会话文件。
+// 一条压缩一行（kind=compaction），带本会话第几次、压掉多少条、当时的提示原文。
+function writeCompactionDiary(sessionId, record = {}) {
+  const sid = String(sessionId || record.session || "");
+  try { if (!isEnabledForSession(loadConfig(), sid)) return null; } catch {}
+  const file = path.join(PATHS.diaryDir, `${monthKey()}.jsonl`);
+  let nth = 0;
+  let turnsBefore = 0;
+  let before = null;
+  let scanOk = true;
+  try {
+    for (const f of dirJsonl(PATHS.diaryDir)) {
+      for (const row of readJsonl(f)) {
+        if (!row) continue;
+        if (row.kind === "compaction" && String(row.session) === sid) nth += 1;
+        if (row.kind === "turn" && String(row.session) === sid) { turnsBefore += 1; before = row; }
+      }
+    }
+  } catch (err) {
+    scanOk = false;
+    try { diag(`压缩日记统计失败（${sid}）：${err?.message || err}`); } catch {}
+  }
+  if (scanOk) nth += 1;
+  const ts = record.at || nowISO();
+  const items = Number(record.items) || 0;
+  const saved = Number(record.savedTokens) || 0;
+  const jump = record.seqTo
+    ? `memory_recall(session="${sid}"${record.seqFrom !== undefined ? `, seqFrom=${record.seqFrom}` : ""}, seqTo=${record.seqTo})`
+    : "";
+  const text = [
+    `${nth > 0 ? `【本会话第 ${nth} 次压缩】` : "【上下文被压缩】"}${items ? `压掉约 ${items} 条` : "上下文被压缩"}${saved ? `，省 ${saved} tokens` : ""}。`,
+    "原文里的细节（数字、名字、地点、约定、谁说了什么）可能只剩摘要：要用的先核对原文，长期要用的现在就记下来。",
+    ...(nth > 0 ? [`—— 第 ${nth} 次压缩分界：这条之前的日记是压缩前的记录；此后发生在「只剩摘要」的上下文里。${jump ? `回原文：${jump}。` : ""}${before?.hash ? `压缩前最后一条日记：#${before.hash}。` : ""} ——`] : []),
+  ].join("\n");
+  const entry = {
+    kind: "compaction",
+    ts,
+    session: sid,
+    ...(record.id ? { compactionId: String(record.id) } : {}),
+    ...(nth > 0 ? { nth } : {}),
+    items,
+    savedTokens: saved,
+    trigger: record.trigger || "",
+    provider: record.provider || "",
+    model: record.model || "",
+    turnsBefore,
+    ...(before?.hash ? { beforeHash: String(before.hash), beforeTs: String(before.ts || "") } : {}),
+    ...(record.seqFrom !== undefined && record.seqTo !== undefined ? { seqFrom: record.seqFrom, seqTo: record.seqTo, where: record.where || `${sid}#${record.seqFrom}-${record.seqTo}` } : {}),
+    text,
+    hash: sha1(`compaction|${sid}|${record.id || ts}`).slice(0, 16),
+  };
+  appendJsonl(file, entry);
+  appendJsonl(PATHS.guide, { ts, kind: "compaction", hash: entry.hash, keywords: keywordsOf(text), file: `behavior/diary/${monthKey()}.jsonl` });
+  return entry;
+}
+
 function writeTurnDiary(agent, events) {
   const session = agent?.session;
   const sessionId = session?.header?.id || "unknown";
@@ -10426,17 +10508,15 @@ function writeTurnDiary(agent, events) {
   // 上下文体积不受影响（有测试盯着这条）。
   try {
     const dcfg = loadConfig()?.diary || {};
-    // v0.42.2（丹阳 2026-11-12）：干活的回合不留全文——带工具调用的 turn 只存 240 字摘要 + 工具名，
-    // 想复现过程就按门牌 seqFrom/seqTo 回原文。聊天回合照旧（fullText 开着就存全文）。
-    // 想反悔：config.diary.fullTextSkipTools = false。
-    // 2026-12-04：长回复即使带工具也存全文——实验结论/排查结果都是「带工具的回合」，
-    // 按「有没有工具」一刀切会把结论切掉（实测丢过一整段三组实验的结论）。
-    const longReply = String(turn.assistant || "").length > 600;
-    const skipTools = dcfg.fullTextSkipTools !== false && !longReply && Array.isArray(turn.tools) && turn.tools.length > 0;
-    if (dcfg.fullText && !skipTools) {
-      const max = Math.max(240, Math.min(20000, Number(dcfg.maxChars) || 8000));
-      if (turn.user.length > 400) diaryEntry.userFull = clip(turn.user, max);
-      if (turn.assistant.length > 400) diaryEntry.assistantFull = clip(turn.assistant, max);
+    // v0.42.2 的「干活回合不留全文」已在 2026-12-10 取消（丹阳：日记要能当全部对话用）：
+    // 带工具的回合也一律存全文；config.diary.fullTextSkipTools 不再生效。
+    if (dcfg.fullText) {
+      // maxChars=0 = 不截断（丹阳 2026-12-10：2 万字太少）；上限 200 万防呆。
+      const rawMax = Number(dcfg.maxChars);
+      const max = rawMax === 0 ? 0 : Math.max(240, Math.min(2000000, rawMax || 200000));
+      const clipFull = (s) => (max ? clip(s, max) : String(s));
+      if (turn.user.length > 400) diaryEntry.userFull = clipFull(turn.user);
+      if (turn.assistant.length > 400) diaryEntry.assistantFull = clipFull(turn.assistant);
     }
   } catch {
     /* 配置读不到就按默认（不存全文） */
@@ -10471,6 +10551,7 @@ function writeTurnDiary(agent, events) {
 // 触发：① 上下文被压缩后 ② 会话结束 ③ memory_control action=summarize 手动
 // 红线：
 //   1) 只写 behavior/diary 的 kind:"auto-summary"，绝不进 relation/user（那两层每轮注入，会被挤爆）
+//   1.5) 2026-12-10：不在旧摘要上叠压，每次从原始 turn 重建；带门牌 anchors，点不回原文的只当线索。
 //   2) 不复制原始会话文件：输入只用已有的 turn 日记
 //   3) 幂等：coverHashes 记录已覆盖的 turn hash，同一回合不会被摘两次
 //   4) 失败静默（diag 记一行），绝不阻塞 turn-stopping / disposed / 压缩流程
@@ -10504,6 +10585,60 @@ function pendingTurns(sessionId) {
   }
   turns.sort((a, b) => String(a.ts || "").localeCompare(String(b.ts || "")));
   return turns.filter((t) => !covered.has(String(t.hash)));
+}
+
+// 2026-12-10 丹阳：摘要不在旧摘要上叠压——每次从原始 turn 重建；这里取本会话全部原始回合。
+function sessionTurns(sessionId) {
+  const turns = [];
+  for (const file of dirJsonl(PATHS.diaryDir)) {
+    for (const entry of readJsonl(file)) {
+      if (entry && entry.kind === "turn" && entry.session === sessionId && entry.hash) turns.push(entry);
+    }
+  }
+  turns.sort((a, b) => String(a.ts || "").localeCompare(String(b.ts || "")));
+  return turns;
+}
+
+// 从最新往回装到 maxChars：窗口里含已摘要过的旧回合，给模型重建链条用。
+function summaryWindowOf(turns, maxChars) {
+  const picked = [];
+  let size = 0;
+  for (let i = turns.length - 1; i >= 0; i -= 1) {
+    const t = turns[i];
+    const cost = 60 + clip(t.user, 400).length + clip(t.assistant, 400).length;
+    if (size + cost > maxChars && picked.length) break;
+    picked.push(t);
+    size += cost;
+  }
+  return picked.reverse();
+}
+
+// 2026-12-10 丹阳：常言也能给短语做翻译。单字词（如「行」）不能撞进「进行/行业」——
+// 要求前后不是汉字；多字词照旧按子串匹配。
+function sayingMatches(userText, keyword) {
+  const text = String(userText || "");
+  const kw = String(keyword || "");
+  if (!kw) return false;
+  if (!/^[\u4e00-\u9fff]$/.test(kw)) return text.includes(kw);
+  try {
+    const esc = kw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    return new RegExp(`(^|[^\u4e00-\u9fff])${esc}(?=$|[^\u4e00-\u9fff])`).test(text);
+  } catch {
+    return text.includes(kw);
+  }
+}
+
+// 带编号的输入：每条事实可回指（[n]）→ anchors[n] 的门牌/哈希，点不回原文的只能当线索。
+function summaryInputAnchored(turns) {
+  const lines = [];
+  const anchors = [];
+  turns.forEach((t, i) => {
+    const n = i + 1;
+    const tag = [t.ts || "", t.where || ""].filter(Boolean).join(" ");
+    lines.push(`- [${n}] ${tag ? `[${tag}] ` : ""}用户：${clip(t.user, 400)}\n  我：${clip(t.assistant, 400)}`);
+    anchors.push({ n, hash: String(t.hash || ""), where: String(t.where || ""), ts: String(t.ts || "") });
+  });
+  return { lines, anchors };
 }
 
 // 把 turn 日记拼成摘要输入：从最新往回取，装到 maxChars 为止（模型看最近的事更有用）
@@ -10572,11 +10707,13 @@ function buildSummaryPrompt(lines, maxOutputChars, opts = {}) {
     "1. 只写事实：会话主题、用户的要求/偏好/决定、我做过的动作与结论、未完成的待办；",
     "2. 保留关键专有名词（文件名、插件名、BV号、配置项、数值），方便以后检索；",
     "3. 不要客套话，不要逐条复述对话，不要编造缺失信息，缺失就省略；",
-    "4. 输出两段，中文，直接给正文（不要标题、编号、代码块、英文，也不要先写「用户希望我…」这类对自己任务的描述）：",
+    "4. 输出两段，中文，直接给正文（不要标题、列表编号（引用（[n]）除外）、代码块、英文，也不要先写「用户希望我…」这类对自己任务的描述）：",
     "   第一段：一行「依据：」＋不超过 60 字，写清这回合的判断/取舍为什么这么定；这回合没有判断就写「依据：无」。",
     `   第二段：事实摘要，一段话，不超过 ${Math.max(120, limit - 80)} 字。`,
     `5. 【摘要口径】${styleLine}`,
     "6. 【依据】是给以后补充缺失信息用的——资料零碎时，它补上「为什么」；不要用它复述事实，也不许硬凑。",
+    "7. 每条事实句末尾用（[n]）标出处，n 是下面回合记录的编号；一句话只用对得上的编号。",
+    "8. 对不上任何一条记录的内容，放在最后一段写「线索（未核）：…」，不要混进事实段落——没有出处的只能当线索，不能当依据。",
     "",
     "回合记录：",
     ...lines,
@@ -10588,7 +10725,18 @@ function parseSummaryText(raw, maxChars) {
   if (!text) return "";
   text = text.replace(/^```[a-zA-Z]*\s*/, "").replace(/```\s*$/, "").trim();
   text = text.replace(/^【自动摘要】\s*/, "");
-  text = text.replace(/\s*\n\s*/g, " ").trim();
+  // 2026-12-10：只在线索段前保留换行——「线索（未核）」要和事实分开，其余仍按旧口径压成空格。
+  {
+    const CLUE = "线索（未核）";
+    const at = text.indexOf(CLUE);
+    if (at >= 0) {
+      const head = text.slice(0, at).replace(/\s*\n\s*/g, " ").trim();
+      const tail = text.slice(at).replace(/[ \t]+/g, " ").trim();
+      text = head ? head + "\n" + tail : tail;
+    } else {
+      text = text.replace(/\s*\n\s*/g, " ").trim();
+    }
+  }
   if (!text) return "";
   const limit = Math.max(120, Number(maxChars) || 400);
   if (text.length > limit) {
@@ -10606,11 +10754,26 @@ function parseSummaryText(raw, maxChars) {
   return text;
 }
 
-function buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns }) {
+function buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns, windowTurns, anchors }) {
   const ts = nowISO();
-  const from = turns[0]?.ts || ts;
-  const to = turns[turns.length - 1]?.ts || ts;
-  const text = `${AUTO_SUMMARY_PREFIX}${body}`;
+  const win = Array.isArray(windowTurns) && windowTurns.length ? windowTurns : turns;
+  const from = win[0]?.ts || ts;
+  const to = win[win.length - 1]?.ts || ts;
+  const seqs = [];
+  for (const t of win) {
+    for (const n of [Number(t.seqFrom), Number(t.seqTo)]) if (Number.isFinite(n)) seqs.push(n);
+  }
+  const seqFrom = seqs.length ? Math.min(...seqs) : null;
+  const seqTo = seqs.length ? Math.max(...seqs) : null;
+  // 2026-12-10：线索段只进 clues，不留在正文（它是「未核」，不能混进事实）。
+  let head = `${AUTO_SUMMARY_PREFIX}${body}`;
+  let clues = "";
+  const clueIdx = head.search(/线索（未核）[：:]/);
+  if (clueIdx >= 0) {
+    clues = head.slice(clueIdx).replace(/^线索（未核）[：:]\s*/, "").trim().slice(0, 600);
+    head = head.slice(0, clueIdx).trim();
+  }
+  const text = head;
   const hash = sha1(`${AUTO_SUMMARY_PREFIX}${sessionId}|${from}|${to}|${text}`).slice(0, 16);
   return {
     kind: "auto-summary",
@@ -10621,6 +10784,9 @@ function buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns }) {
     from,
     to,
     turns: turns.length,
+    ...(seqFrom !== null && seqTo !== null ? { seqFrom, seqTo, where: `${sessionId}#${seqFrom}-${seqTo}` } : {}),
+    ...(Array.isArray(anchors) && anchors.length ? { anchors: anchors.slice(0, 200) } : {}),
+    ...(clues ? { clues } : {}),
     coveredHashes: turns.map((t) => t.hash).filter(Boolean),
     text,
     keywords: keywordsOf(text),
@@ -10692,17 +10858,23 @@ async function runAutoSummary(options = {}) {
   if (!force && reason === "compaction" && opts.onCompaction === false) return { ok: false, skipped: "disabled", message: "压缩触发已关闭" };
   if (!force && reason === "session-end" && opts.onSessionEnd === false) return { ok: false, skipped: "disabled", message: "会话结束触发已关闭" };
 
-  const turns = pendingTurns(sessionId);
+  const pending = pendingTurns(sessionId);
   const minTurns = Math.max(1, Number(opts.minTurns) || 2);
-  if (turns.length < minTurns) return { ok: false, skipped: "too-few-turns", message: `未摘要回合不足（${turns.length} < ${minTurns}），跳过` };
+  if (pending.length < minTurns) return { ok: false, skipped: "too-few-turns", message: `未摘要回合不足（${pending.length} < ${minTurns}），跳过` };
 
   const caller = typeof options.caller === "function" ? options.caller : autoSummaryCaller;
   if (!caller) return { ok: false, skipped: "no-caller", message: "没有可用的模型调用器" };
 
-  const lines = summaryInputOf(turns, Math.max(1000, Number(opts.maxInputChars) || 8000));
+  // 2026-12-10：从原始 turn 重建（含已摘要过的旧回合），旧摘要文本一律不进输入。
+  const maxInput = Math.max(1000, Number(opts.maxInputChars) || 8000);
+  const allTurns = sessionTurns(sessionId);
+  const windowTurns = summaryWindowOf(allTurns.length ? allTurns : pending, maxInput);
+  const pendingSet = new Set(pending.map((t) => String(t.hash)));
+  const covered = windowTurns.filter((t) => pendingSet.has(String(t.hash)));
+  if (!covered.length) return { ok: false, skipped: "too-few-turns", message: "窗口里没有未摘要的回合" };
+  const { lines, anchors } = summaryInputAnchored(windowTurns);
   if (!lines.length) return { ok: false, skipped: "too-few-turns", message: "没有可用的回合内容" };
-  const covered = turns.slice(turns.length - lines.length);
-  const toolsLine = summaryToolsLineOf(turns);
+  const toolsLine = summaryToolsLineOf(windowTurns);
   if (toolsLine) lines.push(toolsLine);
   const inputChars = lines.join("\n").length;
   const prompt = buildSummaryPrompt(lines, opts.maxOutputChars, { style: opts.style, stylePrompt: opts.stylePrompt, inputChars });
@@ -10726,7 +10898,7 @@ async function runAutoSummary(options = {}) {
   }
 
   const cwd = options.cwd || covered[covered.length - 1]?.cwd || "";
-  const entry = buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns: covered });
+  const entry = buildAutoSummaryEntry({ sessionId, cwd, reason, body, turns: covered, windowTurns, anchors });
   appendJsonl(path.join(PATHS.diaryDir, `${monthKey()}.jsonl`), entry);
   appendJsonl(PATHS.guide, {
     ts: entry.ts,
@@ -11135,9 +11307,32 @@ function fmtHandoff(row, heading) {
   return lines.join("\n")
 }
 
-function sendHandoff(args = {}) {
-  const summary = String(args.summary || "").trim()
-  if (!summary) throw new Error("summary 不能为空：一句话说清「在做什么、做到哪」")
+// 2026-12-10 丹阳：交接直接从日记里截取——日记已经记全部对话，不必再手写一遍。
+function recentDiaryExcerpt(sessionId, limit = 6) {
+  const sid = String(sessionId || "").trim()
+  if (!sid) return ""
+  const rows = []
+  try {
+    for (const f of dirJsonl(PATHS.diaryDir).sort()) {
+      for (const r of readJsonl(f)) if (r && String(r.session) === sid && (r.kind === "turn" || r.kind === "compaction")) rows.push(r)
+    }
+  } catch {}
+  const tail = rows.slice(-Math.max(1, Math.min(20, Number(limit) || 6)))
+  const lines = tail.map((r) => {
+    if (r.kind === "compaction") return `[${r.ts || ""}] ${r.text || "（上下文被压缩）"}`
+    return `[${r.ts || ""}] 用户：${clip(r.user, 300)}\n我：${clip(r.assistant, 300)}`
+  })
+  return clip(lines.join("\n"), 1600)
+}
+
+function sendHandoff(args = {}, opts = {}) {
+  let summary = String(args.summary || "").trim()
+  if (!summary) {
+    const sid = String(opts.sessionId || args.session || "").trim()
+    if (!sid) throw new Error("没有会话 id：summary 不能省（或显式传 session）")
+    summary = recentDiaryExcerpt(sid, Number(args.limit) || 6)
+  }
+  if (!summary) throw new Error("summary 为空，日记里也没取到最近几轮：给一句「在做什么、做到哪」")
   const toArr = (v) => (Array.isArray(v) ? v : v ? [v] : []).map((x) => String(x).trim()).filter(Boolean)
   const row = {
     id: "ho-" + Date.now().toString(36) + "-" + Math.random().toString(36).slice(2, 6),
@@ -11978,7 +12173,7 @@ function apply(ctx) {
               for (const r of readJsonl(PATHS.sayings)) {
                 if (!r || r.voided || r.enabled === false) continue;
                 const kw = String(r.keyword || "");
-                if (!kw || !userText.includes(kw)) continue;
+                if (!kw || !sayingMatches(userText, kw)) continue;
                 if (r.until) {
                   const t = Date.parse(String(r.until));
                   if (Number.isFinite(t) && t < Date.now()) continue; // 过期的常言不再注入
@@ -12022,10 +12217,14 @@ function apply(ctx) {
               const ld = pendingLostDetail.get(sessionId);
               if (ld) {
                 deferSideEffect(() => pendingLostDetail.delete(sessionId));
+                const nthNow = Number(ld.nth) || 0;
+                const jump = Number.isFinite(Number(ld.seqTo))
+                  ? `回原文：memory_recall(session=${sessionId}${Number.isFinite(Number(ld.seqFrom)) ? `, seqFrom=${ld.seqFrom}` : ""}, seqTo=${ld.seqTo})；`
+                  : "";
                 lostDetailText = [
                   "【记忆·压缩提示】",
-                  `上下文刚被压缩（压掉约 ${ld.items || "若干"} 条），原文里的细节已经不在上下文里：数字、名字、地点、约定、谁说了什么，可能只剩摘要。`,
-                  "处理：靠摘要答不出来的不要凭印象补——需要就翻原文；确实长期要用的事实，现在就记下来。",
+                  `${nthNow > 0 ? `本会话第 ${nthNow} 次压缩` : "上下文刚被压缩"}（压掉约 ${ld.items || "若干"} 条），原文里的细节已经不在上下文里：数字、名字、地点、约定、谁说了什么，可能只剩摘要。`,
+                  `处理：${jump}${nthNow > 0 ? `或翻日记里「第 ${nthNow} 次压缩分界」；` : ""}靠摘要答不出来的不要凭印象补，确实长期要用的事实现在就记下来。`,
                 ].join("\n");
               }
             } catch (err) {
@@ -12748,9 +12947,20 @@ function apply(ctx) {
           const r = res.record;
           diag(`压缩记录：${r.id} ${r.trigger === "command" ? "手动 /compact" : "自动"}，压掉 ${r.items} 条 / 省 ${r.savedTokens} tokens（${r.provider || "?"}/${r.model || "?"}）session=${sid}`);
           noteCompaction(sid, 1, r.model ? `官方 compaction 引擎（${r.provider}/${r.model}）` : "官方 compaction 引擎（dsh-compaction-basic）");
-          // 压缩会丢细节：记下这次压掉了多少条，下一轮提醒"要留下的事实现在补"
+          // 压缩会丢细节：记下这次压掉了多少条 + 本会话第几次，下一轮提醒"要留下的事实现在补"
+          let compEntry = null;
+          // 2026-12-10：压缩提示也落日记（kind=compaction），以后只翻日记就能接上
+          try { compEntry = writeCompactionDiary(sid, r); } catch (err) { diag("压缩记日记失败：" + (err?.message || err)); }
           try {
-            pendingLostDetail.set(sid, { at: Date.now(), items: Number(r.items) || 0, saved: Number(r.savedTokens) || 0 });
+            pendingLostDetail.set(sid, {
+              at: Date.now(),
+              items: Number(r.items) || 0,
+              saved: Number(r.savedTokens) || 0,
+              nth: Number(compEntry?.nth) || 0,
+              seqFrom: Number(compEntry?.seqFrom),
+              seqTo: Number(compEntry?.seqTo),
+              where: compEntry?.where || "",
+            });
           } catch {}
           // 2026-12-05 丹阳：「压缩后不用自检了」，完整性交给自我层（指纹+镜像+审计）与三卡节奏。
           // 机制留着但默认关：config.compaction.selfCheck = true 才跑，方便哪天想查一次。
@@ -12826,13 +13036,13 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "写一条长期记忆——不写，下次会话就没有。层：relation=人和关系（最常用，每轮注入）；user=档案；note=笔记；memo=便签；saying=梗/口头禅；persona=人设；diary=日记。梗和口头禅进 saying，关系层只放人和关系。【红线】不编造：没证据的结论标 state=heard 并写 proof（谁说的），出处找不到就留空。返回的 hash 可用 memory_locate 定位原文。",
+        "写一条长期记忆；关系层只放人和关系，不编造。没证据的结论标 state=heard，并在 proof 写谁说的；出处找不到就留空。返回的 hash 可给 memory_locate 取原文。",
       parameters: {
         type: "object",
         properties: {
-          layer: { type: "string", enum: ["relation", "user", "memo", "note", "saying", "persona", "diary"], description: "记忆层，各层判据见工具说明" },
+          layer: { type: "string", enum: ["relation", "user", "memo", "note", "saying", "persona", "diary"], description: "记忆层：relation 人和关系（最常用，每轮注入）/ user 档案 / note 笔记 / memo 便签 / saying 梗和口头禅 / persona 人设 / diary 日记" },
           text: { type: "string", description: "note/diary/persona/user/memo 的正文" },
-          worklog: { type: ["object", "boolean"], description: "工作日志（独立模式）：给了它就只往 behavior/worklog/YYYY-MM-DD.md 追加一行，不写任何记忆层。传 true 用 text 当 what；对象形如 { what, artifact, status:'verified'|'unverified' }" },
+          worklog: { type: ["object", "boolean"], description: "工作日志（独立模式）：仍需给 layer；给了它只往 behavior/worklog/YYYY-MM-DD.md 追加一行，不写记忆层。true 用 text 当 what；对象 { what, artifact, status:'verified'|'unverified' }" },
           keyword: { type: "string", description: "relation/saying 的关键词；user 可选（给关键词则同关键词更新，不给则追加）" },
           meaning: { type: "string", description: "relation/saying 的详细解释或含义" },
           links: { type: "string", description: "关联的关键词或文件，可留空" },
@@ -13024,16 +13234,16 @@ function apply(ctx) {
 
       name: "memory_search",
       description:
-        "跨层检索：behavior 人设/关系/笔记/日记（日常先用）、deep 常言/树状日记/引导、array 会话索引、user 档案、memo 便签、records 记录册（主词/副词/状态）、raw 深度回想（多关键词必须在同一段 2–3 轮原始对话里同时出现，返回那段之后的结局）、all。多词取交集，全不中退回部分命中；结果 #hash 用 memory_locate 取原文。只给 layer=memo/user 时直接列出该层。",
+        "跨层检索：behavior 人设/关系/笔记/日记（常用）、deep 常言/树状日记/引导、array 会话索引、user 档案、memo 便签、all；raw 深度回想（多词须落在同一段 2–3 轮原文里，返回之后的结局）、records 记录册（主词/副词/状态）用 layers 传。多词取交集，全不中退回部分命中；结果里的 #hash 可给 memory_locate 取原文。layer=memo/user 且不给 query 时直接列出该层。",
       parameters: {
         type: "object",
         properties: {
           query: { type: "string", description: "检索词（空格/顿号/逗号分多词，默认取交集）" },
-          layer: { type: "string", enum: ["behavior", "diary", "deep", "array", "user", "memo", "all"], description: "层，默认 all；可逗号写多个。diary=只要真日记（turn 对话流水不进）" },
-          layers: { type: "array", items: { type: "string" }, description: "多层的写法（数组）：如 [\"behavior\",\"deep\"]；和 layer 同时给时以 layers 为准" },
-          since: { type: "string", description: "只要这个时间之后的条目：YYYY-MM-DD（本机时区当天 00:00 起）或带时区的 ISO" },
-          until: { type: "string", description: "只要这个时间之前的条目：YYYY-MM-DD（含当天 23:59:59）或带时区的 ISO" },
-          asOf: { type: "string", description: "按「那一刻」检索：只返回该时点及之前写下的记录，后来的更正/结论不掺进来（硬截断，不是降权）。查「当时我们是怎么定的」用它" },
+          layer: { type: "string", enum: ["behavior", "diary", "deep", "array", "user", "memo", "all"], description: "层，默认 all；可逗号写多个。diary=只要真日记（不含 turn 流水）" },
+          layers: { type: "array", items: { type: "string" }, description: "多层数组，如 [\"behavior\",\"deep\"]，可含 raw/records；和 layer 同时给时以它为准" },
+          since: { type: "string", description: "只查这个时间之后的条目：YYYY-MM-DD（本机时区当天 00:00 起）或带时区的 ISO" },
+          until: { type: "string", description: "只查这个时间之前的条目：YYYY-MM-DD（含当天 23:59:59）或带时区的 ISO" },
+          asOf: { type: "string", description: "按「那一刻」检索：只返回该时点及之前写下的记录，后来的更正/结论不掺进来（硬截断，不降权）；问「当时怎么定的」用它" },
           status: { type: "string", enum: ["done", "failed", "heard"], description: "只看某个可信状态：done 做过 / failed 没做成 / heard 听说（未标状态的条目不命中）" },
           kind: { type: "string", description: "只找某类条目：rule＝规则册（走 deep/rules.jsonl）、diary＝日记、turn／note／auto-summary 等按条目 kind 精确匹配" },
           limit: { type: "number", description: "最多返回条数，默认 20" },
@@ -13079,7 +13289,7 @@ function apply(ctx) {
 
       name: "memory_rules",
       description:
-        "规则册（deep/workbook/10-规则册.md）的只读视图：action=list 列条目（默认只列生效）、action=get 按编号看一条全文（如 R-12）、action=search 按关键词查。规则册 md 是唯一源，这里读的是派生索引 deep/rules.jsonl（md 变了自动重建，只读不改 md）。v0.39.0 起支持「规则绑定插件」：规则行里写 〔绑定：bili〕 后，只有对应工具（名前缀匹配，如 bili_* / qq_*）启用时才会出现在 list/search 里；想看全部传 all=true。",
+        "规则册的只读视图（源 deep/workbook/10-规则册.md，读派生索引 deep/rules.jsonl，源 md 变了自动重建、只读不改）：action=list 列条目、get 按编号看全文（如 R-12）、search 按关键词查。规则行标了〔绑定：xxx〕的，只在对应工具启用时出现；all=true 看全部。",
       parameters: {
         type: "object",
         properties: {
@@ -13157,7 +13367,7 @@ function apply(ctx) {
 
       name: "memory_grants",
       description:
-        "记忆条目的授权索引：按四条判据算「这条记忆允许我做什么」——read 本地读 / inject 进注入 / cite 对外引用 / share 原样发出。判据确定：出处分三档——强（库内门牌 hash / 本地资产）、弱（外链，只能转述引用）、无（听说或没有出处，不许引用）；share 只认强出处 + 原文照抄（verbatim），writeGuard.requireStrongForShare 可放宽。list 列条目、check 按 hash/keyword 看四项判定与理由、stats 看分布、shadow 看影子记录（当前无写入点，恒为 0，别当成「没有误伤」）。只读，只维护 deep/grants.jsonl。",
+        "记忆条目的授权索引（只读，只维护 deep/grants.jsonl）：按 read/inject/cite/share 四项判据算这条记忆能做什么。出处分强（条目 hash/本地资产）、弱（外链，只能转述）、无（听说或没出处，不许引用）；share 只认强出处 + 原文照抄，config.writeGuard.requireStrongForShare 可放宽。list/check/stats/shadow；shadow 当前无写入点、恒为 0，别当成没有误伤。",
       parameters: {
         type: "object",
         properties: {
@@ -13239,7 +13449,7 @@ function apply(ctx) {
 
       name: "memory_self",
       description:
-        "自我层：记我自己挑出来要记住的——style 怎么写/怎么说、habit 做事顺序与坑、fact 我判断重要但没人让我记的、lesson 教训。每条写入选镜像+指纹，审计发现丢了/被改就从镜像补回；每几段话自动查一次（config.self.audit.everyN/fixPerTurn）。注入独立 400 字预算，不占核心卡。action=write | list | audit 只查不补 | repair 按 id 从镜像修 | void 标废 | stats。",
+        "自我层：记我自己挑出来要记住的 style/habit/fact/lesson，独立 400 字注入预算，不占核心卡。写入带镜像+指纹，每几段话自动查一次（config.self.audit.everyN/fixPerTurn）：audit 只查不补、repair 按 id 从镜像修回、void 标废、stats 看汇总。action 默认 list。",
 
       parameters: {
         type: "object",
@@ -13320,7 +13530,7 @@ function apply(ctx) {
 
       name: "memory_todo",
       description:
-        "待办区：记「还没做的事」。首轮注入必现、每条带 hash、做完划掉。action=add（text 必填）/ list / done（hash，可只给前 8 位）/ drop（reason）。别把待办写进核心卡或自我层——那里看不见。",
+        "待办区：首轮注入必现，每条带 hash。action=add 记一条（text 必填）、list 看未完成、done 划掉、drop 放弃（reason）。别把待办写进核心卡或自我层。",
       parameters: {
         type: "object",
         properties: {
@@ -13362,7 +13572,7 @@ function apply(ctx) {
 
       name: "memory_opening",
       description:
-        "开幕表的读写口：一张「特殊日子/一次性提醒」表，每天第一次打开 DSH 时读一次（不是每轮注入）。add 给 inDays（30=一个月后）或 date（YYYY-MM-DD），到那天提示一次、提示完自动删；每年的事给 repeat=yearly 或 lunar（09-16）。list 看全部、remove 按 hash 或 label 删。写进来的东西会进 deep 层检索，事后搜得到。",
+        "开幕表：特殊日子/一次性提醒，每天第一次打开 DSH 时读一次，不是每轮注入；写进来的会进 deep 层检索。add 用 inDays 或 date，到那天提示一次后删除；每年的事用 repeat=yearly 或 lunar（如 09-16）。list 看全部、remove 按 hash 或 label 删。",
       parameters: {
         type: "object",
         properties: {
@@ -13430,7 +13640,7 @@ function apply(ctx) {
 
       name: "memory_cue",
       description:
-        "取词器/提词器的干预面（B-94）：action=list 看「重要」库；events 看最近的回忆事件（成败都记）；misrecall 看记错表（取词时会被跳过、30 天过期）；forget 从记错表删一条（给 keyword 或 hash）；promote/demote 改**已有**条目的状态（hash 不存在会报「没找到」，不会批量动）——重要库是取词时按命中自动攒的，手动加不进去，要给某条挂钩子用 memory_write 的 aliases；stats 看汇总。只读写 deep/important.jsonl、deep/recall-events.jsonl、deep/misrecall.jsonl。",
+        "取词器/提词器（由 memory_guide 的 cue-* 动作调用）：list 看重要库、events 看回忆事件、misrecall 看记错表（取词时跳过，30 天过期）、forget 删一条记错、stats 汇总。promote/demote 只改已有条目（找不到就报错，不批量动）；重要库是取词时自动攒的，手动加不进去，给某条挂钩子用 memory_write 的 aliases。只读写 deep/ 下三张表。",
       parameters: {
         type: "object",
         properties: {
@@ -13542,17 +13752,17 @@ function apply(ctx) {
 
       name: "memory_locate",
       description:
-        "用 hash 或 keyword 精确定位记忆原文（返回 文件:行号 + 完整 JSONL 行）。hash 来自 memory_write 返回、guide 索引或 JSONL 的 hash 字段（可只给前 8 位）；适合「摘要里只剩一句话，想找回原话/备注」时按哈希回溯。",
+        "按 hash（可只给前 8 位）或 keyword 精确定位记忆原文，返回 文件:行号 和完整 JSONL 行；hash 来自 memory_write、guide 索引或条目里的 hash。适合「摘要里只剩一句话，想找回原话/备注」时回溯。",
       parameters: {
         type: "object",
         properties: {
           ref: { type: "string", description: "钩子 ref（如 N12）：开 config.recall.hooks 时，长条目在注入里显示成一行钩子，用这个 ref 取回全文，支持 page/limit 分页" },
-          hash: { type: "string", description: "按 hash（可只给前 8 位）或 keyword 定位记忆原文，返回文件:行号与整行 JSONL。" },
+          hash: { type: "string", description: "条目 hash（可只给前 8 位）" },
           keyword: { type: "string", description: "按关键词定位（子串匹配，作为 hash 之外的备选）" },
           layer: { type: "string", enum: ["behavior", "deep", "array", "user", "memo", "all"], description: "限定层，默认 all" },
-          context: { type: "number", description: "取证上下文：命中行前后各取几行（0–10，默认 0 = 只给命中原行，输出与旧版完全一致）" },
-          before: { type: "number", description: "取证上下文·往前几条（0–10）：找原因/起因用它；不传 before/after/context 时按 keyword 文本自动判方向" },
-          after: { type: "number", description: "取证上下文·往后几条（0–10）：找后续解释/后来怎么改的用它" },
+          context: { type: "number", description: "命中行前后各取几行（0–10，默认 0=只给命中原行）" },
+          before: { type: "number", description: "往前取几条（0–10）：找起因；不传时按 keyword 自动判方向" },
+          after: { type: "number", description: "往后取几条（0–10）：找后续" },
           page: { type: "number", description: "配合 ref：第几页（每页默认 2000 字）" },
           limit: { type: "number", description: "配合 ref：每页字数（200–8000，默认 2000）" },
         },
@@ -13576,7 +13786,7 @@ function apply(ctx) {
     register({
       name: "memory_core",
       description:
-        "核心记忆三份：core=不会变的（称呼/用户/能力，400 字）｜rules=怎么办事（红线/约定，400 字）｜state=会变的（主线/进度，300 字，**不放待办**）。注入节奏＝会话首轮 + 每 100 轮各全量一次，卡内容改过的那轮立即补，压缩后相位归零重算首轮——所以「改完卡对方没看到」最多一回合，别反复重写。action=get 读 | set 覆盖 | append 追加一行 | clear 清空（先归档）| reset 只归零本会话注入相位（不动文件；text 可带一句本会话临时约束）。set 超 2× 预算会被拒；别写成日记。主人锁：以「[主人]」开头的行 set/clear 会拒，确需动要 ownerRelease=true。set 超 2× 预算会被拒。别写成日记或流水账。主人锁：以「[主人]」开头的行受保护，set/clear 删改会被拒，确需动要 ownerRelease=true。",
+        "核心记忆三张卡：core 不变的事实（600 字）、rules 红线/约定（800 字）、state 当前主线（400 字，不放待办）。首轮和每 100 轮各全量注入一次，压缩后相位归零重算；卡内容改过的那轮补一次，所以「改完没看到」最多一回合，别反复重写。action=get 读 / set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 可带一句临时约束）；set 超 2 倍预算会被拒；以「[主人]」开头的行要 ownerRelease=true 才能改。",
       parameters: {
         type: "object",
         properties: {
@@ -13691,7 +13901,7 @@ function apply(ctx) {
     register({
       name: "memory_learn",
       description:
-        "学习层：管两样会变、都不进核心卡的东西。①习惯（标点/禁用词/交互小规矩）：habit-add 加一条（forbid/require 要带 pattern 正则；note 只记录）；每轮结束自动拿回复跑 pattern，连对 8 轮毕业退场、反弹复活。②表达库反馈：feedback kind=helpful|harmful 给常言/例句加减分，累计 3 次负反馈自动停用。另有 habit-list / habit-stats / habit-remove（归档不丢）。",
+        "学习层（不进核心卡）：①习惯 habit-add（forbid/require 要带 pattern 正则，note 只记录），每轮拿回复核对，连对 8 轮毕业、反弹复活；②表达反馈 feedback kind=helpful/harmful 给常言加减分，3 次负反馈停用。另有 habit-list/habit-track/habit-stats/habit-remove（归档不丢）。",
       parameters: {
         type: "object",
         properties: {
@@ -13763,25 +13973,25 @@ function apply(ctx) {
     register({
       name: "memory_lorebook",
       description:
-        "约定书签（世界书）：把「跨会话要守的约定/口径/禁令」挂在关键词上，命中才注入，不命中一条都不带。**不是规则册**（R 编号是唯一源，书签不能覆盖规则），也不放背景设定/名词解释。**一条=一个事件**（name 是事件名，同一事件只存一条；换值用 update 改 state，不新开）。action=add（name+content+keywords，或 always=true）| update（按 id）| remove（按 id）| list | check（试命中）。**locked=true 的书签不计入 30 条上限**（白名单）：长期要守的约定锁上就不占名额，也不会因为「到上限了」被逼着合并。注入时每条正文压到 200 字，超了会标原字数并指向 list——长文别塞书签，另存笔记。",
+        "约定书签：跨会话要守的约定/口径/禁令挂在关键词上，命中才注入；不是规则册（R 编号才是规则源），也不放背景设定。一条=一个事件，同一事件只存一条，name 是事件名，换值用 update 改 state。action=add/update/remove/list/check。locked=true 不计 30 条上限（长期约定锁上不占名额）；正文注入时压到 200 字，超了标原字数并提示用 list 看全文，长文另存笔记。",
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["add", "update", "remove", "list", "check"] },
           id: { type: "string", description: "update / remove 用：条目 id（可只给前几位）" },
-          name: { type: "string", description: "add 必填：**主事件名**（如「GitHub 令牌」——同一事件只存一条，换值用 update）" },
+          name: { type: "string", description: "add 必填：事件名（如「GitHub 令牌」）" },
           keywords: { type: "string", description: "触发关键词，逗号/顿号分隔（如「令牌,token,gh-token」）；always=true 时可省" },
-          content: { type: "string", description: "add 必填：**次**——要触发的约定/口径内容（一两句话说清；不写规则全文）" },
+          content: { type: "string", description: "add 必填：事件内容（次）——要触发的约定/口径（一两句话说清，不写规则全文）" },
           state: { type: "string", description: "事件当前值；给了它，命中时会提示「书签里是 X」，口述不一致先纠" },
           stateAt: { type: "string", description: "state 的更新日期（YYYY-MM-DD，可省）" },
-          source: { type: "string", description: "来源/出处：谁定的、依据哪条原文或哪个链接（注入时带一行「来源：…」）" },
+          source: { type: "string", description: "出处：谁定的、依据哪条原文或链接（注入时标「来源：…」）" },
           priority: { type: "number", description: "0-100，默认 50；预算不够时高优先级先留" },
           always: { type: "boolean", description: "常驻（每轮都带）；只给全书级常识用，别滥用" },
           enabled: { type: "boolean", description: "update 用：true 恢复 / false 停用（停用=先别用，标废用 voided）" },
           voided: { type: "boolean", description: "update 用：true 标废 / false 撤销标废。标废后退出注入与常规列表（并自动停用），留 voidedAt 与理由" },
           voidReason: { type: "string", description: "标废理由（如「R-15 已于 2026-12-05 废除」），会写进条目，以后查得回来" },
           includeVoided: { type: "boolean", description: "list 用：连标废的也列（默认一条都不出，避免和正常条目混在一起）" },
-          locked: { type: "boolean", description: "锁定（白名单）：锁定的书签**不计入 30 条上限**，也不影响注入；传 false 解锁" },
+          locked: { type: "boolean", description: "锁定（白名单）：不影响注入；false 解锁" },
           text: { type: "string", description: "check 用：拿一段话试命中" },
           includeDisabled: { type: "boolean", description: "list 用：连停用的也列" },
         },
@@ -13835,11 +14045,11 @@ function apply(ctx) {
     register({
       name: "memory_hook",
       description:
-        "钩子注册表（0.60）：把「谁连着谁 / 改过哪些文件 / 一条流程怎么走的」记成**可回查的钩子**，解决「事后想不起为什么」。三类可写：link（两个锚点之间的一条边）、file（一次改动涉及的文件）、procedure（一条做过的步骤序列）。一条钩子 = 两个以上锚点（回合门牌 #hash / 记忆 hash / 文件路径 / 命令）+ 一句是什么 + 一句为什么。编号 H1/H2 **永久有效**，append-only 不重写历史，作废用 void（留理由）。和 memory_locate 的旧 N 号（config.recall.hooks）不是一回事：那个是长笔记折叠，这个是统一读写层。action=schema 看字段，kinds 看种类，list 浏览，read 取回，add 新增，void 标废，rebuild 重建索引。默认关（config.hookRegistry.enabled），关着只读不写。",
+        "钩子注册表：把「谁连着谁 / 改过哪些文件 / 流程怎么走」记成可回查的钩子。link=两个锚点之间的边、file=一次改动涉及的文件、procedure=步骤序列；一条钩子=两个以上锚点（回合门牌/条目 hash/文件路径/命令）+ 一句是什么 + 一句为什么。编号 H1/H2 永久有效，append-only，作废用 void（留理由）。默认关（config.hookRegistry.enabled），关着只读不写。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["schema", "kinds", "list", "read", "add", "void", "rebuild"], description: "schema=字段说明 / kinds=种类 / list=浏览 / read=取回 / add=新增 / void=标废 / rebuild=重建索引" },
+          action: { type: "string", enum: ["schema", "kinds", "list", "read", "add", "void", "rebuild"], description: "默认 list；schema=字段说明 / kinds=种类 / list=浏览 / read=取回 / add=新增 / void=标废 / rebuild=重建索引" },
           ref: { type: "string", description: "read / void 用：钩子编号（H12），也接受旧 N12" },
           id: { type: "string", description: "read / void 用：钩子 id（h_…，可只给前几位）" },
           hash: { type: "string", description: "read 用：锚点或条目 hash（可只给前 8 位）" },
@@ -13936,7 +14146,7 @@ function apply(ctx) {
     register({
       name: "memory_circle",
       description:
-        "圈子印象（v1.0，2026-11-16）：**按网站/社区**记住「那里的人怎么说话、什么别碰、我怎么看它」——B站、小黑盒、贴吧、知乎、微博、抖音各一条。**零模型成本**：只按名字/别名关键词命中，命中才注入（一次最多 2 个、每个 ≤200 字）。**它不是事实，也不是规则**：只影响表达方式，不参与判定。action=add（name 必填，可带 aliases/tone/taboos/impression）| update（按 id 或 name 改，改完立即生效）| list | remove。",
+        "圈子印象：按网站/社区（B站、小黑盒、贴吧、知乎、微博、抖音…）记住「那里的人怎么说话、什么别碰、我怎么看它」；零模型成本，按名字/别名命中才注入（一次最多 2 个、每个 ≤200 字）。只影响表达方式，不是事实也不参与判定。action=add/update（按 id 或 name，改完立即生效）/list/remove。",
       parameters: {
         type: "object",
         properties: {
@@ -13988,12 +14198,12 @@ function apply(ctx) {
     register({
       name: "memory_forget",
       description:
-        "会话记忆管理（v0.28）：管「当前会话」的记忆片段，避免脏记忆每轮污染上下文（坏记忆会被反复注入、把检索带偏）。action=list 看本会话产生的片段（turn 日记 / 自动摘要）和当前屏蔽表 | suppress 把条目加进本会话屏蔽（hashes=[...]；也可以传 core/state/social/persona 屏蔽整块）| unsuppress 解除屏蔽（hashes 省略=全部）| delete 真删本会话的一条（hash=…，删前自动归档到 behavior/archive，可找回）| overview 看状态。session 省略时用当前会话。屏蔽只影响注入，不动数据。【使用规则】delete 属于不可逆面：先说出删的是哪一条、为什么删，并确认后再动手；能屏蔽就别删（屏蔽可撤销）。",
+        "管理当前会话的记忆片段（turn 日记 / 自动摘要），防脏记忆每轮污染上下文。list 看片段与屏蔽表；suppress 屏蔽（hashes，也可 core/state/social/persona 整块）；unsuppress 解除（省略=全部）；delete 真删本会话一条并归档到 behavior/archive（可找回）；overview 看状态；memo-clear 清空便签；void/unvoid 标废/恢复条目。屏蔽只影响注入。delete 不可逆：先说明删哪条、为什么，确认后再动。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["list", "suppress", "unsuppress", "delete", "overview", "memo-clear", "void", "unvoid"], description: "…或 memo-clear=清空便签（原 memory_clear）" },
-          session: { type: "string", description: "只读自检：目录可写、备份目录可用、剩余空间、关键文件与版本。跑不起来或有异常时先跑它。" },
+          action: { type: "string", enum: ["list", "suppress", "unsuppress", "delete", "overview", "memo-clear", "void", "unvoid"], description: "要做什么，默认 list" },
+          session: { type: "string", description: "会话 id，默认当前会话" },
           hashes: { type: "array", items: { type: "string" }, description: "suppress/unsuppress 用：要处理的 hash（或 core/state/social/persona）" },
           hash: { type: "string", description: "delete 用：本会话条目的 hash；action=void/unvoid 用：要标废/恢复的条目 hash（可只给前 8 位）" },
           keyword: { type: "string", description: "action=void 用：没有 hash 时按关键词定位" },
@@ -14056,8 +14266,8 @@ function apply(ctx) {
     register({
 
       name: "memory_stats",
-      description: "查看记忆规模、开关状态与最近备份时间（action=status，默认）；action=doctor 做环境自检（目录可写/备份目录/空间/关键文件/版本）。",
-      parameters: { type: "object", properties: { action: { type: "string", enum: ["status", "doctor"], description: "status=规模与开关（默认）；doctor=环境自检" } } },
+      description: "查看记忆规模、开关状态与最近备份时间（action=status，默认）；action=doctor 做环境自检（目录可写/备份目录/空间/关键文件与版本）。",
+      parameters: { type: "object", properties: { action: { type: "string", enum: ["status", "doctor"], description: "操作，默认 status" } } },
       output,
       async execute(args) {
         try {
@@ -14074,7 +14284,7 @@ function apply(ctx) {
     // 2026-12-04：字数统计 + 重复输出（给大肥鱼用的小工具）
     register({
       name: "memory_text",
-      description: "字数统计与重复输出。action=stats 统计会话里用户/助手各说了多少字；action=repeat 把一段话重复 N 遍（说三遍、二十遍这种，不用自己拼）。",
+      description: "统计会话字数（action=stats，默认：用户/助手各多少字）；action=repeat 把一段话重复 N 遍（1–50，默认 3；说三遍、二十遍这种不用自己拼）。",
       parameters: {
         type: "object",
         properties: {
@@ -14136,7 +14346,7 @@ function apply(ctx) {
     // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
     register({
       name: "memory_people",
-      description: "重要的人：每人一张名片 + 事实预算；亲疏分 close（熟人，注入整张卡+事实）/ know（认识，只给一两句，默认）。action=list/add/fact/shelve/restore，90 天没提自动冷宫。",
+      description: "重要的人：每人一张名片 + 事实预算，按亲疏注入（见 level 参数）。action=list/add/fact/shelve/restore；90 天没提自动冷宫。",
       parameters: {
         type: "object",
         properties: {
@@ -14218,11 +14428,11 @@ function apply(ctx) {
 
       name: "memory_pickup",
       description:
-        "确定性读回自己的记忆：三张卡（核心/规则/状态；它们只在首轮和每 100 轮注入，所以这里读回更可靠）+ 自我层最近几条 + 最近几天日记片段，原样返回。**上下文被压缩之后、换了新会话、或用户问「你还记得吗/之前那个」时用它**——它不检索、不猜，只把已经在盘上的东西读回来（和「让模型自己想起来」是两件事）。比记忆注入更可靠的地方是：它是被明确调用的，不依赖模型自觉。",
+        "确定性读回自己的记忆：三张核心卡（只在首轮和每 100 轮注入，所以这里读回更可靠）+ 自我层最近几条 + 最近几天日记，原样返回，不检索、不猜，也不等模型自觉。上下文被压缩、换会话，或用户问「还记得吗」时用它。",
       parameters: {
         type: "object",
         properties: {
-          days: { type: "number", description: "确定性读回：三张卡 + 自我层最近几条 + 最近几天日记，原样返回。压缩后、换会话、用户问「还记得吗」时用它。" },
+          days: { type: "number", description: "最近几天日记（默认 3，1–14）；只影响日记段" },
           maxChars: { type: "number", description: "总字数上限（默认 5000，最少 1000）" },
         },
       },
@@ -14312,13 +14522,13 @@ function apply(ctx) {
 
       name: "memory_control",
       description:
-        "控制记忆开关。enable/disable/status；summary 开关自动摘要；summarize 立刻给本会话未摘要回合跑一次（写进日记层，只在检索时出现）；inject 切注入频率：every-step 每步注入 / first-step 每次 run 只注一次（现在用这个）；recall 调「顺手取回」：不传参数看设置，传 enabled/minStrong/maxLines/showWeak/profile 改设置，下一轮生效不用重启。同内容的块一个会话只发一次（核心卡/规则卡/状态卡、人设、书签、复位这几类白名单除外）。scope=session 只影响本会话，global 影响全部。",
+        "控制记忆开关与注入：action=enable/disable/status（默认 status）；summary 开关自动摘要；summarize 立刻摘要本会话未摘要回合（写进日记层，只在检索时出现）；inject 切注入频率（every-step 每步 / first-step 每次 run 一次）；recall 看/改「顺手取回」设置（不传看设置，可改 enabled/minStrong/maxLines/showWeak/profile，下一轮生效）。同内容块每会话只发一次（核心卡、人设、书签、复位等白名单除外）。scope=session 只影响本会话，global 影响全部。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["enable", "disable", "status", "inject", "summary", "summarize", "recall"], description: "操作" },
+          action: { type: "string", enum: ["enable", "disable", "status", "inject", "summary", "summarize", "recall"], description: "要做什么，默认 status" },
           scope: { type: "string", enum: ["session", "global"], description: "范围，默认 session" },
-          enabled: { type: "boolean", description: "summary 用：true 开 / false 关 / 不传切换" },
+          enabled: { type: "boolean", description: "summary/recall 用：true 开 / false 关 / 不传切换" },
           mode: {
             type: "string",
             enum: ["every-step", "first-step"],
@@ -14425,7 +14635,7 @@ function apply(ctx) {
 
       name: "memory_facts",
       description:
-        "三期：从【自动摘要】里提炼「稳定事实」候选，**默认只提案、不写记忆**。action=list 看待确认候选；action=extract 现在跑一次提炼（用当前会话的模型路由，结果只写 deep/fact-candidates.jsonl，不碰 user/relation/saying）；action=accept 把一条候选写进对应记忆层——这是唯一会写 user/relation/saying 的入口，必须人明确调用；action=reject 拒绝一条。id 用 list 里的 fc-xxxx。",
+        "从自动摘要提炼稳定事实候选，默认只提案、不写记忆。action=list 看待确认（默认）、extract 现在提炼（只写 deep/fact-candidates.jsonl，不碰 user/relation/saying）、accept 把一条写进对应记忆层（唯一会写这三层的入口，需人明确调用）、reject 拒绝；id 用 fc-xxxx。",
       parameters: {
         type: "object",
         properties: {
@@ -14476,12 +14686,12 @@ function apply(ctx) {
 
       name: "memory_backup",
       description:
-        "备份 / 导出 / 归档（合并入口）：action=local 本机快照、cloud 加密云包、export 导出可交接档案、archive 归档会话原文。立刻备份记忆（深层/阵列/行为/资产/配置/原始会话）。config.backup.work 开着时（默认关，设置面板「工作文件」）手动备份会额外带上 work-<时间>/（不进记忆库、不参与检索、不进每日轮转，保留 keepArchives 份）；work:true 这一次强制带。自动备份一天最多一次、保留 30 天，手动不受限。mode=cloud 生成 AES-256-GCM 加密云包（默认 F:\\BaiduSyncdisk\\dsh-memory-cloud）。【红线】密码不写进配置/脚本/文档/记忆，只走参数或 DSH_MEMORY_BACKUP_PASS；恢复先解到独立目录、核对 sha256 再人工覆盖，不要直接解到原位。",
+        "备份/导出/归档：action=local 本机快照（默认）、export 导出档案、archive 归档会话原文；cloud 加密云包（要同时给 mode=cloud）。备份含深层/阵列/行为/资产/配置与已归档的原始会话。自动备份每天最多一次、留 30 天，手动不限。config.backup.work 开着时手动备份带 work-<时间>/（不进记忆库、检索、每日轮转，保留 keepArchives 份；work=true 强制）。cloud 用 AES-256-GCM，默认输出 <本机路径>；密码不落配置/脚本/文档/记忆，只走参数或 DSH_MEMORY_BACKUP_PASS；恢复先解到独立目录、核对 sha256 再覆盖，不要直接解到原位。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["local", "cloud", "export", "archive"], description: "local=本机快照（默认）/ cloud=加密云包 / export=导出档案 / archive=归档会话原文" },
-          outDir: { type: "string", description: "export 用：输出目录（默认记忆目录/exports/export-时间）" },
+          action: { type: "string", enum: ["local", "cloud", "export", "archive"], description: "操作，默认 local" },
+          outDir: { type: "string", description: "export 用：输出目录（默认 ~/.dsh/memory-exports/export-时间）" },
           diaryLimit: { type: "number", description: "export 用：导出最近多少条日记，默认 300；0=不导" },
           includeWorkbook: { type: "boolean", description: "export 用：是否连手册正文一起导出，默认 true" },
           session: { type: "string", description: "archive 用：指定会话 id（可只给前几位）" },
@@ -14489,8 +14699,8 @@ function apply(ctx) {
           minBytes: { type: "number", description: "archive 用：只归档不小于这个字节数的会话" },
           countRounds: { type: "boolean", description: "archive 用：顺便解压数用户轮数（慢，默认 false）" },
           mode: { type: "string", enum: ["local", "cloud"], description: "local=本机快照（默认）；cloud=加密云包" },
-          password: { type: "string", description: "cloud 密���；更安全的是设 DSH_MEMORY_BACKUP_PASS" },
-          dir: { type: "string", description: "cloud 用：输出目录（默认百度网盘同步目录；也可指定别的文件夹）" },
+          password: { type: "string", description: "cloud 密码" },
+          dir: { type: "string", description: "cloud 用：输出目录" },
           sessions: { type: "boolean", description: "cloud 用：是否含会话原文（默认不含，含了包大很多且涉隐私）" },
           assets: { type: "boolean", description: "cloud 用：是否含图片/音频资产（默认含）" },
           keepPacks: { type: "number", description: "cloud 用：目录里保留几个包（默认 6，旧的自动删）" },
@@ -14516,11 +14726,11 @@ function apply(ctx) {
 
       name: "memory_image",
       description:
-        "管理记忆资产（图片/音频）：action=list 列出图片与音频（文件名/大小/哈希，音频带分类〔对话/独白/音乐/环境〕、时长与转写摘要，出处显示在行尾），可按 kind 筛选；action=meta 看单个资产的详情；action=index 重建 assets/音频索引.md（人读的引导文件）；action=rename 给资产改名（会自动同步更新所有引用它的记忆条目和出处表）。音频分类只有一维四值：kind=dialog（对话）/ monolog（独白）/ music（音乐）/ ambient（环境，含原 mixed）。",
+        "管理记忆资产（图片/音频）：list 列出（文件名/大小/哈希，音频带分类、时长、转写摘要，出处显示在行尾，可按 kind 筛）、meta 看详情、index 重建 assets/音频索引.md（人读的引导文件）、rename 改名（同步更新引用条目和出处表）；source-add/list/find/stats 记资产出处。音频分类只有一维四值：dialog/monolog/music/ambient（环境，含原 mixed）。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["list", "rename", "meta", "index", "source-add", "source-list", "source-find", "source-stats"], description: "操作；index=重建音频索引；source-* 是出处那半边（原 memory_source）ssets/音频索引.md）" },
+          action: { type: "string", enum: ["list", "rename", "meta", "index", "source-add", "source-list", "source-find", "source-stats"], description: "操作，默认 list" },
           name: { type: "string", description: "rename/meta 时：文件名（可先用 list 查看）" },
           newName: { type: "string", description: "rename 时：新名字（可带 png/jpg 或 mp3/wav 等扩展名）" },
           kind: { type: "string", enum: AUDIO_KIND, description: "list 时可筛：音频内容类型" },
@@ -14571,15 +14781,15 @@ function apply(ctx) {
 
       name: "memory_recall",
       description:
-        "读取已归档的会话原文：session 传会话 id（可带 session- 前缀）；session=list 列出最近会话；query 过滤关键词；limit 默认 30（取最近 N 条）；给了 seqFrom/seqTo 就按门牌只取那一段。返回「[用户][#seq]/[我][#seq] 文本」片段。用于「上一次会话干到哪了」这类跨会话交接，以及按 memory_locate 给的门牌跳回原话。",
+        "读取已归档的会话原文：session 传会话 id（可带 session- 前缀）或 list 列最近会话；query 过滤关键词，limit 默认 30；seqFrom/seqTo 按门牌只取一段。返回「[用户][#seq]/[我][#seq] 文本」片段。用于「上一次会话干到哪了」这类交接，以及按门牌跳回原话。",
       parameters: {
         type: "object",
         properties: {
           session: { type: "string", description: "会话 id，或 list 列出最近会话" },
           query: { type: "string", description: "只看包含该关键词的消息，可留空" },
           limit: { type: "number", description: "最多返回多少条，默认 30" },
-          seqFrom: { type: "number", description: "v0.39 门牌：只取事件序号 ≥ 这个值的原文（配合 memory_locate 里给出的门牌用）" },
-          seqTo: { type: "number", description: "v0.39 门牌：只取事件序号 ≤ 这个值的原文" },
+          seqFrom: { type: "number", description: "门牌下界：只取事件序号 ≥ 这个值的原文（配合 memory_locate 的门牌）" },
+          seqTo: { type: "number", description: "门牌上界：只取事件序号 ≤ 这个值的原文" },
         },
         required: ["session"],
       },
@@ -14595,12 +14805,12 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_handoff",
       description:
-        "工作台移交（PC 上不同会话/工作区之间）：action=send 留一条结构化交接（summary 必填：在做什么/做到哪；可带 next_steps 下一步、blockers 卡点、files 相关文件、target 指定给哪个会话，默认 any）；action=pull 取一条待取的交接（取走即标记 taken，不会被第二个会话重复取）；action=list 看全部（可筛 status=open/taken）。用于「这个会话做不完了，交给下一张桌子」——比人肉复制上下文可靠。",
+        "工作台移交：action=send 留一条结构化交接（summary 可省；可带 next_steps/blockers/files/target，默认 any）；pull 取走一条并标记 taken，不会重复取；list 看全部（可筛 status=open/taken）。用于「这个会话做不完了，交给下一张桌子」。",
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["send", "pull", "list"], description: "默认 list" },
-          summary: { type: "string", description: "action=send 必填：一句话说清在做什么、做到哪" },
+          summary: { type: "string", description: "action=send 可省：省略时从日记最近几轮截取" },
           next_steps: { type: "array", items: { type: "string" }, description: "下一步要做的事（可多条）" },
           blockers: { type: "array", items: { type: "string" }, description: "卡点/风险（可多条）" },
           files: { type: "array", items: { type: "string" }, description: "相关文件路径（可多条）" },
@@ -14612,11 +14822,11 @@ function apply(ctx) {
         required: ["action"],
       },
       output,
-      async execute(args) {
+      async execute(args, exec) {
         try {
           ensureDirs()
           const action = String(args?.action || "list")
-          if (action === "send") return sendHandoff(args || {})
+          if (action === "send") return sendHandoff(args || {}, { sessionId: String(exec?.agent?.session?.header?.id || "") })
           if (action === "pull") return pullHandoff(args || {})
           if (action === "list") return listHandoffs(args || {})
           return "未知 action：" + action + "（可选 send / pull / list）"
@@ -14628,7 +14838,7 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_guide",
       description:
-        "引导索引（树干的链接）：action=rebuild 重建「线索→条目」映射（标签共现 + cue 共现 + 时间邻近 + 替代链，保留溢出转存条目）；action=stats 看索引概况与孤立节点；action=links 查某条记忆的关联/被引用/替代链（给 keyword 或 hash）。",
+        "引导索引：action=rebuild 重建「线索→条目」映射（标签/cue 共现 + 时间邻近 + 替代链，保留溢出转存条目）、stats 看概况与孤立节点、links 查某条的关联/被引用/替代链、tags 查冷门标签卡；cue-* 是取词器那半边（原 memory_cue）。",
       parameters: {
         type: "object",
         properties: {
@@ -14732,7 +14942,7 @@ const plugin = {
   apply,
 };
 
-export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

@@ -64,7 +64,8 @@ const noteLines = dup.split("\n").filter((l) => l.includes("behavior/notes.jsonl
 const keys = noteLines.map((l) => (l.match(/\S*:\d+/) || [""])[0]);
 ok("同一行不重复出现", new Set(keys).size === keys.length, JSON.stringify(keys));
 const totalLines = dup.split("\n").length;
-ok("总量不超过 limit 的 2 倍", totalLines <= 12, String(totalLines));
+// 2026-12-10：本测试造了 2 条匹配记录（忌口/生日），旧上限 12 没算第二条；上限放到 13，仍能挡住爆炸。
+ok("总量不超过 limit 的 2 倍", totalLines <= 13, String(totalLines));
 
 console.log((fails.length ? "FAIL " : "") + "notes-subject：" + pass + " 项通过" + (fails.length ? "，失败 " + fails.length : ""));
 if (fails.length) { for (const f of fails) console.log(" - " + f); process.exit(1); }
