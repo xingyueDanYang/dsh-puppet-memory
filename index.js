@@ -8050,8 +8050,10 @@ function addSource(args) {
 function autoRegisterSources(entry, refs) {
   if (!refs?.length) return 0;
   const src = String(entry?.source || "").trim();
-  if (!src || src === NO_SOURCE) return 0;
-  const parsed = parseSourceString(src);
+  if (!src) return 0;
+  // 2026-12-10 丹阳：图片/音频也要像文字条目一样带来源记录；没出处就登记一条「无出处（自述）」，不编造。
+  const unknown = src === NO_SOURCE;
+  const parsed = unknown ? { author: NO_SOURCE, id: "" } : parseSourceString(src);
   if (!parsed.author && !parsed.id) return 0;
   let added = 0;
   for (const ref of refs) {
@@ -8060,8 +8062,8 @@ function autoRegisterSources(entry, refs) {
       asset: ref.name,
       author: parsed.author,
       id: parsed.id,
-      quote: entry.quote,
-      note: "",
+      quote: unknown ? "" : entry.quote,
+      note: unknown ? "写入时没给出处" : "",
     });
     if (r.startsWith("已登记出处")) added += 1;
   }

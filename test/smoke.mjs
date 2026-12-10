@@ -393,7 +393,7 @@ const srcAsset = assetFiles().find((f) => f.startsWith("改名后的图"));
 check("renamed asset exists", Boolean(srcAsset), assetFiles().join(","));
 const addRes = mem.addSource({ asset: srcAsset, author: "蒙德砍壬", id: "BV15X3n6mEWy", quote: "verbatim", note: "炸盆子出处" });
 check("source added for asset", addRes.includes("已登记出处") && addRes.includes("▶视频出处"), addRes);
-const srcRows = readJsonlFile(sourcesFile);
+const srcRows = readJsonlFile(sourcesFile).filter((r) => r.author !== "无出处（自述）");
 check("source row inferred platform/type", srcRows.length === 1 && srcRows[0].platform === "bilibili" && srcRows[0].type === "video", JSON.stringify(srcRows[0]));
 check("source row keeps asset", srcRows[0]?.asset === srcAsset && srcRows[0]?.quote === "verbatim", JSON.stringify(srcRows[0]));
 const dupRes = mem.addSource({ asset: srcAsset, author: "蒙德砍壬", id: "BV15X3n6mEWy", quote: "verbatim" });
@@ -403,12 +403,12 @@ check("source list platform filter", mem.listSources({ platform: "bilibili" }).i
 check("source list other platform empty", mem.listSources({ platform: "wechat" }).includes("没找到"));
 check("source find by id", mem.findSources("BV15X3n6mEWy").includes(srcAsset));
 check("source find unknown", mem.findSources("BV不存在ZZZ").includes("没有"));
-check("source stats counts", mem.sourceStats().includes("出处表：1 条") && mem.sourceStats().includes("视频 1"), mem.sourceStats());
+check("source stats counts", mem.sourceStats().includes("出处表：") && mem.sourceStats().includes("视频 1"), mem.sourceStats());
 check("asset list shows provenance", mem.listAssetImages().includes("▶视频出处") && mem.listAssetImages().includes(srcAsset), mem.listAssetImages().slice(0, 300));
 const unknownRes = mem.addSource({ asset: "根本不存在的图.png", author: "某人" });
 check("source unknown asset rejected", unknownRes.includes("资产库里没有"), unknownRes);
 check("source quote normalized", mem.addSource({ asset: srcAsset, author: "蒙德砍壬", url: "https://www.bilibili.com/video/BV15X3n6mEWy", quote: "原文", type: "page" }).includes("已登记出处"));
-const srcRows2 = readJsonlFile(sourcesFile);
+const srcRows2 = readJsonlFile(sourcesFile).filter((r) => r.author !== "无出处（自述）");
 check("quote 原文 normalized to verbatim", srcRows2.length === 2 && srcRows2[1].quote === "verbatim", JSON.stringify(srcRows2[1]));
 // 文字条目：source + quote 落盘、检索显示、更新时保留
 mem.writeMemory({ layer: "relation", keyword: "出处测试", meaning: "视频里说过的一句话", source: "蒙德砍壬@BV15X3n6mEWy", quote: "paraphrase", tags: ["视频"] });

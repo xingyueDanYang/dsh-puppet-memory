@@ -4,7 +4,7 @@
   - ① 日记全文：`writeTurnDiary` 每回合存全文，`diary.maxChars` 默认 200000（0=不截断）；旧默认 `fullText:false + 8000` 自动迁移。
   - ② 压缩日记：`writeCompactionDiary` 写 `kind=compaction`，带 nth/seqFrom/seqTo/beforeHash/turnsBefore 与「第 N 次压缩分界」；注入文案带真实 session 与 seqFrom–seqTo。
   - ③ 摘要重建：`sessionTurns/summaryWindowOf/summaryInputAnchored`，从原始回合窗口重建，旧摘要不进输入；条目带 `anchors`（编号→hash/where）与 `clues`；「线索（未核）」只进 clues，不留在正文。
-  - ④ 出处默认：`sourceOrSelf` 用于 relation/user/memo/note/saying，没写出处存「无出处（自述）」；更新时保留旧出处；展示与自动登记跳过该标记。
+  - ④ 出处默认：`sourceOrSelf` 用于 relation/user/memo/note/saying，没写出处存「无出处（自述）」；更新时保留旧出处；展示跳过该标记；带图片/音频的条目没给出处时，也给资产登记一条「无出处（自述）」。
   - ⑤ 交接按会话：`recentDiaryExcerpt(sessionId)` 只截本会话；`sendHandoff` 无会话 id 直接拒绝。
   - ⑥ 工具与文档：26 条工具说明整理（总量 15,078→13,725）；`package.json` 的 docs 改为显式 7 篇（排除不对外的一篇）；安装指令设置页、工具数、默认值、备份路径等按代码校正。
 
