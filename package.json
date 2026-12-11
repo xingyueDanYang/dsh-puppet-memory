@@ -1,6 +1,6 @@
 {
   "name": "dsh-puppet-memory",
-  "version": "0.64.0",
+  "version": "0.64.1",
   "description": "给 DeepSeek Harness 的本地跨会话记忆：把聊天沉淀成可检索的分层记录与三张核心卡，按需注入人设、关系、笔记和近期上下文；条目带出处，数据全在家目录，纯文本、零依赖，附设置面板、备份与自检。",
   "type": "module",
   "main": "index.js",
