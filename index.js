@@ -10062,7 +10062,7 @@ function writeMemory(args) {
   }
   const main = writeMemoryCore(a);
   // 2026-12-11（审计修）：主写入被拒/冲突/保留时，records、幕表、往来、事件、wiki 都不落——不能"主没写、副册写了"。
-  const refused = /^(写入被拒|⚠ 同槽冲突|未写入)/.test(String(main || ""));
+  const refused = /^(写入被拒|⚠ 同槽冲突|未写入|取代没写成)/.test(String(main || ""));
   const petOut = !refused && petRecords.length ? writeRecordsOf({ records: petRecords }) : "";
   const recOut = !refused ? writeRecordsOf(a) : "";
   // 幕表写侧：**所有层**的写入都过一遍（relation/user/memo/saying/diary/persona/note 都算家底）。
