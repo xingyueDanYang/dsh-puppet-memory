@@ -6994,8 +6994,20 @@ function hardDeleteNote(rawHash) {
   try {
     fs.mkdirSync(PATHS.archive, { recursive: true });
     appendJsonl(path.join(PATHS.archive, `deleted-notes-${new Date().toISOString().slice(0, 10)}.jsonl`), { kind: "hard-deleted", at: nowISO(), row: gone });
-  } catch {}
+  } catch (err) {
+    rows.splice(at, 0, gone); // 归档失败就不删，免得数据无声消失
+    return `没删：归档失败（${err?.message || err}），笔记未动。`;
+  }
   writeJsonl(PATHS.notes, rows);
+  // 2026-12-11（审计修）：删干净——guide 索引行与 cold 正文一起收，不然检索/定位还能捞到。
+  try {
+    const guideRows = readJsonl(PATHS.guide);
+    const kept = guideRows.filter((r) => String(r?.hash || "").toLowerCase() !== String(gone.hash || "").toLowerCase());
+    if (kept.length !== guideRows.length) writeJsonl(PATHS.guide, kept);
+  } catch {}
+  if (gone.cold) {
+    try { fs.unlinkSync(toPhysicalPath(gone.cold, MEM_DIR, LAYOUT)); } catch {}
+  }
   return `已删除笔记 #${String(gone.hash || "").slice(0, 8)}（${String(gone.text || "").length} 字）；已归档到 behavior/archive/，要找回可从那里取。`;
 }
 
@@ -10005,7 +10017,8 @@ function slotValueOf(layer, entry) {
   return String(entry.text || "");
 }
 function normSlotValue(s) {
-  return String(s || "").replace(/[\s，。！？、,.!?;；:：""''（）()《》<>-]/g, "").trim();
+  // 2026-12-11（审计修）：只归一空白和中文标点；"." "-" ":" 去掉会把 1.5万 / -5度 之类判成同值。
+  return String(s || "").replace(/[\s，。！？、,!?;；：""''（）()《》]/g, "").trim();
 }
 function slotConflictNotice(layer, oldEntry, nextText) {
   const oldHash = String(oldEntry?.hash || "").slice(0, 8) || "未知";
@@ -10022,7 +10035,10 @@ function slotConflictNotice(layer, oldEntry, nextText) {
 function archiveSuperseded(layer, oldEntry, byHash, at) {
   try {
     appendJsonl(PATHS.superseded, { ...oldEntry, kind: "superseded", layer, supersededBy: byHash, supersededAt: at });
-  } catch {}
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function writeMemory(args) {
@@ -10044,19 +10060,21 @@ function writeMemory(args) {
     petRecords.push({ sub: name, attr: "主人", state: owner, cls: "宠物", note: kind, ...(src ? { source: src } : {}) });
     petRecords.push({ sub: owner, attr: "宠物", state: kind && kind !== "宠物" ? `${name}（${kind}）` : name, ...(src ? { source: src } : {}) });
   }
-  const petOut = petRecords.length ? writeRecordsOf({ records: petRecords }) : "";
-  const recOut = writeRecordsOf(a);
   const main = writeMemoryCore(a);
+  // 2026-12-11（审计修）：主写入被拒/冲突/保留时，records、幕表、往来、事件、wiki 都不落——不能"主没写、副册写了"。
+  const refused = /^(写入被拒|⚠ 同槽冲突|未写入)/.test(String(main || ""));
+  const petOut = !refused && petRecords.length ? writeRecordsOf({ records: petRecords }) : "";
+  const recOut = !refused ? writeRecordsOf(a) : "";
   // 幕表写侧：**所有层**的写入都过一遍（relation/user/memo/saying/diary/persona/note 都算家底）。
   // 2026-11-22 丹阳：「其他文件的写入，还有语义，主词、副词可以借用」——主词表借记录册与关系层。
   const blob = [a.text, a.meaning, a.keyword, a.note].filter(Boolean).join("\n").trim();
-  if (blob && !String(main).startsWith("写入被拒")) {
+  if (blob && !refused) {
     safe("幕表自动登记", () => autoRegisterOpening(blob, { source: "记忆写入·自动登记", nowMs: noteNowOf(a.text || a.meaning || "") }));
   }
   // 2026-11-25：关系往来——副册记明细，主册更新摘要指针（只追加，不覆盖旧行）
   let ledgerMsg = "";
   const inter = Array.isArray(a.interactions) ? a.interactions.slice(0, 8) : [];
-  if (inter.length && !String(main).startsWith("写入被拒")) {
+  if (inter.length && !refused) {
     const iso = nowISO();
     const written = appendInteractionLedger(inter, iso);
     if (written.length) {
@@ -10072,7 +10090,7 @@ function writeMemory(args) {
   // 2026-11-26：事件册——主题历程，副册按时间线、主册更新摘要指针
   let eventMsg = "";
   const evts = Array.isArray(a.events) ? a.events.slice(0, 8) : [];
-  if (evts.length && !String(main).startsWith("写入被拒")) {
+  if (evts.length && !refused) {
     const iso = nowISO();
     const written = appendEventLedger(evts, iso);
     if (written.length) {
@@ -10087,7 +10105,7 @@ function writeMemory(args) {
   }
   let wikiMsg = "";
   const wikiIn = Array.isArray(a.wiki) ? a.wiki : a.wiki && typeof a.wiki === "object" ? [a.wiki] : [];
-  if (wikiIn.length && !String(main).startsWith("写入被拒")) {
+  if (wikiIn.length && !refused) {
     const written = appendWiki(wikiIn.slice(0, 8));
     if (written.length) {
       const subs = [...new Set(written.map((w) => w.subject))];
@@ -10169,7 +10187,7 @@ function writeMemoryCore(args) {
     const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
-      if (!args.hash) {
+      {
         const oldVal = slotValueOf("relation", old);
         if (oldVal && normSlotValue(oldVal) !== normSlotValue(meaning)) {
           if (!conflictMode) return slotConflictNotice("relation", old, meaning);
@@ -10193,8 +10211,10 @@ function writeMemoryCore(args) {
       if (relAliases.length) entry.aliases = relAliases; else delete entry.aliases;
       if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
-        entry.supersedes = [...prev, old.hash].slice(-5);
-        archiveSuperseded("relation", old, entry.hash, ts);
+        entry.supersedes = [...prev, old.hash].filter((h) => h && h !== entry.hash).slice(-5);
+        if (!archiveSuperseded("relation", old, entry.hash, ts)) {
+          return "取代没写成：旧条没留档（deep/superseded.jsonl 写入失败），本次未覆盖旧值。";
+        }
       }
       const merged = mergeTags(entry.tags, old.tags);
       if (merged.length) entry.tags = merged; else delete entry.tags;
@@ -10234,7 +10254,7 @@ function writeMemoryCore(args) {
     const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
-      if (!args.hash) {
+      {
         const oldVal = slotValueOf("user", old);
         if (oldVal && normSlotValue(oldVal) !== normSlotValue(text)) {
           if (!conflictMode) return slotConflictNotice("user", old, text);
@@ -10254,8 +10274,10 @@ function writeMemoryCore(args) {
       if (userAliases.length) entry.aliases = userAliases; else delete entry.aliases;
       if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
-        entry.supersedes = [...prev, old.hash].slice(-5);
-        archiveSuperseded("user", old, entry.hash, ts);
+        entry.supersedes = [...prev, old.hash].filter((h) => h && h !== entry.hash).slice(-5);
+        if (!archiveSuperseded("user", old, entry.hash, ts)) {
+          return "取代没写成：旧条没留档（deep/superseded.jsonl 写入失败），本次未覆盖旧值。";
+        }
       }
       rows[at] = entry;
       updated = true;
@@ -10391,7 +10413,7 @@ function writeMemoryCore(args) {
     const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
-      if (!args.hash) {
+      {
         const oldVal = slotValueOf("saying", old);
         if (oldVal && normSlotValue(oldVal) !== normSlotValue(meaning)) {
           if (!conflictMode) return slotConflictNotice("saying", old, meaning);
@@ -10415,8 +10437,10 @@ function writeMemoryCore(args) {
       if (sayAliases.length) entry.aliases = sayAliases; else delete entry.aliases;
       if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
-        entry.supersedes = [...prev, old.hash].slice(-5);
-        archiveSuperseded("saying", old, entry.hash, ts);
+        entry.supersedes = [...prev, old.hash].filter((h) => h && h !== entry.hash).slice(-5);
+        if (!archiveSuperseded("saying", old, entry.hash, ts)) {
+          return "取代没写成：旧条没留档（deep/superseded.jsonl 写入失败），本次未覆盖旧值。";
+        }
       }
       const merged = mergeTags(entry.tags, old.tags);
       if (merged.length) entry.tags = merged; else delete entry.tags;
@@ -11336,6 +11360,7 @@ function acceptFactCandidate(id) {
   const c = rows[at];
   const args = {
     layer: c.layer,
+    conflict: "取代", // 2026-12-11（审计修）：采纳候选是明确举动，同槽旧值走取代，不再被冲突守卫卡成 failed
     source: "从自动摘要提炼，经用户确认",
     note: c.reason ? `确认理由：${c.reason}` : undefined,
   };

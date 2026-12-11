@@ -44,6 +44,29 @@ ok("改：写入", /已更新/.test(r5), r5);
 ok("改：不留 supersedes", !rowsOf(relFile)[0].supersedes);
 ok("改：不再新增留档", rowsOf(supFile).length === 1);
 
+
+// 2026-12-11（小狐狸审计修）：改回旧值不能把自己写进 supersedes，否则当前值会"被自己取代"
+const back = writeMemory({ layer: "relation", keyword: "测试槽", meaning: "旧值A", conflict: "取代" });
+const backRow = rowsOf(relFile)[0];
+ok("改回旧值：写入", /已更新/.test(back), back);
+ok("改回旧值：supersedes 不含自己", !(backRow.supersedes || []).includes(backRow.hash), JSON.stringify(backRow.supersedes));
+
+// 带 hash 参数不能绕过同槽冲突
+writeMemory({ layer: "relation", keyword: "绕过测试", meaning: "A" });
+const bypass = writeMemory({ layer: "relation", keyword: "绕过测试", meaning: "B", hash: "deadbeef" });
+ok("带 hash 也不能绕过冲突", /同槽冲突/.test(bypass), bypass);
+
+// 数字类：1.5万 与 15万 不能被判成同值
+writeMemory({ layer: "relation", keyword: "数字槽", meaning: "1.5万" });
+const num = writeMemory({ layer: "relation", keyword: "数字槽", meaning: "15万" });
+ok("1.5万 vs 15万 算冲突", /同槽冲突/.test(num), num);
+
+// 冲突拒写时，records 副册不能先落盘
+const recFile = path.join(TMP, "deep", "records.jsonl");
+const recBefore = rowsOf(recFile).length;
+writeMemory({ layer: "relation", keyword: "数字槽", meaning: "15万", records: [{ sub: "测试主词", attr: "测试副词", state: "不该落" }] });
+ok("冲突拒写时 records 不落", rowsOf(recFile).length === recBefore, String(rowsOf(recFile).length));
+
 const n1 = writeMemory({ layer: "note", text: "临时说明A：凭证在 private 目录", tags: ["工具/插件"] });
 ok("笔记写入", /已写入笔记/.test(n1), n1);
 const noteHash = (n1.match(/hash ([0-9a-f]{8})/) || [])[1];

@@ -223,6 +223,7 @@
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
+| A-148 | 发版前审计发现 6 处：改回旧值自取代、hash 绕过冲突、标点归一误判、副册先落盘、留档失败仍覆盖、删笔记不清索引 | 〔数据/接口〕 | supersedes 剔除自身；守卫不看 hash；只归一中文字标点；refused 时 records/幕表/往来/事件/wiki 全不落；归档失败中止写；删除连 guide 与 cold 一起清 | test/conflict-note.mjs 26 项；node test-all.mjs 138/138 | 逐条回滚对应提交（index.js.bak-20261211-conflict 为改前底本） |
 | A-147 | 笔记每轮都进【最近笔记】注入，大多数用不上，白占窗口 | 〔默认〕 | buildInjectionText 的笔记块默认关（inject.notes=true 才开）；笔记仍可读文件 / memory_search / memory_locate | test/smoke「injection has 笔记」改为显式开；test/hooks 25 项 | config.json 写 inject.notes=true 即恢复 |
 | A-146 | 笔记按标签进顺手取回，只给半截提示，读笔记还得自己翻全文 | 〔默认〕 | buildRecallInjection 不再扫 notes；日期块也不再搜 notes；笔记仍可 memory_search / memory_locate 取 | test/inject-recall.mjs「notes 不进取回」；test-all | 恢复 notes 循环与 dayBlock 的 notes 路径 |
 | A-145 | 同槽改值静默覆盖；临时笔记（小纸条）不能原地改/真删 | 〔接口/数据〕（新增 deep/superseded.jsonl 留档；旧数据可读） | relation/user/saying 同 keyword 值不同先拒写，回「同槽冲突 #hash」并给 改/取代/保留（conflict=…）；取代时旧条整行进 superseded.jsonl、user 补记 supersedes；笔记支持 hash 原地改，memory_forget delete 可真删并归档 | test/conflict-note.mjs 21 项；node test-all.mjs 138/138 | 用 index.js.bak-20261211-conflict 覆盖 index.js 并同步 profile |
