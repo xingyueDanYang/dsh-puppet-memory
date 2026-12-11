@@ -101,7 +101,7 @@ const r2 = await 开关2.execute({ mode: "catalog" }, exec);
 ok("catalog 按组列出", String(r2.message).includes("bili_") && String(r2.message).includes("个"), String(r2.message).slice(0, 200));
 ok("catalog 不逐个铺开", !String(r2.message).includes("bili_search："), String(r2.message).slice(0, 200));
 
-// 4) 使用记录决定分组：最近用过的留在常用；8 天没碰的退回不用
+// 4) 前缀命中的一律收起：使用记录不再把工具提升回常用组（子代理用过也不行）
 const 使用记录 = path.join(TMP, "tools-toggle-usage.json");
 fs.writeFileSync(
   使用记录,
@@ -113,9 +113,9 @@ fs.writeFileSync(
 );
 const r3 = await 开关2.execute({ mode: "basic" }, exec);
 const 最新遮罩 = 遮罩[遮罩.length - 1];
-ok("最近用过的 bili_search 不再被挡", !最新遮罩.includes("bili_search"), JSON.stringify(最新遮罩));
-ok("8 天没用的 video_index 退回不用组", 最新遮罩.includes("video_index"), JSON.stringify(最新遮罩));
-ok("basic 消息带使用依据", String(r3.message).includes("用过") || String(r3.message).includes("常用"), String(r3.message));
+ok("用过一次的 bili_search 仍被挡", 最新遮罩.includes("bili_search"), JSON.stringify(最新遮罩));
+ok("8 天没用的 video_index 也在不用组", 最新遮罩.includes("video_index"), JSON.stringify(最新遮罩));
+ok("basic 消息说明不会自动回来", String(r3.message).includes("不会") && String(r3.message).includes("open"), String(r3.message));
 
 // 5) 持久化：新会话 assemble 时按上次的 basic 自动恢复遮罩
 const 钩子 = [];
@@ -132,7 +132,7 @@ const agent3 = { id: "t3", ctx: { tools: { restrict: (o) => { deny3.push(o.deny)
 let nextRan = false;
 const out3 = await 持久钩子[1]({}, { agent: agent3 }, async () => { nextRan = true; return { ok: 1 }; });
 ok("持久恢复会套 basic 遮罩", deny3.length === 1 && deny3[0].includes("video_index"), JSON.stringify(deny3));
-ok("最近的 bili_search 不挡", deny3[0] && !deny3[0].includes("bili_search"), JSON.stringify(deny3));
+ok("近用过的 bili_search 仍挡", deny3[0] && deny3[0].includes("bili_search"), JSON.stringify(deny3));
 ok("assemble 继续执行", nextRan && out3?.ok === 1);
 
 fs.rmSync(TMP, { recursive: true, force: true });

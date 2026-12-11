@@ -24,8 +24,8 @@ export const inject = ['tools']
 const 家目录 = process.env.DSH_HOME || join(homedir(), '.dsh')
 const 状态文件 = join(家目录, 'tools-toggle.json')
 const 使用文件 = join(家目录, 'tools-toggle-usage.json')
-// 「不用」= 前缀命中 且 最近 N 天没调用过；用过一次就留在常用组，N 天没再碰才退回不用组
-const 常用天数 = 7
+// 「不用」= 前缀命中，一律收起；不再按使用记录提升
+// 2026-12-11（丹阳）：子代理用过一次就会把它们提升进常用组，白占主会话的提示词；临时要用走 mode=open
 
 const 工具名 = 'tools_toggle'
 
@@ -65,12 +65,11 @@ const 记使用 = (name) => {
     /* 使用记录写不进去不影响开关 */
   }
 }
-const 最近用过 = (row) => Boolean(row && Number(row.last) && Date.now() - Number(row.last) < 常用天数 * 86400000)
-const 分两组 = (names, usage = 读使用()) => {
+const 分两组 = (names) => {
   const 用 = []
   const 不用 = []
   for (const n of names) {
-    if (不用前缀.some((p) => n === p || n.startsWith(p)) && !最近用过(usage[n])) 不用.push(n)
+    if (不用前缀.some((p) => n === p || n.startsWith(p))) 不用.push(n)
     else 用.push(n)
   }
   return { 用, 不用 }
@@ -268,7 +267,7 @@ function 注册开关(ctx) {
           ok: true,
           mode: 'basic',
           hidden: 实际.length,
-          message: `已只收起 ${实际.length} 个 ${常用天数} 天没用的（B站/视频/音频/图库/表情/图像生成等）；用过的会自动留在常用组。要全放回：${工具名} mode=work。`,
+          message: `已只收起 ${实际.length} 个长期不用的（B站/视频/音频/图库/表情/图像生成等）；这组不会因为用过一次就自动回来，要临时放回：${工具名} mode=open names=…。`,
         }
       }
 
