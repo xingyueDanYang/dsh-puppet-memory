@@ -204,6 +204,8 @@ const PATHS = {
   // A-145（0.50）：记录册——一行一条「主词｜副词｜状态」（如 父亲｜芹菜｜不喜欢）。
   // 与 relations 分开存、分别检索，钩子判定共用（主词或副词任一命中即算）。
   records: path.join(MEM_DIR, "deep", "records.jsonl"),
+  // 2026-12-11：被取代的旧条目按时间留档（append-only），追取代顺序用。
+  superseded: path.join(MEM_DIR, "deep", "superseded.jsonl"),
   lexicon: path.join(MEM_DIR, "deep", "lexicon.jsonl"),
   // 主词表（一级索引）：主词带启用状态，停用后其下所有副词记录退出检索
   recordSubjects: path.join(MEM_DIR, "deep", "record-subjects.jsonl"),
@@ -2418,11 +2420,8 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
       if (!e || e.voided) continue;
       pushHit("user", e.keyword, e);
     }
-    for (const e of tailJsonl(PATHS.notes, 60)) {
-      if (!e || e.voided) continue;
-      const tags = Array.isArray(e.tags) ? e.tags : [];
-      for (const t of tags) pushHit("note", t, e);
-    }
+    // 2026-12-11 丹阳：整个笔记文件不进「顺手取回」——笔记一般要看全文，
+    // 强弱提示只给半截反而还得自己再翻一遍。笔记仍可 memory_search / memory_locate 取。
   } catch {
     return "";
   }
@@ -2444,7 +2443,6 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
             diaryDir: PATHS.diaryDir,
             relations: PATHS.relations,
             user: PATHS.user,
-            notes: PATHS.notes,
           },
           nowMs,
           maxLines: Math.max(1, Math.min(3, Number(rec.dayMaxLines) || 3)),
@@ -3345,7 +3343,9 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
   const notes = tailJsonl(PATHS.notes, 24)
     .filter((n) => !suppressed.has(String(n?.hash || "")) && !n?.voided && !isWorkLog(n) && !(excludeNotes && excludeNotes.has(String(n?.hash || ""))))
     .slice(-6);
-  if (notes.length && want("notes")) {
+  // 2026-12-11 丹阳：笔记默认不再进注入（绝大多数用不上；要看直接读文件或 memory_search）。
+  // 需要旧行为时在 config.json 写 inject.notes = true。
+  if (cfg?.inject?.notes === true && notes.length && want("notes")) {
     // 2026-11-25：开 hooks 时，超过 300 字的笔记只占一行钩子，正文用 memory_locate ref= 取。
     const useHooks = !compact && hooksEnabled(cfg);
     const hookRefs = [];
@@ -6983,6 +6983,22 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
 
 // v0.35（B-55）：标废 / 恢复。数据不删，只加 voided:{at,reason}；
 // 标废后不进注入、默认不进检索，但 memory_locate 仍能查到原因（可回查是底线）。
+// 2026-12-11：笔记是临时使用的小纸条，允许真删（先归档，不静默消失）。
+function hardDeleteNote(rawHash) {
+  const want = String(rawHash || "").trim().toLowerCase();
+  if (want.length < 8) return "";
+  const rows = readJsonl(PATHS.notes);
+  const at = rows.findIndex((r) => String(r.hash || "").toLowerCase().startsWith(want));
+  if (at < 0) return "";
+  const [gone] = rows.splice(at, 1);
+  try {
+    fs.mkdirSync(PATHS.archive, { recursive: true });
+    appendJsonl(path.join(PATHS.archive, `deleted-notes-${new Date().toISOString().slice(0, 10)}.jsonl`), { kind: "hard-deleted", at: nowISO(), row: gone });
+  } catch {}
+  writeJsonl(PATHS.notes, rows);
+  return `已删除笔记 #${String(gone.hash || "").slice(0, 8)}（${String(gone.text || "").length} 字）；已归档到 behavior/archive/，要找回可从那里取。`;
+}
+
 function voidMemory(args) {
   const action = String(args?.action || "void");
   const reason = String(args?.reason || "").trim();
@@ -7085,7 +7101,7 @@ function beijingStampOf(entry) {
 
 // 2026-11-25（丹阳同意）：按 keyword 定位时，把同一 keyword 的所有版本一并列出。
 // 只对有版本语义的层生效（关系/笔记/常言/便签/记录册）；其它层与 hash 定位完全走老路径。
-const VERSION_FILES = () => [PATHS.relations, PATHS.notes, PATHS.sayings, PATHS.memo, PATHS.records];
+const VERSION_FILES = () => [PATHS.relations, PATHS.notes, PATHS.sayings, PATHS.memo, PATHS.records, PATHS.superseded];
 const VERSION_MAX = 10;
 
 function versionSummaryOf(entry) {
@@ -7163,9 +7179,11 @@ function locateVersions(keyword, layer) {
       const hashText = String(e.hash || "无");
       const status = e.voided
         ? `已标废${e.voided.supersededBy ? ` → 被 #${String(e.voided.supersededBy).slice(0, 8)} 取代` : ""}`
-        : latest && r === latest
-          ? "最新生效"
-          : "旧版（未标废）";
+        : e.supersededBy
+          ? `已取代 → #${String(e.supersededBy).slice(0, 8)}`
+          : latest && r === latest
+            ? "最新生效"
+            : "旧版（未标废）";
       lines.push(`  ${versionDateOf(e)}  #${hashText}  〔${status}〕  ${versionSummaryOf(e)}`);
     }
     if (g.rows.length > VERSION_MAX) lines.push(`  … 共 ${g.rows.length} 个版本，已列前 ${VERSION_MAX}`);
@@ -9973,6 +9991,40 @@ function sourceOrSelf(raw) {
   return s || NO_SOURCE;
 }
 
+// 2026-12-11（丹阳定）：同槽改值先提示「改/取代/保留」，不静默覆盖。
+function conflictModeOf(raw) {
+  const s = String(raw || "").trim();
+  if (s === "replace") return "改";
+  if (s === "supersede") return "取代";
+  if (s === "keep") return "保留";
+  return ["改", "取代", "保留"].includes(s) ? s : "";
+}
+function slotValueOf(layer, entry) {
+  if (!entry) return "";
+  if (layer === "relation" || layer === "saying") return String(entry.meaning || "");
+  return String(entry.text || "");
+}
+function normSlotValue(s) {
+  return String(s || "").replace(/[\s，。！？、,.!?;；:：""''（）()《》<>-]/g, "").trim();
+}
+function slotConflictNotice(layer, oldEntry, nextText) {
+  const oldHash = String(oldEntry?.hash || "").slice(0, 8) || "未知";
+  const oldVal = slotValueOf(layer, oldEntry);
+  return [
+    `⚠ 同槽冲突：这条和 #${oldHash}（旧值：${clip(oldVal, 80)}）不一样，本次没写。`,
+    `这次要写的是：${clip(nextText, 80)}`,
+    "三选一，确认后带 conflict=改 / 取代 / 保留 重写：",
+    "· 改：覆盖旧值，不留旧版本（笔误、补字用）",
+    "· 取代：新条取代旧条，旧值记进 supersedes，能追顺序",
+    "· 保留：不动旧值，本次不写",
+  ].join("\n");
+}
+function archiveSuperseded(layer, oldEntry, byHash, at) {
+  try {
+    appendJsonl(PATHS.superseded, { ...oldEntry, kind: "superseded", layer, supersededBy: byHash, supersededAt: at });
+  } catch {}
+}
+
 function writeMemory(args) {
   const a = args || {};
   // 工作日志是独立模式：给了 worklog 就只记日志，不写任何记忆层（2026-11-25 丹阳定）
@@ -10114,8 +10166,16 @@ function writeMemoryCore(args) {
     const rows = readJsonl(PATHS.relations);
     const at = rows.findIndex((r) => r.keyword === keyword);
     let updated = false;
+    const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
+      if (!args.hash) {
+        const oldVal = slotValueOf("relation", old);
+        if (oldVal && normSlotValue(oldVal) !== normSlotValue(meaning)) {
+          if (!conflictMode) return slotConflictNotice("relation", old, meaning);
+          if (conflictMode === "保留") return `未写入：保留 #${String(old.hash || "").slice(0, 8)} 的旧值（${clip(oldVal, 40)}）。`;
+        }
+      }
       entry.useCount = Number(old.useCount || 0);
       entry.cue = mergeCue(entry.cue, old.cue) || undefined;
       if (!entry.cue) delete entry.cue;
@@ -10131,9 +10191,10 @@ function writeMemoryCore(args) {
       if (old.voided && !entry.voided) entry.voided = old.voided; // 标废是状态，不因内容更新而消失
       const relAliases = mergeAliases(entry.aliases, old.aliases);
       if (relAliases.length) entry.aliases = relAliases; else delete entry.aliases;
-      if (old.hash && old.hash !== entry.hash) {
+      if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
         entry.supersedes = [...prev, old.hash].slice(-5);
+        archiveSuperseded("relation", old, entry.hash, ts);
       }
       const merged = mergeTags(entry.tags, old.tags);
       if (merged.length) entry.tags = merged; else delete entry.tags;
@@ -10170,8 +10231,16 @@ function writeMemoryCore(args) {
     const rows = readJsonl(PATHS.user);
     const at = keyword ? rows.findIndex((r) => r.keyword === keyword) : -1;
     let updated = false;
+    const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
+      if (!args.hash) {
+        const oldVal = slotValueOf("user", old);
+        if (oldVal && normSlotValue(oldVal) !== normSlotValue(text)) {
+          if (!conflictMode) return slotConflictNotice("user", old, text);
+          if (conflictMode === "保留") return `未写入：保留 #${String(old.hash || "").slice(0, 8)} 的旧值（${clip(oldVal, 40)}）。`;
+        }
+      }
       if (!userNote && old.note) entry.note = old.note;
       if (!String(args.source || "").trim() && old.source) entry.source = old.source;
       if (!entry.quote && old.quote) entry.quote = old.quote;
@@ -10183,6 +10252,11 @@ function writeMemoryCore(args) {
       if (merged.length) entry.tags = merged; else delete entry.tags;
       const userAliases = mergeAliases(entry.aliases, old.aliases);
       if (userAliases.length) entry.aliases = userAliases; else delete entry.aliases;
+      if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
+        const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
+        entry.supersedes = [...prev, old.hash].slice(-5);
+        archiveSuperseded("user", old, entry.hash, ts);
+      }
       rows[at] = entry;
       updated = true;
     } else {
@@ -10235,6 +10309,18 @@ function writeMemoryCore(args) {
     {
       const rejected = guardReject(text, "note");
       if (rejected) return rejected;
+    }
+    // 2026-12-11：临时使用的小纸条（笔记）允许原地改，不必另起一条。
+    const editHash = String(args.hash || "").trim().toLowerCase();
+    if (editHash) {
+      if (editHash.length < 8) return "改笔记要给完整 hash（至少 8 位）";
+      const rows = readJsonl(PATHS.notes);
+      const at = rows.findIndex((r) => String(r.hash || "").toLowerCase().startsWith(editHash));
+      if (at < 0) return `没找到要改的笔记（hash ${editHash}）；先用 memory_locate 定位。`;
+      const old = rows[at];
+      rows[at] = { ...old, text, keywords: keywordsOf(text), editedAt: ts };
+      writeJsonl(PATHS.notes, rows);
+      return `已修改笔记 #${String(old.hash || "").slice(0, 8)}（原地改，没另起版本）`;
     }
 
     const { tags, note: tagsNote } = checkedTags(args.tags);
@@ -10302,8 +10388,16 @@ function writeMemoryCore(args) {
     const rows = readJsonl(PATHS.sayings);
     const at = rows.findIndex((r) => r.keyword === keyword);
     let updated = false;
+    const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
+      if (!args.hash) {
+        const oldVal = slotValueOf("saying", old);
+        if (oldVal && normSlotValue(oldVal) !== normSlotValue(meaning)) {
+          if (!conflictMode) return slotConflictNotice("saying", old, meaning);
+          if (conflictMode === "保留") return `未写入：保留 #${String(old.hash || "").slice(0, 8)} 的旧值（${clip(oldVal, 40)}）。`;
+        }
+      }
       entry.useCount = Number(old.useCount || 0);
       entry.cue = mergeCue(entry.cue, old.cue) || undefined;
       if (!entry.cue) delete entry.cue;
@@ -10319,9 +10413,10 @@ function writeMemoryCore(args) {
       if (old.voided && !entry.voided) entry.voided = old.voided;
       const sayAliases = mergeAliases(entry.aliases, old.aliases);
       if (sayAliases.length) entry.aliases = sayAliases; else delete entry.aliases;
-      if (old.hash && old.hash !== entry.hash) {
+      if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
         entry.supersedes = [...prev, old.hash].slice(-5);
+        archiveSuperseded("saying", old, entry.hash, ts);
       }
       const merged = mergeTags(entry.tags, old.tags);
       if (merged.length) entry.tags = merged; else delete entry.tags;
@@ -13050,6 +13145,8 @@ function apply(ctx) {
         properties: {
           layer: { type: "string", enum: ["relation", "user", "memo", "note", "saying", "persona", "diary"], description: "记忆层：relation 人和关系（最常用，每轮注入）/ user 档案 / note 笔记 / memo 便签 / saying 梗和口头禅 / persona 人设 / diary 日记" },
           text: { type: "string", description: "note/diary/persona/user/memo 的正文" },
+          hash: { type: "string", description: "改笔记用：给那条笔记的 hash（至少 8 位），原地改、不新增条目" },
+          conflict: { type: "string", enum: ["改", "取代", "保留"], description: "同 keyword 值不一样时会先拒写并给冲突提示；确认后带这个重写：改=覆盖不留旧版 / 取代=旧值记入 supersedes 可追顺序 / 保留=不动旧值" },
           worklog: { type: ["object", "boolean"], description: "工作日志（独立模式）：仍需给 layer；给了它只往 behavior/worklog/YYYY-MM-DD.md 追加一行，不写记忆层。true 用 text 当 what；对象 { what, artifact, status:'verified'|'unverified' }" },
           keyword: { type: "string", description: "relation/saying 的关键词；user 可选（给关键词则同关键词更新，不给则追加）" },
           meaning: { type: "string", description: "relation/saying 的详细解释或含义" },
@@ -14213,7 +14310,7 @@ function apply(ctx) {
           action: { type: "string", enum: ["list", "suppress", "unsuppress", "delete", "overview", "memo-clear", "void", "unvoid"], description: "要做什么，默认 list" },
           session: { type: "string", description: "会话 id，默认当前会话" },
           hashes: { type: "array", items: { type: "string" }, description: "suppress/unsuppress 用：要处理的 hash（或 core/state/social/persona）" },
-          hash: { type: "string", description: "delete 用：本会话条目的 hash；action=void/unvoid 用：要标废/恢复的条目 hash（可只给前 8 位）" },
+          hash: { type: "string", description: "delete 用：本会话条目的 hash（笔记也能真删，进 archive）；action=void/unvoid 用：要标废/恢复的条目 hash（可只给前 8 位）" },
           keyword: { type: "string", description: "action=void 用：没有 hash 时按关键词定位" },
           reason: { type: "string", description: "action=void 用：为什么作废（必填，写进条目，以后能查回来）" },
           by: { type: "string", description: "action=void 用：被哪条新记忆取代（新条 hash 前 8 位）" },
@@ -14261,7 +14358,11 @@ function apply(ctx) {
           }
           if (action === "delete") {
             const res = mem.deleteEntry(sid, args?.hash);
-            if (!res.ok) return `没删成：${res.error}`;
+            if (!res.ok) {
+              const noteGone = hardDeleteNote(args?.hash);
+              if (noteGone) return noteGone;
+              return `没删成：${res.error}`;
+            }
             return `已删除本会话片段 ${res.hash}（${res.kind}，${String(res.ts).slice(0, 16)}）——已归档到 behavior/archive/deleted-*.jsonl，可找回。`;
           }
           return `未知 action：${action}（list / suppress / unsuppress / delete / overview）`;
@@ -14950,7 +15051,7 @@ const plugin = {
   apply,
 };
 
-export { archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { hardDeleteNote, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

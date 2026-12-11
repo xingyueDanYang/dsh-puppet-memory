@@ -1,5 +1,6 @@
 # 版本历史
 
+- **0.64.1（2026-12-11，正式版）**：**同槽冲突先问、取代留档、笔记可改可删**。① relation/user/saying 写同 keyword 但值不同时先不写，回一条「同槽冲突 #hash」并给 **改 / 取代 / 保留** 三选一（`conflict=改|取代|保留`）；值相同、只补标签/备注时不打扰。② 选「取代」时旧条整行追加进 `deep/superseded.jsonl`（带 `supersededBy` 与时间），supersedes 链不再只有一串查不到的 hash；user 层也补记 supersedes。③ 笔记（临时使用的小纸条）支持按 `hash` 原地改，`memory_forget action=delete` 可真删并归档到 `behavior/archive/deleted-notes-*.jsonl`；笔记不当历史条目，改/删都不产生版本。④ 整个笔记文件退出「顺手取回」：不再按标签做强弱提示（笔记要看全文，半截提示反而还得自己再翻），仍可用 memory_search / memory_locate 取。⑤ 笔记默认不再进注入（【最近笔记】整块关掉，绝大多数用不上；要旧行为在 config.json 写 inject.notes=true），要看直接读 notes.jsonl 或检索。
 - **0.64.0（2026-12-10）**：**日记存全文、压缩可追溯、摘要从头重建**。① 日记每回合存全文（默认 20 万字/回合，0=不截断；旧默认配置自动迁移）；② 新增压缩日记（`kind=compaction`，带第几次、`seqFrom–seqTo`、压缩前最后一条与分界文案），注入提示也带真实会话与门牌；③ 摘要改为从原始回合重建（旧摘要不进输入），条目带 `anchors/where/clues`，「线索（未核）」单独存、不混进事实；④ `memory_write` 五层没出处就存「无出处（自述）」，更新时保留旧出处；⑤ 交接只截本会话，没有会话 id 直接拒绝；⑥ 工具说明整理（26 条，总量 15,078→13,725 字符）与文档错漏修正（打包隐私、安装指令设置页、工具数/默认值等）。
   - ① 日记全文：`writeTurnDiary` 每回合存全文，`diary.maxChars` 默认 200000（0=不截断）；旧默认 `fullText:false + 8000` 自动迁移。
   - ② 压缩日记：`writeCompactionDiary` 写 `kind=compaction`，带 nth/seqFrom/seqTo/beforeHash/turnsBefore 与「第 N 次压缩分界」；注入文案带真实 session 与 seqFrom–seqTo。

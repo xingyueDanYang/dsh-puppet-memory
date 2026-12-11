@@ -37,7 +37,7 @@ try {
   ok("另一个别名也能搜到", hitAlias2.includes(r1.hash));
 
   // ---- 4. 更新时别名取并集 ----
-  writeMemory({ layer: "relation", keyword: "小号回话节奏", meaning: "QQ 小号多久回一次消息的规矩（更新）", aliases: "多久回" });
+  writeMemory({ layer: "relation", keyword: "小号回话节奏", meaning: "QQ 小号多久回一次消息的规矩（更新）", aliases: "多久回", conflict: "取代" });
   const r2 = rowsOf(REL)[0];
   ok("更新后别名并集", r2.aliases.length === 3 && r2.aliases.includes("回复频率") && r2.aliases.includes("多久回"), JSON.stringify(r2.aliases));
 

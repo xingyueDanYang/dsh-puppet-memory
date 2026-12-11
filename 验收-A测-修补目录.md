@@ -207,3 +207,22 @@
 | A-113 | 随口提到的人给整张卡、本人说话反而只给一句 | 〔默认〕 | `memory_people` 名片 + 亲疏 close/know；mention 一句、speaker 整卡 | `test/people.mjs` | `people.enabled=false` |
 | A-114 | 换个写法就搜不到（繁体/全角/别名） | 〔默认〕 | 词形归一（NFKC+繁简+大小写）+ 按文件的写法表 `deep/lexicon/*.jsonl` + 两段式扩展（×0.85、标「写法匹配」） | `test/lexicon.mjs` 17 项、`test/lexicon-search.mjs` 10 项 | 删 `deep/lexicon/` 即只剩折叠 |
 | A-137 | B-108「SQLite 用于小、临时、查得勤的派生数据」在 2026-12-08 被放弃：实测 asOf 下 SQLite 与 JSONL 全量扫的结果/计数对不上（生日 7 条 vs 2 条），预热后还慢一倍多 | 〔无〕（只归档口径，不动代码） | 从 `验收-B测-待办.md` 删掉该行、在本目录留档；结论固定为检索只走 JSONL 全量扫，不再评估 SQLite | `grep -c "B-108" 验收-B测-待办.md` 应为 0；本目录有 A-137 | 删掉本行并把 B-108 行贴回 B 清单（原文在 git 历史与 `.bak-20261210` 里） |
+
+## 0.64.0（2026-12-10，正式版：日记全文 / 压缩分界 / 摘要重建 / 来源记录）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-138 | 日记每回合只存 8000 字，长回合被截，回原文就断 | 〔默认〕 | diary.maxChars 默认 200000（0=不截断）；旧默认 fullText:false + 8000 自动迁移，显式改过的不动 | test/diary-full.mjs、test/config-migration.mjs | 改回 diary.fullText=false、maxChars=8000 |
+| A-139 | 上下文压缩后只剩摘要，不知道压到哪、回不到原文 | 〔数据〕（只加 kind=compaction 行，旧数据可读） | writeCompactionDiary 写第几次、seqFrom–seqTo、压缩前最后一条 hash、分界文案；注入带真实 session 与门牌 | test/diary-compaction.mjs 12 项 | 忽略该 kind 行即可，不影响旧格式 |
+| A-140 | 自动摘要接着旧摘要往下压，越压越偏、不可回溯 | 〔数据〕（新增 anchors/clues 字段） | runAutoSummary 从原始 turn 窗口重建，旧摘要不进输入；条目带 anchors/where/clues，「线索（未核）」不进正文 | test/auto-summary-rebuild.mjs 12 项 | 旧摘要条目仍在日记里，可检索 |
+| A-141 | 只返回线索时写出空正文摘要，还把回合计成已覆盖（发版前审出） | 〔数据〕 | 先剥前缀再识别线索；正文为空返回 skipped:"empty"，不落盘、不 note；两次写入包 try/catch | test/auto-summary-rebuild.mjs 的「只返回线索不写摘要」两项 | 回滚该提交 |
+| A-142 | 文字条目没出处留空、图片/音频不登记来源 | 〔默认〕 | sourceOrSelf 落「无出处（自述）」；带媒体的条目没给 source 也给资产登记；历史资产补到 75/76 | test/source-marker.mjs 8 项；memory_image source-stats | 停用新登记逻辑即可，已写行保留 |
+| A-143 | 交接省略 summary 时跨会话截日记 | 〔接口〕 | recentDiaryExcerpt(sessionId) 只截本会话；没有会话 id 直接拒绝 | smoke 内 handoff 断言 | 回滚该提交 |
+| A-144 | 工具说明重复、文档数值与代码不一致 | 〔无〕 | 26 条说明去重（15,078→13,725 字符）；docs 显式 7 篇；安装指令/工具数/默认值按代码校正 | 发版预检 24/24；node test-all.mjs 137/137 | 回滚文档提交 |
+## 0.64.1（2026-12-11，正式版：冲突提示 / 取代留档 / 笔记去噪）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-147 | 笔记每轮都进【最近笔记】注入，大多数用不上，白占窗口 | 〔默认〕 | buildInjectionText 的笔记块默认关（inject.notes=true 才开）；笔记仍可读文件 / memory_search / memory_locate | test/smoke「injection has 笔记」改为显式开；test/hooks 25 项 | config.json 写 inject.notes=true 即恢复 |
+| A-146 | 笔记按标签进顺手取回，只给半截提示，读笔记还得自己翻全文 | 〔默认〕 | buildRecallInjection 不再扫 notes；日期块也不再搜 notes；笔记仍可 memory_search / memory_locate 取 | test/inject-recall.mjs「notes 不进取回」；test-all | 恢复 notes 循环与 dayBlock 的 notes 路径 |
+| A-145 | 同槽改值静默覆盖；临时笔记（小纸条）不能原地改/真删 | 〔接口/数据〕（新增 deep/superseded.jsonl 留档；旧数据可读） | relation/user/saying 同 keyword 值不同先拒写，回「同槽冲突 #hash」并给 改/取代/保留（conflict=…）；取代时旧条整行进 superseded.jsonl、user 补记 supersedes；笔记支持 hash 原地改，memory_forget delete 可真删并归档 | test/conflict-note.mjs 21 项；node test-all.mjs 138/138 | 用 index.js.bak-20261211-conflict 覆盖 index.js 并同步 profile |

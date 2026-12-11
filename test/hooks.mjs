@@ -26,8 +26,8 @@ let pass = 0;
 const fails = [];
 const ok = (n, c, x = "") => (c ? (pass += 1) : fails.push(n + (x ? "（" + x + "）" : "")));
 
-const cfgOff = { recall: { hooks: false }, inject: { maxChars: 4000 } };
-const cfgOn = { recall: { hooks: true }, inject: { maxChars: 4000 } };
+const cfgOff = { recall: { hooks: false }, inject: { maxChars: 4000, notes: true } };
+const cfgOn = { recall: { hooks: true }, inject: { maxChars: 4000, notes: true } };
 
 const off = buildInjectionText(cfgOff, 0, { primary: "balanced" }, {});
 const on = buildInjectionText(cfgOn, 0, { primary: "balanced" }, {});
@@ -87,7 +87,7 @@ ok("⑩ 结构含 byHash/byRef/counters", st.byHash && st.byRef && typeof st.cou
 ok("⑦ hooks 关：正文仍裁到 320 字", off.includes("长".repeat(320)) && !off.includes("长".repeat(321)), String(off.length));
 // 没有 hash 的长条目不能生成钩子（没法稳定引用）
 fs.appendFileSync(path.join(TMP, "behavior", "notes.jsonl"), JSON.stringify({ kind: "note", ts: "2026-11-25T12:00:00.000Z", text: "无".repeat(400) }) + "\n", "utf8");
-const on2 = buildInjectionText({ recall: { hooks: true }, inject: { maxChars: 4000 } }, 0, { primary: "balanced" }, {});
+const on2 = buildInjectionText({ recall: { hooks: true }, inject: { maxChars: 4000, notes: true } }, 0, { primary: "balanced" }, {});
 ok("无 hash 的长条目保持原样（不生成钩子）", on2.includes("无".repeat(40)) && !/- N\d+ ｜ [^｜]*无/.test(on2), on2.slice(0, 120));
 // 短条目门槛
 ok("门槛是 300 字", HOOK_MIN_CHARS === 300, String(HOOK_MIN_CHARS));

@@ -50,9 +50,9 @@ try {
   const r2 = buildRecallInjection(cfg, "今天吃白米饭");
   ok("user 关键词命中", r2.includes("白米饭"), r2);
 
-  // ---- 命中 notes tag ----
+  // ---- 2026-12-11 丹阳：整个笔记文件不进顺手取回（笔记要看全文，半截提示反而添乱） ----
   const r3 = buildRecallInjection(cfg, "帮我看看出图");
-  ok("notes 标签命中", r3.includes("ComfyUI"), r3);
+  ok("notes 不进取回", !r3.includes("ComfyUI"), r3);
 
   // ---- 关键词带括号说明：拆词干也要能命中 ----
   const r4 = buildRecallInjection(cfg, "青鸟那本小说的设定呢");

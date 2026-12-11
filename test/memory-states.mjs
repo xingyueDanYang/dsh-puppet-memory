@@ -49,7 +49,7 @@ writeMemory({ layer: "relation", keyword: "乱写状态", meaning: "state=bogus"
 ok("未知状态不入库", byKeyword("乱写状态").state === undefined, String(byKeyword("乱写状态").state));
 
 // ---- 4. 更新已有条目时保留旧状态（不会因为没传就丢） ----
-writeMemory({ layer: "relation", keyword: "发 npm 包", meaning: "0.32.0 发到 npm（补一条细节）" });
+writeMemory({ layer: "relation", keyword: "发 npm 包", meaning: "0.32.0 发到 npm（补一条细节）", conflict: "取代" });
 ok("更新后 state 仍为 failed", byKeyword("发 npm 包").state === "failed", String(byKeyword("发 npm 包").state));
 ok("更新后 proof 仍在", String(byKeyword("发 npm 包").proof || "").includes("冻结"));
 

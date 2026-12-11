@@ -98,7 +98,7 @@ try {
   const rBad = writeMemory({ layer: "relation", keyword: "测试关系", meaning: "Ã¢â‚¬â„¢ 坏编码" });
   ok("relation 乱码被拒", rBad.includes("写入被拒"), rBad);
   const r1 = writeMemory({ layer: "relation", keyword: "测试关系", meaning: "第一次写入" });
-  const r2 = writeMemory({ layer: "relation", keyword: "测试关系", meaning: "第二次写入（更新）" });
+  const r2 = writeMemory({ layer: "relation", keyword: "测试关系", meaning: "第二次写入（更新）", conflict: "取代" });
   ok("relation 仍按关键词更新", r1.includes("已写入") && r2.includes("已更新"), `${r1} / ${r2}`);
 
   // ---- 10b. 显式打开近似合并时仍生效（功能还在，只是默认关） ----

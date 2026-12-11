@@ -157,7 +157,7 @@ const legacyMatch = legacyStats.match(/assets\/: (\d+) 张图片、(\d+) 段音�
 check("legacy entry without type counts as image", Boolean(legacyMatch) && Number(legacyMatch[1]) === 1 && Number(legacyMatch[2]) >= 3, legacyMatch?.[0]);
 // 同 keyword 再写是更新，不是追加重复
 const upd1 = mem.writeMemory({ layer: "relation", keyword: "重复测试", meaning: "第一版" });
-const upd2 = mem.writeMemory({ layer: "relation", keyword: "重复测试", meaning: "第二版" });
+const upd2 = mem.writeMemory({ layer: "relation", keyword: "重复测试", meaning: "第二版", conflict: "取代" });
 const relLines = fs.readFileSync(path.join(memDir, "behavior", "relations.jsonl"), "utf8").trim().split(/\r?\n/).filter(Boolean);
 const relObjs = relLines.map((l) => JSON.parse(l));
 const dup = relObjs.filter((r) => r.keyword === "重复测试");
@@ -173,7 +173,7 @@ check("search by tag only", tagSearch.includes("第一次·工作") && tagSearch
 const tagAnd = mem.searchMemory("华硕", "all", 10, "第一次");
 check("search tag+query intersection", tagAnd.includes("第一次·工作") && !tagAnd.includes("补录"), tagAnd.slice(0, 240));
 check("tag miss", mem.searchMemory("", "all", 10, "绝对没有的标签ZZZ").includes("没有找到"));
-const mergeUpd = mem.writeMemory({ layer: "relation", keyword: "第一次·工作", meaning: "更新释义", tags: ["关系"] });
+const mergeUpd = mem.writeMemory({ layer: "relation", keyword: "第一次·工作", meaning: "更新释义", tags: ["关系"], conflict: "取代" });
 check("tags merged on update", mergeUpd.includes("已更新") && mergeUpd.includes("〔关系·第一次·工作〕"), mergeUpd);
 const offVocab = mem.writeMemory({ layer: "relation", keyword: "词表测试", meaning: "词表内别名归一，词表外当自定义冷门标签", tags: ["看图", "不存在的词"] });
 // v0.37（B-78）：词表外不再静默丢弃——短的自定义标签会被收下并进冷门卡；超 3 个或超 8 字才丢
@@ -183,15 +183,16 @@ check("too-long custom tag dropped with note", tooLongTag.includes("丢弃") && 
 const aliasTag = mem.writeMemory({ layer: "relation", keyword: "别名测试", meaning: "二创应归一成形象", tags: ["二创"] });
 check("tag alias normalized", aliasTag.includes("〔形象〕"), aliasTag);
 check("tags normalize limits", mem.tagsOf(" 第一次 ，关系,关系,一个特别特别特别特别特别长的标签超过十六个字了").join("|") === "第一次|关系", mem.tagsOf("第一次,关系,关系,一个特别特别特别特别特别长的标签超过十六个字了").join("|"));
-const tagRemove = mem.writeMemory({ layer: "relation", keyword: "第一次·工作", meaning: "再更新一次释义", tags: ["-关系"] });
+const tagRemove = mem.writeMemory({ layer: "relation", keyword: "第一次·工作", meaning: "再更新一次释义", tags: ["-关系"], conflict: "取代" });
 check("tags removable with minus", tagRemove.includes("已更新") && !tagRemove.includes("〔关系"), tagRemove);
 
-const cfg = { inject: { maxChars: 1400 } };
+const cfg = { inject: { maxChars: 1400, notes: true } };
 const injection = mem.buildInjectionText(cfg);
 check("injection has puppet_memory", injection.includes("【记忆·跨会话摘要】"));
 check("injection has 人设", injection.includes("【人设】"));
 check("injection has 关系", injection.includes("【关系】"));
 check("injection has 笔记", injection.includes("【最近笔记】"));
+check("notes 默认不注入", !mem.buildInjectionText({ inject: { maxChars: 1400 } }).includes("【最近笔记】"));
 check("injection has 日记", injection.includes("【最近日记】"));
 check("injection under budget", injection.length <= 1400 + 240, `${injection.length} chars`);
 check("injection shows tags", injection.includes("〔"), injection.slice(0, 400));
@@ -383,7 +384,7 @@ check("guide links by keyword", linked.includes("线索测试"), linked.slice(0,
 check("guide links unknown", mem.guideLinks({ keyword: "根本不存在的节点ZZZ" }).includes("没有"));
 // 替代链：更新同 keyword 且内容变化时记旧 hash
 mem.writeMemory({ layer: "relation", keyword: "替代链测试", meaning: "替代链 v1", tags: ["记忆"] });
-mem.writeMemory({ layer: "relation", keyword: "替代链测试", meaning: "替代链 v2 内容变了", tags: ["记忆"] });
+mem.writeMemory({ layer: "relation", keyword: "替代链测试", meaning: "替代链 v2 内容变了", tags: ["记忆"], conflict: "取代" });
 const supRow = readRel().find((r) => r.keyword === "替代链测试");
 check("supersedes recorded", Array.isArray(supRow?.supersedes) && supRow.supersedes.length === 1, JSON.stringify(supRow?.supersedes));
 
