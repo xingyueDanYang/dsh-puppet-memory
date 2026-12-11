@@ -7,6 +7,7 @@ import path from "node:path";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-toggle-"));
 process.env.DSH_MEMORY_DIR = TMP;
+process.env.DSH_HOME = TMP;
 
 const mod = await import(new URL("../tools-toggle.js", import.meta.url).href);
 const { apply, registerToolsToggle, name } = mod;
@@ -45,7 +46,7 @@ ok("parameters 带 mode 且必填", def.parameters?.properties?.mode && (def.par
 ok(
   "mode 枚举齐全",
   JSON.stringify(def.parameters?.properties?.mode?.enum || []) ===
-    JSON.stringify(["chat", "work", "catalog", "open", "status"]),
+    JSON.stringify(["basic", "chat", "work", "catalog", "open", "status"]),
   JSON.stringify(def.parameters?.properties?.mode?.enum),
 );
 ok("有 output.schema（宿主会拒收没有的）", !!def.output?.schema);
@@ -74,6 +75,65 @@ ok(
   logged.some(([lv, m]) => lv === "error" && String(m).includes("注册失败")),
   JSON.stringify(logged.filter(([lv]) => lv === "error")),
 );
+
+// 3) basic：只挡「不用」组，常用工具留下；catalog 按前缀归组
+const 定义 = [
+  { name: "bili_search" },
+  { name: "video_index" },
+  { name: "audio_analyze" },
+  { name: "memory_write" },
+  { name: "tools_toggle" },
+];
+const 遮罩 = [];
+const 本组工具 = [];
+const ctx2 = {
+  logger: { info() {}, error() {} },
+  tools: { register: (d) => 本组工具.push(d), definitions: () => 定义 },
+};
+apply(ctx2);
+const 开关2 = 本组工具[0];
+const exec = { agent: { id: "t1", ctx: { tools: { restrict: (o) => { 遮罩.push(o.deny); return () => {}; } } } } };
+const r1 = await 开关2.execute({ mode: "basic" }, exec);
+ok("basic 返回 ok", r1.ok === true, JSON.stringify(r1));
+ok("basic 只挡不用组", 遮罩[0].includes("bili_search") && 遮罩[0].includes("video_index") && 遮罩[0].includes("audio_analyze"), JSON.stringify(遮罩[0]));
+ok("basic 不挡常用", !遮罩[0].includes("memory_write") && !遮罩[0].includes("tools_toggle"), JSON.stringify(遮罩[0]));
+const r2 = await 开关2.execute({ mode: "catalog" }, exec);
+ok("catalog 按组列出", String(r2.message).includes("bili_") && String(r2.message).includes("个"), String(r2.message).slice(0, 200));
+ok("catalog 不逐个铺开", !String(r2.message).includes("bili_search："), String(r2.message).slice(0, 200));
+
+// 4) 使用记录决定分组：最近用过的留在常用；8 天没碰的退回不用
+const 使用记录 = path.join(TMP, "tools-toggle-usage.json");
+fs.writeFileSync(
+  使用记录,
+  JSON.stringify({
+    bili_search: { n: 1, last: Date.now() },
+    video_index: { n: 1, last: Date.now() - 8 * 86400000 },
+  }),
+  "utf8",
+);
+const r3 = await 开关2.execute({ mode: "basic" }, exec);
+const 最新遮罩 = 遮罩[遮罩.length - 1];
+ok("最近用过的 bili_search 不再被挡", !最新遮罩.includes("bili_search"), JSON.stringify(最新遮罩));
+ok("8 天没用的 video_index 退回不用组", 最新遮罩.includes("video_index"), JSON.stringify(最新遮罩));
+ok("basic 消息带使用依据", String(r3.message).includes("用过") || String(r3.message).includes("常用"), String(r3.message));
+
+// 5) 持久化：新会话 assemble 时按上次的 basic 自动恢复遮罩
+const 钩子 = [];
+const ctx3 = {
+  logger: { info() {}, error() {} },
+  tools: { register() {}, definitions: () => 定义 },
+  on: (name, fn) => 钩子.push([name, fn]),
+};
+apply(ctx3);
+const 持久钩子 = 钩子.find(([n]) => n === "system-prompt/assemble");
+ok("注册了 system-prompt/assemble 钩子", !!持久钩子);
+const deny3 = [];
+const agent3 = { id: "t3", ctx: { tools: { restrict: (o) => { deny3.push(o.deny); return () => {}; } } } };
+let nextRan = false;
+const out3 = await 持久钩子[1]({}, { agent: agent3 }, async () => { nextRan = true; return { ok: 1 }; });
+ok("持久恢复会套 basic 遮罩", deny3.length === 1 && deny3[0].includes("video_index"), JSON.stringify(deny3));
+ok("最近的 bili_search 不挡", deny3[0] && !deny3[0].includes("bili_search"), JSON.stringify(deny3));
+ok("assemble 继续执行", nextRan && out3?.ok === 1);
 
 fs.rmSync(TMP, { recursive: true, force: true });
 

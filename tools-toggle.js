@@ -23,11 +23,63 @@ export const inject = ['tools']
 
 const 家目录 = process.env.DSH_HOME || join(homedir(), '.dsh')
 const 状态文件 = join(家目录, 'tools-toggle.json')
+const 使用文件 = join(家目录, 'tools-toggle-usage.json')
+// 「不用」= 前缀命中 且 最近 N 天没调用过；用过一次就留在常用组，N 天没再碰才退回不用组
+const 常用天数 = 7
 
 const 工具名 = 'tools_toggle'
 
+// 2026-12-11（丹阳）：从 dsh-tool-activator 借「基础工具 + 其余收起」的思路，但不用它的 defer 声明——
+// 那要宿主路由支持；这里就用现成的 restrict({deny})，把「从来不用的」挡掉。
+// 两组：常用（留着）、不用（按前缀归组，catalog 里只占一行）。
+const 不用前缀 = [
+  'bili_',
+  'video_',
+  'audio_',
+  'library_',
+  'meme_',
+  'learn_meme',
+  'search_meme_wiki',
+  'send_meme',
+  'transcribe_audio',
+  'feedback_meme_wiki',
+  'image_gen',
+  'codebuddy_ask',
+  'load_workspace_dependencies',
+]
+const 读使用 = () => {
+  try {
+    return JSON.parse(readFileSync(使用文件, 'utf8')) || {}
+  } catch {
+    return {}
+  }
+}
+const 记使用 = (name) => {
+  try {
+    const all = 读使用()
+    const row = all[name] && typeof all[name] === 'object' ? all[name] : {}
+    all[name] = { n: (Number(row.n) || 0) + 1, last: Date.now() }
+    mkdirSync(家目录, { recursive: true })
+    writeFileSync(使用文件, JSON.stringify(all, null, 2) + '\n', 'utf8')
+  } catch {
+    /* 使用记录写不进去不影响开关 */
+  }
+}
+const 最近用过 = (row) => Boolean(row && Number(row.last) && Date.now() - Number(row.last) < 常用天数 * 86400000)
+const 分两组 = (names, usage = 读使用()) => {
+  const 用 = []
+  const 不用 = []
+  for (const n of names) {
+    if (不用前缀.some((p) => n === p || n.startsWith(p)) && !最近用过(usage[n])) 不用.push(n)
+    else 用.push(n)
+  }
+  return { 用, 不用 }
+}
+
 // 每个会话作用域一层屏蔽：agentId -> { lift, names }
 const 会话遮罩 = new Map()
+// 持久模式恢复只做一次：避免每次 assemble 都重套一层
+const 已恢复 = new WeakSet()
 
 const 读状态 = () => {
   try {
@@ -47,8 +99,9 @@ const 写状态 = (mode, extra = {}) => {
 }
 
 const 一眼看清 = (agent) => {
-  const 已遮 = agent && 会话遮罩.has(String(agent.id))
-  return 已遮 ? 'chat' : 'work'
+  const 记录 = agent && 会话遮罩.get(String(agent.id))
+  if (!记录) return 'work'
+  return 记录.kind === 'basic' ? 'basic' : 'chat'
 }
 
 export function registerToolsToggle(ctx) {
@@ -74,13 +127,13 @@ function 注册开关(ctx) {
   ctx.tools.register({
     name: 工具名,
     description:
-      '工具开关：mode=chat 把工具全部收起（只留这个开关本身）；mode=catalog 列出收起工具的简要说明（让我自己判断要不要开）；mode=open 放回指定的几个（names=逗号分隔）；mode=work 全部放回；mode=status 看状态。下一轮生效，不用重启。',
+      '工具开关：mode=basic 只收起「从来不用」的一组（B站/视频/音频/图库/表情/图像生成等），常用工具照常；mode=chat 把工具全部收起（只留这个开关本身）；mode=catalog 按组列出收起工具的简要说明；mode=open 放回指定的几个（names=逗号分隔）；mode=work 全部放回；mode=status 看状态。下一轮生效，不用重启。',
     parameters: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
-          enum: ['chat', 'work', 'catalog', 'open', 'status'],
+          enum: ['basic', 'chat', 'work', 'catalog', 'open', 'status'],
           description: 'chat=收起工具；catalog=列出收起工具的说明；open=放回 names 里的工具；work=恢复全部；status=查看状态',
         },
         names: {
@@ -115,14 +168,23 @@ function 注册开关(ctx) {
         const 记录 = 会话遮罩.get(String(agent?.id || ''))
         const hidden = 记录?.names || []
         if (!hidden.length) return { ok: true, mode, hidden: 0, message: '现在没有收起的工具。' }
-        let defs = []
-        try { defs = ctx.tools.definitions(undefined) || [] } catch { defs = [] }
-        const 描述 = new Map(defs.map((d) => [d.name, String(d.description || '').replace(/\s+/g, ' ')]))
-        const lines = hidden.map((n) => {
-          const d = 描述.get(n) || ''
-          return d ? '- ' + n + '：' + d.slice(0, 60) : '- ' + n
+        // 按前缀归组：同一个插件的十几个工具只占一行，不再逐个铺开
+        const 组 = new Map()
+        for (const n of hidden) {
+          const 命中 = 不用前缀.find((p) => n === p || n.startsWith(p)) || '其它'
+          if (!组.has(命中)) 组.set(命中, [])
+          组.get(命中).push(n)
+        }
+        const lines = [...组.entries()].map(([k, ns]) => {
+          const 样本 = ns.slice(0, 6).join('、') + (ns.length > 6 ? '…' : '')
+          return '- ' + k + '：' + ns.length + ' 个（' + 样本 + '）'
         })
-        return { ok: true, mode, hidden: hidden.length, message: '已收起 ' + hidden.length + ' 个（要哪个用 open）：\n' + lines.join('\n') }
+        return {
+          ok: true,
+          mode,
+          hidden: hidden.length,
+          message: '已收起 ' + hidden.length + ' 个，按组：\n' + lines.join('\n') + '\n要放回哪几个：' + 工具名 + ' mode=open names=…',
+        }
       }
 
       // open：从收起名单里放回指定几个，其余继续收着
@@ -142,26 +204,30 @@ function 注册开关(ctx) {
         try { lift = actx.tools.restrict({ deny: 留 }) } catch (error) {
           return { ok: false, mode, message: '放回失败：' + (error?.message || error) }
         }
-        会话遮罩.set(String(agent?.id || ''), { lift, names: 留 })
+        会话遮罩.set(String(agent?.id || ''), { lift, names: 留, kind: 'chat' })
         写状态('chat', { hidden: 留.length })
         return { ok: true, mode: 'chat', hidden: 留.length, message: '已放回 ' + 要开.join('、') + '；仍收起 ' + 留.length + ' 个。' }
       }
 
       if (mode === 'status') {
         const 记录 = 会话遮罩.get(String(agent?.id || ''))
+        const 当前 = 一眼看清(agent)
+        const 数量 = 记录?.names?.length || 0
         return {
           ok: true,
-          mode: 一眼看清(agent),
-          hidden: 记录?.names?.length || 0,
+          mode: 当前,
+          hidden: 数量,
           message:
-            一眼看清(agent) === 'chat'
-              ? `现在是聊天模式：已收起 ${记录?.names?.length || 0} 个全局工具，只留 ${工具名}。要干活就 ${工具名} mode=work。`
-              : `现在是干活模式：工具都在。要单纯聊天就 ${工具名} mode=chat。`,
+            当前 === 'chat'
+              ? `现在是聊天模式：已收起 ${数量} 个全局工具，只留 ${工具名}。要干活就 ${工具名} mode=work。`
+              : 当前 === 'basic'
+                ? `现在是基础模式：收起 ${数量} 个长期不用的工具，常用工具都在。要全放回 ${工具名} mode=work；要全收起 mode=chat。`
+                : `现在是干活模式：工具都在。想省上下文就 ${工具名} mode=basic；要单纯聊天就 mode=chat。`,
         }
       }
 
-      if (mode !== 'chat' && mode !== 'work') {
-        return { ok: false, mode: 'unknown', message: `没有这个模式：${mode}（只认 chat / work / status）` }
+      if (mode !== 'chat' && mode !== 'work' && mode !== 'basic') {
+        return { ok: false, mode: 'unknown', message: `没有这个模式：${mode}（只认 basic / chat / work / catalog / open / status）` }
       }
 
       if (!actx || typeof actx.tools?.restrict !== 'function') {
@@ -169,6 +235,42 @@ function 注册开关(ctx) {
       }
 
       const key = String(agent.id || '')
+
+      // basic：只挡「从来不用」的那组，常用工具照常——这是压工具说明的主要入口
+      if (mode === 'basic') {
+        const 旧 = 会话遮罩.get(key)
+        if (旧) {
+          try { 旧.lift() } catch { /* 旧遮罩撤不掉也继续 */ }
+          会话遮罩.delete(key)
+        }
+        let all = []
+        try { all = ctx.tools.definitions(undefined) || [] } catch (error) {
+          return { ok: false, mode, message: `读不到工具名单：${error?.message || error}` }
+        }
+        const names = all.map((d) => d.name).filter((n) => n !== 工具名)
+        const { 不用 } = 分两组(names)
+        if (!不用.length) return { ok: true, mode: 'basic', hidden: 0, message: '没有可按组收起的工具（目录里没有 bili_/video_ 这些）。' }
+        let lift
+        let 实际 = 不用
+        try {
+          lift = actx.tools.restrict({ deny: 不用 })
+        } catch (error) {
+          实际 = []
+          for (const n of 不用) {
+            try { actx.tools.restrict({ deny: [n] }); 实际.push(n) } catch { /* 挡不住就跳过 */ }
+          }
+          if (!实际.length) return { ok: false, mode, message: `一个都挡不住：${error?.message || error}` }
+          lift = () => {}
+        }
+        会话遮罩.set(key, { lift, names: 实际, kind: 'basic' })
+        写状态('basic', { hidden: 实际.length })
+        return {
+          ok: true,
+          mode: 'basic',
+          hidden: 实际.length,
+          message: `已只收起 ${实际.length} 个 ${常用天数} 天没用的（B站/视频/音频/图库/表情/图像生成等）；用过的会自动留在常用组。要全放回：${工具名} mode=work。`,
+        }
+      }
 
       if (mode === 'work') {
         const 记录 = 会话遮罩.get(key)
@@ -224,7 +326,7 @@ function 注册开关(ctx) {
         lift = () => {}
       }
 
-      会话遮罩.set(key, { lift, names: 实际 })
+      会话遮罩.set(key, { lift, names: 实际, kind: 'chat' })
       写状态('chat', { hidden: 实际.length })
       return {
         ok: true,
@@ -235,6 +337,51 @@ function 注册开关(ctx) {
     },
   })
 
+  // 2026-12-11（丹阳）：basic 要持久——新会话/重启后按上次的模式自动恢复；只在 assemble 时补一次，
+  // 不再每次改工具表（每改一次就多一版说明、断一次缓存）。
+  ctx.on?.('system-prompt/assemble', async (_assembly, context, next) => {
+    try {
+      const agent = context?.agent
+      if (agent && !已恢复.has(agent) && 读状态().mode === 'basic') {
+        const actx = agent.ctx
+        if (actx && typeof actx.tools?.restrict === 'function' && !会话遮罩.has(String(agent.id || ''))) {
+          const all = ctx.tools.definitions(undefined) || []
+          const names = all.map((d) => d.name).filter((n) => n !== 工具名)
+          const { 不用 } = 分两组(names)
+          if (不用.length) {
+            try {
+              const lift = actx.tools.restrict({ deny: 不用 })
+              会话遮罩.set(String(agent.id || ''), { lift, names: 不用, kind: 'basic' })
+            } catch {
+              /* 恢复失败就保持全量，不挡干活 */
+            }
+          }
+          已恢复.add(agent)
+        }
+      }
+    } catch {
+      /* 恢复失败不影响本轮 */
+    }
+    return next()
+  })
+
+  // 2026-12-11（丹阳）：记「哪天真用过」——用过一次就进常用组，几天不碰才退回不用组
+  // 直接调用的工具走 session/event；run_code 里内嵌的工具走 ptc-dispatch-log（实测只挂前者时只记到 run_code）
+  ctx.on?.('session/event', (_session, event) => {
+    try {
+      if (event?.type === 'tool/call' && event.data?.name) 记使用(String(event.data.name))
+    } catch {
+      /* 记不上就算了，不影响调用 */
+    }
+  })
+  ctx.on?.('tools/ptc-dispatch-log', async (dispatch, next) => {
+    try {
+      if (dispatch?.name) 记使用(String(dispatch.name))
+    } catch {
+      /* 记不上就算了，不影响调用 */
+    }
+    return next()
+  })
   ctx.logger?.info?.(`[tools-toggle] 已挂上（状态文件：${状态文件}，上次：${读状态().mode || 'work'}）`)
 }
 

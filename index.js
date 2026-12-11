@@ -886,6 +886,13 @@ function clip(text, max) {
   return s.length <= max ? s : `${s.slice(0, max)}…`;
 }
 
+// 2026-12-11（丹阳）：长条目召回改成头 100 + 尾 100——结论常在末尾，只截前 200 会把结论切掉。
+function clipHeadTail(text, head = 100, tail = 100) {
+  const t = String(text ?? "").replace(/\s+/g, " ").trim();
+  if (t.length <= head + tail + 1) return t;
+  return t.slice(0, head) + "…" + t.slice(-tail);
+}
+
 function rel(file) {
   // 0.61 第一步：物理路径 → **逻辑路径**（永远是 v1 形状）。数据行里存的、以及 6218/10158 这些地方
   // 比较的都是逻辑路径——不做这层映射，切到 v2 后这些比较会静默失效（返回 false 但不报错）。
@@ -2667,23 +2674,28 @@ function runIdleConsolidation({ now = Date.now(), force = false } = {}) {
   const c = consolidationCfg(cfg);
   if (!c.enabled && !force) return { skipped: "disabled" };
   const state = readConsolidationState();
-  const lastTs = Date.parse(String(state.lastTs || "")) || 0;
-  let budget = Math.max(1, Number(c.maxPerRun) || 50);
-  const stats = { at: nowISO(), fromTs: lastTs ? new Date(lastTs).toISOString() : "", toTs: "", scanned: 0, layers: {}, merged: [], capped: false };
-  let maxProcessedTs = lastTs;
+  // M1 修复：每层各自一个水位与预算；不再共用一个 lastTs，免得一层封顶把另一层永久挡掉
+  const lastTsByLayer = state.lastTsByLayer && typeof state.lastTsByLayer === "object" ? { ...state.lastTsByLayer } : {};
+  const stats = { at: nowISO(), fromTs: "", toTs: "", scanned: 0, found: 0, layers: {}, merged: [], capped: false, failedArchive: 0 };
+  let globalMaxTs = 0;
   for (const [layer, file] of CONSOLIDATE_LAYERS()) {
     let rows = [];
     try { rows = readJsonl(file); } catch { continue; }
+    const prevTs = Date.parse(String(lastTsByLayer[layer] || "")) || 0;
+    let budget = Math.max(1, Number(c.maxPerRun) || 50);
+    let layerMaxTs = prevTs;
+    const mergedHashes = new Set();
     const newIdx = [];
     rows.forEach((r, i) => {
       const ts = Date.parse(String(r?.ts || ""));
-      if (!r || r.voided || !Number.isFinite(ts) || ts <= lastTs) return;
+      if (!r || r.voided || !Number.isFinite(ts) || ts <= prevTs) return;
       newIdx.push(i);
     });
-    stats.layers[layer] = { new: newIdx.length, merged: 0 };
+    stats.layers[layer] = { new: newIdx.length, merged: 0, fromTs: prevTs ? new Date(prevTs).toISOString() : "", toTs: "" };
+    stats.found += newIdx.length;
     if (!newIdx.length) continue;
-    stats.scanned += newIdx.length;
     const picked = newIdx.slice(0, budget);
+    stats.scanned += picked.length;
     if (newIdx.length > picked.length) stats.capped = true;
     for (let k = picked.length - 1; k >= 0 && budget > 0; k -= 1) {
       const i = picked[k];
@@ -2701,31 +2713,58 @@ function runIdleConsolidation({ now = Date.now(), force = false } = {}) {
       const curTs = Date.parse(String(cur.ts || ""));
       if (best) {
         const target = rows[best.j];
-        // 保留目标条的 ts：改成本轮时间会让下一轮把它当成「新内容」再处理一遍
-        rows[best.j] = mergeIntoEntry(target, cur, String(target.ts || cur.ts || nowISO()), cur.tags || []);
-        const targetHash = String(rows[best.j]?.hash || target.hash || "");
-        rows.splice(i, 1);
+        // M2 修复：先按整行归档，归档失败就不合并不删（宁可少整理，不可静默丢）
+        let archived = true;
         try {
           fs.mkdirSync(PATHS.archive, { recursive: true });
-          appendJsonl(path.join(PATHS.archive, `consolidated-${new Date(now).toISOString().slice(0, 10)}.jsonl`), { kind: "consolidated", at: nowISO(), layer, into: targetHash, score: best.score, row: cur });
-        } catch {}
-        stats.layers[layer].merged += 1;
-        stats.merged.push({ layer, hash: String(cur.hash || ""), into: targetHash, score: Number(best.score.toFixed(3)) });
+          appendJsonl(path.join(PATHS.archive, `consolidated-${new Date(now).toISOString().slice(0, 10)}.jsonl`), { kind: "consolidated", at: nowISO(), layer, into: String(target.hash || ""), score: best.score, row: cur });
+        } catch (err) {
+          archived = false;
+          stats.failedArchive += 1;
+          diag(`空闲整理：归档失败，跳过一条（${err?.message || err}）`);
+        }
+        if (archived) {
+          // 合并只搬正文类字段；图片/音频/cold 指针等新条独有的，补到目标条上，别只留在归档里
+          const mergedRow = mergeIntoEntry(target, cur, String(target.ts || cur.ts || nowISO()), cur.tags || []);
+          for (const k of ["images", "audios", "cold", "tools", "until", "aliases", "links", "source", "quote", "cue", "due"]) {
+            if (cur[k] && !mergedRow[k]) mergedRow[k] = cur[k];
+          }
+          mergedRow.lastMergedAt = nowISO();
+          rows[best.j] = mergedRow;
+          mergedHashes.add(String(cur.hash || "").toLowerCase());
+          rows.splice(i, 1);
+          stats.layers[layer].merged += 1;
+          stats.merged.push({ layer, hash: String(cur.hash || ""), into: String(mergedRow.hash || target.hash || ""), score: Number(best.score.toFixed(3)) });
+        }
         budget -= 1;
       }
-      if (Number.isFinite(curTs) && curTs > maxProcessedTs) maxProcessedTs = curTs;
+      if (Number.isFinite(curTs) && curTs > layerMaxTs) layerMaxTs = curTs;
       if (budget <= 0) { stats.capped = true; break; }
     }
-    writeJsonl(file, rows);
+    if (stats.layers[layer].merged) {
+      writeJsonl(file, rows);
+      // 被并掉的行也从 guide 索引里清掉，免得检索返回指向空行的结果
+      try {
+        const guideRows = readJsonl(PATHS.guide);
+        const kept = guideRows.filter((r) => !mergedHashes.has(String(r?.hash || "").toLowerCase()));
+        if (kept.length !== guideRows.length) writeJsonl(PATHS.guide, kept);
+      } catch {}
+    }
+    lastTsByLayer[layer] = layerMaxTs ? new Date(layerMaxTs).toISOString() : (stats.layers[layer].fromTs || "");
+    stats.layers[layer].toTs = lastTsByLayer[layer];
+    if (layerMaxTs > globalMaxTs) globalMaxTs = layerMaxTs;
   }
-  if (!stats.scanned) return { skipped: "no-new" };
-  stats.toTs = maxProcessedTs ? new Date(maxProcessedTs).toISOString() : "";
-  const layerBits = Object.entries(stats.layers).filter(([, v]) => v.new).map(([k, v]) => `${k} 新 ${v.new}/并 ${v.merged}`);
-  const summary = `整理 ${stats.scanned} 条新内容，合并 ${stats.merged.length} 条${layerBits.length ? "（" + layerBits.join("，") + "）" : ""}${stats.capped ? "；还有余量，下次继续" : ""}`;
+  if (!stats.found) return { skipped: "no-new" };
+  const froms = Object.values(stats.layers).map((v) => v && v.fromTs).filter(Boolean).sort();
+  stats.fromTs = froms[0] || "";
+  stats.toTs = globalMaxTs ? new Date(globalMaxTs).toISOString() : "";
+  const layerBits = Object.entries(stats.layers).filter(([, v]) => v.new).map(([k, v]) => `${k} 处理 ${v.new} 条/并 ${v.merged}`);
+  const summary = `整理 ${stats.scanned} 条，合并 ${stats.merged.length} 条${layerBits.length ? "（" + layerBits.join("，") + "）" : ""}${stats.capped ? "；还有余量，下次继续" : ""}`;
   const next = {
     ...state,
     lastRunAt: stats.at,
-    lastTs: stats.toTs || new Date(maxProcessedTs || now).toISOString(),
+    lastTs: "",
+    lastTsByLayer,
     pendingSummary: c.summary === false ? "" : summary,
     pendingShown: false,
     lastStats: stats,
@@ -6205,7 +6244,7 @@ function cueHitsOf(query, n = 7) {
       const m = line.match(/#([0-9a-f]{8})/);
       if (!m) continue;
       const where = (line.match(/^(\S+\.jsonl):/) || [null, "search"])[1];
-      out.push({ hash: m[1], text: line.replace(/\s+/g, " ").slice(0, 200), where });
+      out.push({ hash: m[1], text: clipHeadTail(line, 100, 100), where });
       if (out.length >= n) break;
     }
     return out;
@@ -7666,7 +7705,7 @@ function recallSession(args) {
   const picked = hits.slice(-limit);
   const gateNote = seqFrom !== null || seqTo !== null ? `（按门牌 #${seqFrom ?? "?"}–#${seqTo ?? "?"} 取原文）` : "";
   const head = `会话 ${id}${gateNote}：${msgs.length} 条对话，${query ? `命中「${args.query}」` : "取最近"} ${picked.length} 条：`;
-  return [head + poolNote, ...picked.map((m) => `[${m.role}${Number.isInteger(m.seq) ? ` #${m.seq}` : ""}] ${clip(m.text.replace(/\s+/g, " "), 240)}`)].join("\n");
+  return [head + poolNote, ...picked.map((m) => `[${m.role}${Number.isInteger(m.seq) ? ` #${m.seq}` : ""}] ${clipHeadTail(m.text, 100, 100)}`)].join("\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -15200,7 +15239,7 @@ const plugin = {
   apply,
 };
 
-export { hardDeleteNote, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

@@ -17,7 +17,7 @@ const rows = [
   { kind: "note", ts: "2026-12-11T10:00:00.000Z", text: "同一件事：明天交房租", hash: "cccccccccccccccc" },
 ];
 fs.writeFileSync(noteFile, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
-fs.writeFileSync(path.join(TMP, "state", "consolidation.json"), JSON.stringify({ lastTs: "2026-12-10T00:00:00.000Z" }), "utf8");
+fs.writeFileSync(path.join(TMP, "state", "consolidation.json"), JSON.stringify({ lastTsByLayer: { note: "2026-12-10T00:00:00.000Z", memo: "2026-12-10T00:00:00.000Z" } }), "utf8");
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { runIdleConsolidation, readConsolidationState, takeConsolidationSummary } = mod;
@@ -43,7 +43,8 @@ const archDir = path.join(TMP, "behavior", "archive");
 ok("合并有归档", fs.existsSync(archDir) && fs.readdirSync(archDir).some((f) => f.includes("consolidated")), fs.existsSync(archDir) ? fs.readdirSync(archDir).join(",") : "无");
 
 const st = readConsolidationState();
-ok("水位推进到新条时间", String(st.lastTs || "").includes("2026-12-11T10:00:00"), String(st.lastTs));
+ok("水位推进到新条时间", String(st.lastTsByLayer?.note || "").includes("2026-12-11T10:00:00"), String(st.lastTsByLayer?.note));
+ok("每层各有水位", Boolean(st.lastTsByLayer?.note) && st.lastTsByLayer?.memo !== undefined, JSON.stringify(st.lastTsByLayer));
 ok("写了摘要", Boolean(st.pendingSummary), String(st.pendingSummary));
 const sum = takeConsolidationSummary();
 ok("摘要只亮一次（第一次有）", Boolean(sum), sum);
