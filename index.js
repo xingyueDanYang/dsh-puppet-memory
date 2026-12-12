@@ -6885,9 +6885,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     // 整词全中给一点加成：精确词（编号、人名、英文）仍应排在模糊匹配前面
     if (tokens.length && kwMatched === tokens.length) score += 1;
     const tsMs = doc.ts;
-    const ageDays = Number.isFinite(tsMs) && tsMs ? (now - tsMs) / 86400000 : 999;
-    // v0.34.1（B-56）：时间是相关性的劣质代理，只当小权重项
-    score += ageDays <= 7 ? 1 : ageDays <= 30 ? 0.6 : ageDays <= 180 ? 0.2 : 0;
+    // 2026-12-12（丹阳）：删掉年龄加分——实测分数无差异，只改排序；「能搜到」靠命中，不靠排序。
     // v0.37（B-72）：删掉「使用次数加分」。那一项本来是「常被取回的更容易再被取回」＝正反馈种子，
     // 而且全插件没有任何地方给 useCount +1，一直是恒 0 的死代码——留着就是给以后留个接错的钩子。
     if (tagNeedle && tagHit) score += 2;
@@ -6898,13 +6896,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
     if (entry?.kind === "auto-summary") score -= 1.5;
     // 2026-12-08（Kimi 审查 B）：只有扩展写法才命中的，降权并标记，别和字面命中平起平坐
     if (viaExpanded) score *= 0.85;
-    // 2026-12-09：笔记/引导按年龄打折（3 个月 1.0 / 半年 0.9 / 一年 0.8 / 三年 0.6 / 更久 0.4）
-    if (ageDecayOn) {
-      const _lg = rel(doc.file);
-      if (_lg === "behavior/notes.jsonl" || _lg === "deep/guide.jsonl") {
-        score *= ageDays <= 90 ? 1 : ageDays <= 180 ? 0.9 : ageDays <= 365 ? 0.8 : ageDays <= 1095 ? 0.6 : 0.4;
-      }
-    }
+    // 2026-12-12（丹阳）：删掉笔记/引导的年龄折扣——同上，只改排序，不影响命中。
     candidates.push({ doc, score, ts: Number.isFinite(tsMs) ? tsMs : 0, viaExpanded });
   }
   // v0.40（B-99）：guide 是「线索→条目」的衍生索引（同一 hash 会有多行），不当正文重复返回。
