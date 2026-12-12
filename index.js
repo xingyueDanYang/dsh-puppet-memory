@@ -9597,28 +9597,42 @@ function searchRecords(query, limit = 8) {
 
 // 句子点名的主体：在所有主词（含别名）里找出现在 query 中的最长匹配。
 // 只匹配停用外的；同一名字取最长，避免短名抢了长名。
-function matchSubjectInQuery(query, map) {
-  const q = String(query || "").toLowerCase();
-  if (!q) return null;
-  const rows = latestRecordRows().filter((r) => !r.voided && isSubEnabled(r.sub, map));
+// 主体索引（2026-12-12 拆分）：一次扫记录行，把「主体 → 类型 + 全部叫法」建好，
+// 匹配与取块都吃这一份，避免每个查询读三遍记录行、别名表重建两次。
+function subjectIndex(map = subjectMap()) {
   const bySub = new Map();
-  for (const r of rows) {
+  for (const r of latestRecordRows()) {
+    if (!r || r.voided || !isSubEnabled(r.sub, map)) continue;
     const sub = String(r.sub || "").trim();
     if (!sub) continue;
-    if (!bySub.has(sub)) bySub.set(sub, new Set());
-    const set = bySub.get(sub);
-    set.add(sub.toLowerCase());
-    for (const a of recordAliasesOf(r, map)) if (a) set.add(String(a).toLowerCase());
+    let row = bySub.get(sub);
+    if (!row) {
+      row = { sub, kind: recordSubjectKind({ sub }, map), names: new Set([sub.toLowerCase()]) };
+      bySub.set(sub, row);
+    }
+    for (const a of recordAliasesOf(r, map)) {
+      const w = String(a || "").trim().toLowerCase();
+      if (w) row.names.add(w);
+    }
   }
+  return bySub;
+}
+
+function matchSubjectInQuery(query, map, index) {
+  const q = String(query || "").toLowerCase();
+  if (!q) return null;
+  const bySub = index || subjectIndex(map);
   let best = null;
-  for (const [sub, names] of bySub) {
-    for (const n of names) {
+  for (const [sub, row] of bySub) {
+    for (const n of row.names) {
       if (!n || n.length < 2) continue;
       if (!q.includes(n)) continue;
       if (!best || n.length > best.name.length) best = { sub, name: n };
     }
   }
-  return best ? { sub: best.sub, kind: recordSubjectKind({ sub: best.sub }, map) } : null;
+  if (!best) return null;
+  const hit = bySub.get(best.sub);
+  return { sub: best.sub, kind: hit.kind, names: hit.names };
 }
 
 // 2026-11-24：问句点名某个主体时，把「正文里提到这个人/物的笔记」成块带出来。
@@ -9627,19 +9641,11 @@ function matchSubjectInQuery(query, map) {
 function subjectNoteLines(query, limit = 6) {
   const q = String(query || "").trim();
   if (!q) return { sub: "", items: [] };
-  let map;
-  try { map = subjectMap() } catch { return { sub: "", items: [] } }
-  const named = matchSubjectInQuery(q, map);
+  let map, index;
+  try { map = subjectMap(); index = subjectIndex(map); } catch { return { sub: "", items: [] } }
+  const named = matchSubjectInQuery(q, map, index);
   if (!named) return { sub: "", items: [] };
-  const words = new Set([String(named.sub).toLowerCase()]);
-  for (const r of latestRecordRows()) {
-    if (String(r.sub || "").trim() !== named.sub) continue;
-    for (const a of recordAliasesOf(r, map)) {
-      const w = String(a || "").toLowerCase();
-      if (w) words.add(w);
-    }
-  }
-  const needles = [...words].filter((w) => w.length >= 2);
+  const needles = [...named.names].filter((w) => w.length >= 2);
   if (!needles.length) return { sub: named.sub, items: [] };
   const out = [];
   const seen = new Set();
