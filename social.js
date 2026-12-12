@@ -842,7 +842,9 @@ function factLine(f) {
   return `${f.id} [${where}]${f.shared ? "〔公共〕" : ""} ${f.ts?.slice(0, 16) || ""} ${clip(f.text, 80)}`;
 }
 
-export function registerSocialTools(register, output, social) {
+// v0.66.0：原来的 memory_person / memory_identity / memory_group / memory_visibility 四个工具对象
+// 现在只当内部 runner 用（不注册），所以留着原来的 name / description / parameters 字段，少改代码。
+export function createSocialRunners(output, social) {
   const guard = (fn) => async (args) => {
     try {
       social.ensure();
@@ -879,7 +881,7 @@ export function registerSocialTools(register, output, social) {
       const action = String(args.action || "list");
       if (action === "list") {
         const rows = social.listEntities("person").slice(0, Number(args.limit) || 50);
-        if (!rows.length) return "还没有登记任何人。用 memory_person action=add 加第一个。";
+        if (!rows.length) return "还没有登记任何人。用 memory_social kind=person action=add 加第一个。";
         return rows
           .map((p) => {
             const ids = Object.entries(p.platform_ids || {}).map(([k, v]) => `${k}:${v}`).join("/");
@@ -928,7 +930,7 @@ export function registerSocialTools(register, output, social) {
         const res = social.resolveIdentity({ nickname: args.nickname, avatarHash: args.avatarHash, platformIds: args.platformIds, seenGroups: args.groupIds || (args.groupId ? [args.groupId] : []) });
         if (res.status === "matched") return `已认出：这是 ${res.personId}（${res.reasons.join("；")}）`;
         if (res.status === "pending") return `不确定，已进待确认：候选 ${res.candidateId}（分数 ${res.score}，${res.reasons.join("；")}）。要合并用 memory_identity action=merge keep=${res.bestPersonId}`;
-        return "没认出，按新人物处理（用 memory_person action=add 登记）";
+        return "没认出，按新人物处理（用 memory_social kind=person action=add 登记）";
       }
       return `未知 action：${action}`;
     }),
@@ -1011,7 +1013,6 @@ export function registerSocialTools(register, output, social) {
     if (a.startsWith("identity-")) return identityTool.execute({ ...args, action: a.slice("identity-".length) });
     return personRun(args);
   };
-  register(personTool);
 
   const groupTool = {
     name: "memory_group",
@@ -1037,7 +1038,7 @@ export function registerSocialTools(register, output, social) {
       const action = String(args.action || "list");
       if (action === "list") {
         const rows = social.listEntities("group").slice(0, 50);
-        if (!rows.length) return "还没有登记任何群。用 memory_group action=add 加第一个。";
+        if (!rows.length) return "还没有登记任何群。用 memory_social kind=group action=add 加第一个。";
         return rows.map((g) => `${g.id} ${g.name || "?"}${g.culture?.tone ? ` 语气:${g.culture.tone}` : ""}`).join("\n");
       }
       if (action === "add" || action === "update") {
@@ -1097,7 +1098,7 @@ export function registerSocialTools(register, output, social) {
       const action = String(args.action || "list");
       if (action === "list") {
         const rows = social.listFacts({ kind: args.kind, personId: args.personId, groupId: args.groupId }).slice(-50);
-        if (!rows.length) return "没有符合条件的分区事实。用 memory_visibility action=add 记一条。";
+        if (!rows.length) return "没有符合条件的分区事实。用 memory_social kind=group action=visibility-add 记一条。";
         return rows.map(factLine).join("\n");
       }
       if (action === "add") {
@@ -1131,5 +1132,100 @@ export function registerSocialTools(register, output, social) {
     if (a.startsWith("visibility-")) return visibilityTool.execute({ ...args, action: a.slice("visibility-".length) });
     return groupRun(args);
   };
-  register(groupTool);
+  return { person: personTool.execute, group: groupTool.execute, personTool, groupTool };
 }
+
+// v0.66.0：四个社交工具合并成一个入口（memory_social），按 kind 分发。
+// 旧实现一字未改：person（含 identity-*）与 group（含 visibility-*）的 runner 来自 createSocialRunners；
+// people 与 circle 的实现在 index.js（依赖那边的 PATHS / 配置），由主插件通过 extra 传进来。
+export function registerSocialTools(register, output, social, extra = {}) {
+  const runners = createSocialRunners(output, social);
+  const runPeople = typeof extra.people === "function" ? extra.people : null;
+  const runCircle = typeof extra.circle === "function" ? extra.circle : null;
+
+  register({
+    name: "memory_social",
+    description:
+      "社交记忆总入口（v0.66.0 由 memory_people / memory_person / memory_group / memory_circle 合并）：kind 选对象——people=重要的人（名片+事实，list/add/fact/shelve/restore，亲疏 close/know，90 天没提冷宫）；person=多人记忆里的人（add/list/get/update/alias/event/resolve，身份归一用 identity-* 前缀，合并绝不自动）；group=群档案与记忆分区（add/list/get/update/event/self，可见性用 visibility-*，分区筛选用 visible）；circle=圈子印象（add/update/list/remove）。action 默认 list；旧工具名已不再注册，实现里提示的旧名按 memory_social + 对应 kind 理解。",
+    parameters: {
+      type: "object",
+      properties: {
+        kind: { type: "string", enum: ["people", "person", "group", "circle"], description: "必填：要操作哪一类社交记忆（people / person / group / circle）；visibility-* 动作下旧写法仍可用 kind 当分区筛选，新写法用 visible" },
+        action: {
+          type: "string",
+          enum: [
+            "list", "add", "get", "update", "alias", "event", "resolve",
+            "fact", "shelve", "restore", "self", "remove",
+            "identity-list", "identity-scan", "identity-merge", "identity-split", "identity-reject",
+            "visibility-list", "visibility-set", "visibility-add", "visibility-delete",
+          ],
+          description: "动作，默认 list；按 kind 取用（people: list/add/fact/shelve/restore；person: add/list/get/update/alias/event/resolve + identity-*；group: add/list/get/update/event/self + visibility-*；circle: add/update/list/remove）",
+        },
+        name: { type: "string", description: "人名（people）/ 群名（group）/ 圈子名（circle）" },
+        nickname: { type: "string", description: "person：昵称（add/update/identity-scan/split 用）" },
+        aliases: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "别名：people/circle 用逗号分隔字符串；person/group 用数组" },
+        card: { type: "string", description: "people：名片，≤120 字：称呼 · 关系 · 干什么的 · 一句性格 · 忌口/雷区" },
+        relation: { type: "string", description: "people：关系，≤20 字，如 大学室友" },
+        level: { oneOf: [{ type: "string", enum: ["close", "know"] }, { type: "number" }], description: "people：亲疏 close=熟人 / know=认识（默认）；person：熟悉度 0 公开 / 1 熟人 / 2 主人" },
+        id: { type: "string", description: "person id / 群号 / 圈子 id / 事实 id（按 kind 与 action）" },
+        platformIds: { type: "object", description: "person：稳定平台 id，如 {qq:\"12345678\", bilibili:\"12345\"}；键小写" },
+        avatarHash: { type: "string", description: "person：头像哈希（没有稳定 id 时用于推断同一人）" },
+        groupIds: { type: "array", items: { type: "string" }, description: "person：resolve/scan 用，这个身份出现在哪些群（共现加分）" },
+        groupId: { type: "string", description: "person：event 用群号；group：visibility-list 用" },
+        personId: { type: "string", description: "group：visibility-list 只看某人的事实" },
+        speakerId: { type: "string", description: "group：event 的发言人 person id" },
+        summary: { type: "string", description: "person/group：event 的内容摘要" },
+        replied: { type: "boolean", description: "person/group：event 我回了没" },
+        result: { type: "string", description: "person：event 结果备注" },
+        status: { type: "string", description: "group：我在该群的地位（self 用），如 新人/老人/潜水" },
+        habit: { type: "string", description: "group：被 @ 的习惯、说话规矩（self 用）" },
+        culture: { type: "object", description: "group：群风格档案 {tone,medianLen,atRate,emojiRate,activeHours,topics,taboo}" },
+        scope: { type: "object", description: "group：visibility 分区 {kind:'self'|'person'|'group'|'shared', personId, groupId}" },
+        visible: { type: "string", description: "group：visibility-list 的分区筛选（self / person / group / shared），不给=全部（对应原来的 kind 参数）" },
+        text: { type: "string", description: "people：一条属于他的事实；group：visibility-add 的事实正文" },
+        source: { type: "string", description: "group：visibility-add 的出处（谁说的/在哪看到的）" },
+        shared: { type: "boolean", description: "group：显式标为可跨群公共事实（visibility-add/set）" },
+        impression: { type: "string", description: "circle：我的印象（一句话，可随时改）" },
+        tone: { type: "string", description: "circle：那里的人怎么说话（一句话）" },
+        taboos: { type: "string", description: "circle：别碰什么，逗号分隔" },
+        related: { type: "string", description: "circle：互相串的其它圈子名，逗号分隔（如「AI娘圈,B站」）" },
+        enabled: { type: "boolean", description: "circle：update 用，false 停用" },
+        includeDisabled: { type: "boolean", description: "circle：list 用，连停用的也列" },
+        keep: { type: "string", description: "person：identity-merge 保留的 person id" },
+        absorb: { type: "string", description: "person：identity-merge 被并掉的 person id" },
+        candidateId: { type: "string", description: "person：identity-merge/reject 的候选 id" },
+        group: { type: "string", description: "person：identity-split 把这个群的档案一起拆出去" },
+        note: { type: "string", description: "person：identity-* 备注（记进候选决策）" },
+        limit: { type: "number", description: "person：list 最多几条，默认 50" },
+      },
+      required: ["kind"],
+    },
+    output,
+    async execute(args) {
+      const a = args || {};
+      const action = String(a.action || "");
+      const kinds = ["people", "person", "group", "circle"];
+      const kind = String(a.kind || "").trim();
+      // visibility-* 固定归 group：分区筛选走 visible；旧写法把 kind 直接当筛选（self / shared 等）也继续认。
+      if (action.startsWith("visibility-")) {
+        let filter;
+        if (a.visible !== undefined) filter = a.visible;
+        else if (kind && !kinds.includes(kind)) filter = kind;
+        return runners.group({ ...a, kind: filter });
+      }
+      let use = kind;
+      // 兼容旧调用：identity-* 动作没给 kind 时按 person 处理。
+      if (!use && action.startsWith("identity-")) use = "person";
+      if (!kinds.includes(use)) return `kind 必须是 people / person / group / circle 之一（收到：${kind || "空"}）`;
+      if (use === "people") {
+        if (!runPeople) return "people 子工具没接上：memory_social 只接了社交半边（测试环境），people 需要主插件注册。";
+        return runPeople(a);
+      }
+      if (use === "person") return runners.person(a);
+      if (use === "group") return runners.group(a);
+      if (!runCircle) return "circle 子工具没接上：memory_social 只接了社交半边（测试环境），circle 需要主插件注册。";
+      return runCircle(a);
+    },
+  });
+}
+

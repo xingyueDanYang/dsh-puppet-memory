@@ -77,20 +77,29 @@ try {
   ok("没有被宿主契约拒收的工具", rejected.length === 0, rejected.map((r) => `${r.name}: ${r.why}`).join("；"));
   // 2026-11-22 QQ 通道拆除 -7；2026-11-24 工具合并 5 个（void→forget、cue→guide、identity→person、visibility→group、source→image）
   // 2026-12-04 加 memory_text（+1）
-  // 2026-12-06 加 memory_hook（+1）：用掉最后一个名额（上限 26）
-  // 2026-12-08 加 memory_todo（+1 → 27）：待办要能被写、被划掉，只靠注入改不了；
-  // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超一个记在这里，不悄悄改。
+  // 2026-12-06 加 memory_hook（+1）
+  // 2026-12-08 加 memory_todo（+1）→ 27
+  // 2026-12-12 四个社交工具合并成 memory_social（people/person/group/circle，-3）→ 24
+  // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超了记在这里，不悄悄改。
   // 2026-12-09 工具开关 tools_toggle 是同一包的第二个组件（dsh-puppet-memory/toggle），
-  // 由该组件自己注册，核心组件不注册 → 核心仍是 27；总工具数（两组件都开）28。
-  ok("注册数量 = 27", tools.length === 27, `实际 ${tools.length}`);
+  // 由该组件自己注册，核心组件不注册 → 核心仍是 24；总工具数（两组件都开）25。
+  ok("注册数量 = 24", tools.length === 24, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
-  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_text"]) {
+  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_text", "memory_social"]) {
     ok(`注册了 ${want}`, names.includes(want));
+  }
+  for (const gone of ["memory_people", "memory_person", "memory_group", "memory_circle"]) {
+    ok(`旧工具 ${gone} 已从工具表删除`, !names.includes(gone));
   }
   ok("没有重复工具名", new Set(names).size === names.length);
 
   // 关键：memory_rules 的参数能查规则册
+  const socialTool = tools.find((t) => t.name === "memory_social");
+  ok("memory_social 的 kind 是四选一", JSON.stringify(socialTool?.parameters?.properties?.kind?.enum) === JSON.stringify(["people", "person", "group", "circle"]));
+  for (const kindName of ["people", "person", "group", "circle"]) {
+    ok(`memory_social 支持 kind=${kindName}`, !!socialTool?.parameters?.properties?.kind?.enum?.includes(kindName));
+  }
   const rulesTool = tools.find((t) => t.name === "memory_rules");
   ok("memory_rules 有 action 枚举", !!rulesTool && Array.isArray(rulesTool.parameters.properties.action.enum));
   ok("memory_rules 有 output.schema", !!rulesTool?.output?.schema);

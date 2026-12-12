@@ -215,6 +215,8 @@ const PATHS = {
   arrayIndexDir: path.join(MEM_DIR, "array", "index"),
   sessionsIndex: path.join(MEM_DIR, "array", "sessions.jsonl"),
   assets: path.join(MEM_DIR, "assets"),
+  // 2026-12-12：v1 手写表漏了 social（v2 的 buildPaths 里有），memory_social 的 people 档案要用
+  social: path.join(MEM_DIR, "social"),
   // v0.36（B-61）：重要会话原文副本（整份 .zstd 拷贝 + 带 sha256 的索引）。
   // 不进 memory_export、不进发布包——里面是未脱敏的原话。
   rawSessions: path.join(MEM_DIR, "assets", "raw-sessions"),
@@ -14434,58 +14436,37 @@ function apply(ctx) {
         }
       },
     });
-    register({
-      name: "memory_circle",
-      description:
-        "圈子印象：按网站/社区（B站、小黑盒、贴吧、知乎、微博、抖音…）记住「那里的人怎么说话、什么别碰、我怎么看它」；零模型成本，按名字/别名命中才注入（一次最多 2 个、每个 ≤200 字）。只影响表达方式，不是事实也不参与判定。action=add/update（按 id 或 name，改完立即生效）/list/remove。",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: ["add", "update", "list", "remove"], description: "默认 list" },
-          id: { type: "string", description: "update / remove 用：圈子 id（可只给前几位）" },
-          name: { type: "string", description: "add 必填：网站/社区名（如「小黑盒」）；update 也可用它定位" },
-          aliases: { type: "string", description: "别名，逗号分隔（如「黑盒,xiaoheihe」）" },
-          tone: { type: "string", description: "那里的人怎么说话（一句话）" },
-          taboos: { type: "string", description: "别碰什么，逗号分隔" },
-          impression: { type: "string", description: "我的印象（一句话，可随时改）" },
-          related: { type: "string", description: "互相串的其它圈子名，逗号分隔（如「AI娘圈,B站」）——注入时带一句它们的调性" },
-          enabled: { type: "boolean", description: "update 用：false 停用" },
-          includeDisabled: { type: "boolean", description: "list 用：连停用的也列" },
-        },
-        required: ["action"],
-      },
-      output,
-      async execute(args) {
-        try {
-          ensureDirs();
-          const C = circleLayer();
-          const action = String(args?.action || "list");
-          if (action === "add") {
-            const r = C.add({ name: args?.name, aliases: args?.aliases, tone: args?.tone, taboos: args?.taboos, impression: args?.impression, related: args?.related });
-            if (!r.ok) return `加不了：${r.error}`;
-            return `已加圈子 ${r.row.id}「${r.row.name}」${r.row.aliases.length ? `（别名：${r.row.aliases.join("、")}）` : ""}。\n文件：${C.file}`;
-          }
-          if (action === "update") {
-            const r = C.update({ id: args?.id, name: args?.name, aliases: args?.aliases, tone: args?.tone, taboos: args?.taboos, impression: args?.impression, related: args?.related, enabled: args?.enabled });
-            if (!r.ok) return `改不了：${r.error}`;
-            return `已更新「${r.row.name}」：${r.row.enabled === false ? "已停用" : "生效中"}（下一次提到它就按新的来）。`;
-          }
-          if (action === "remove") {
-            const r = C.remove({ id: args?.id });
-            if (!r.ok) return `删不了：${r.error}`;
-            return `已删 ${r.removed} 条。`;
-          }
-          const list = C.list({ includeDisabled: args?.includeDisabled });
-          if (!list.length) return "还没有圈子印象（用 action=add 加一个网站）。";
-          return [
-            `圈子印象 ${list.length} 条：`,
-            ...list.map((r) => `${r.id}「${r.name}」${r.tone ? `｜${clip(r.tone, 30)}` : ""}${r.taboos?.length ? `｜别碰：${r.taboos.join("、")}` : ""}${r.enabled === false ? "｜已停用" : ""}`),
-          ].join("\n");
-        } catch (err) {
-          return `圈子印象操作失败：${err?.message || err}`;
+    // v0.66.0：memory_circle 并入 memory_social（kind=circle），这里只留实现，由 memory_social 分发。
+    const executeCircle = async (args) => {
+      try {
+        ensureDirs();
+        const C = circleLayer();
+        const action = String(args?.action || "list");
+        if (action === "add") {
+          const r = C.add({ name: args?.name, aliases: args?.aliases, tone: args?.tone, taboos: args?.taboos, impression: args?.impression, related: args?.related });
+          if (!r.ok) return `加不了：${r.error}`;
+          return `已加圈子 ${r.row.id}「${r.row.name}」${r.row.aliases.length ? `（别名：${r.row.aliases.join("、")}）` : ""}。\n文件：${C.file}`;
         }
-      },
-    });
+        if (action === "update") {
+          const r = C.update({ id: args?.id, name: args?.name, aliases: args?.aliases, tone: args?.tone, taboos: args?.taboos, impression: args?.impression, related: args?.related, enabled: args?.enabled });
+          if (!r.ok) return `改不了：${r.error}`;
+          return `已更新「${r.row.name}」：${r.row.enabled === false ? "已停用" : "生效中"}（下一次提到它就按新的来）。`;
+        }
+        if (action === "remove") {
+          const r = C.remove({ id: args?.id });
+          if (!r.ok) return `删不了：${r.error}`;
+          return `已删 ${r.removed} 条。`;
+        }
+        const list = C.list({ includeDisabled: args?.includeDisabled });
+        if (!list.length) return "还没有圈子印象（用 action=add 加一个网站）。";
+        return [
+          `圈子印象 ${list.length} 条：`,
+          ...list.map((r) => `${r.id}「${r.name}」${r.tone ? `｜${clip(r.tone, 30)}` : ""}${r.taboos?.length ? `｜别碰：${r.taboos.join("、")}` : ""}${r.enabled === false ? "｜已停用" : ""}`),
+        ].join("\n");
+      } catch (err) {
+        return `圈子印象操作失败：${err?.message || err}`;
+      }
+    };
     register({
       name: "memory_forget",
       description:
@@ -14639,85 +14620,65 @@ function apply(ctx) {
     });
 
     // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
-    register({
-      name: "memory_people",
-      description: "重要的人：每人一张名片 + 事实预算，按亲疏注入（见 level 参数）。action=list/add/fact/shelve/restore；90 天没提自动冷宫。",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", description: "list / add / fact / shelve / restore" },
-          name: { type: "string", description: "人名" },
-          card: { type: "string", description: "名片，≤120 字：称呼 · 关系 · 干什么的 · 一句性格 · 忌口/雷区" },
-          relation: { type: "string", description: "关系，≤20 字，如 大学室友" },
-          aliases: { type: "string", description: "别名，逗号分隔" },
-          text: { type: "string", description: "action=fact 用：一条属于他的事实" },
-          level: {
-            type: "string",
-            enum: ["close", "know"],
-            description: "亲疏：close=熟人（整张卡 + 事实 + 待办）/ know=认识（只给一两句，默认）",
-          },
-        },
-      },
-      output,
-      async execute(args) {
-        const p = getPeopleStore();
-        const action = String(args && args.action || "list").trim();
-        const name = String(args && args.name || "").trim();
-        if (action === "list") {
-          const rows = p.all();
-          if (!rows.length) return "还没有重要的人。用 memory_people action=add name=… card=… 建一个。";
-          const act = rows.filter((r) => r.status !== "shelved");
-          const cold = rows.filter((r) => r.status === "shelved");
-          const line = (r) =>
-            "· " + r.name + (r.level === "close" ? "〔熟人〕" : "〔认识〕") + (r.relation ? "（" + r.relation + "）" : "") + (r.card ? " — " + r.card : "") + "｜事实 " + ((r.facts || []).length) + " 条";
-          const head = "活跃 " + act.length + "/20";
-          const tail = cold.length ? ["冷宫 " + cold.length].concat(cold.map(line)) : [];
-          return [head].concat(act.map(line), tail).join("\n");
-        }
-        if (action === "add") {
-          if (!name) return "缺 name。";
-          const aliases = String(args && args.aliases || "").split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
-          const res = p.upsert({
-            name,
-            card: args && args.card,
-            relation: args && args.relation,
-            aliases,
-            level: args && args.level,
+    // v0.66.0：memory_people 并入 memory_social（kind=people），这里只留实现，由 memory_social 分发。
+    const executePeople = async (args) => {
+      const p = getPeopleStore();
+      const action = String(args && args.action || "list").trim();
+      const name = String(args && args.name || "").trim();
+      if (action === "list") {
+        const rows = p.all();
+        if (!rows.length) return "还没有重要的人。用 memory_social kind=people action=add name=… card=… 建一个。";
+        const act = rows.filter((r) => r.status !== "shelved");
+        const cold = rows.filter((r) => r.status === "shelved");
+        const line = (r) =>
+          "· " + r.name + (r.level === "close" ? "〔熟人〕" : "〔认识〕") + (r.relation ? "（" + r.relation + "）" : "") + (r.card ? " — " + r.card : "") + "｜事实 " + ((r.facts || []).length) + " 条";
+        const head = "活跃 " + act.length + "/20";
+        const tail = cold.length ? ["冷宫 " + cold.length].concat(cold.map(line)) : [];
+        return [head].concat(act.map(line), tail).join("\n");
+      }
+      if (action === "add") {
+        if (!name) return "缺 name。";
+        const aliases = String(args && args.aliases || "").split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
+        const res = p.upsert({
+          name,
+          card: args && args.card,
+          relation: args && args.relation,
+          aliases,
+          level: args && args.level,
+        });
+        if (!res.ok) return "没建成：" + res.error;
+        // 联动③：关系层里如果已经有这人，留一条指针（只加一次，不重复）
+        let linkNote = "";
+        try {
+          const keys = [name].concat(aliases);
+          const rels = readJsonl(PATHS.relations);
+          const hit = rels.find((r) => {
+            const hay = String(r.keyword || "") + String(r.meaning || "");
+            return keys.some((k) => k && hay.includes(k));
           });
-          if (!res.ok) return "没建成：" + res.error;
-          // 联动③：关系层里如果已经有这人，留一条指针（只加一次，不重复）
-          let linkNote = "";
-          try {
-            const keys = [name].concat(aliases);
-            const rels = readJsonl(PATHS.relations);
-            const hit = rels.find((r) => {
-              const hay = String(r.keyword || "") + String(r.meaning || "");
-              return keys.some((k) => k && hay.includes(k));
-            });
-            if (hit) {
-              const pointer = "另见关系条目：「" + String(hit.keyword || "").slice(0, 20) + "」";
-              const facts = res.person.facts || [];
-              if (!facts.some((f) => String(f).includes("另见关系条目"))) {
-                p.addFact(name, pointer);
-                linkNote = "；关系层有对应条目，已留指针";
-              }
+          if (hit) {
+            const pointer = "另见关系条目：「" + String(hit.keyword || "").slice(0, 20) + "」";
+            const facts = res.person.facts || [];
+            if (!facts.some((f) => String(f).includes("另见关系条目"))) {
+              p.addFact(name, pointer);
+              linkNote = "；关系层有对应条目，已留指针";
             }
-          } catch (err) {
-            linkNote = "";
           }
-          return (res.created ? "已建立" : "已更新") + "重要的人：" + res.person.name + "（活跃名额 " + p.active().length + "/20）" + linkNote;
+        } catch (err) {
+          linkNote = "";
         }
-        if (action === "fact") {
-          const res = p.addFact(name, args && args.text);
-          return res.ok ? "已记到「" + name + "」名下（事实 " + ((res.person.facts || []).length) + " 条）" : "没记成：" + res.error;
-        }
-        if (action === "shelve" || action === "restore") {
-          const res = action === "shelve" ? p.shelve(name) : p.restore(name);
-          return res.ok ? "已" + (action === "shelve" ? "打入冷宫" : "恢复") + "：" + name : "没成：" + res.error;
-        }
-        return "不认识的 action：" + action + "（list / add / fact / shelve / restore）";
-      },
-    });
+        return (res.created ? "已建立" : "已更新") + "重要的人：" + res.person.name + "（活跃名额 " + p.active().length + "/20）" + linkNote;
+      }
+      if (action === "fact") {
+        const res = p.addFact(name, args && args.text);
+        return res.ok ? "已记到「" + name + "」名下（事实 " + ((res.person.facts || []).length) + " 条）" : "没记成：" + res.error;
+      }
+      if (action === "shelve" || action === "restore") {
+        const res = action === "shelve" ? p.shelve(name) : p.restore(name);
+        return res.ok ? "已" + (action === "shelve" ? "打入冷宫" : "恢复") + "：" + name : "没成：" + res.error;
+      }
+      return "不认识的 action：" + action + "（list / add / fact / shelve / restore）";
+    };
 
     register({
 
@@ -15159,7 +15120,7 @@ function apply(ctx) {
       },
     });
 
-    registerSocialTools(register, output, social);
+    registerSocialTools(register, output, social, { people: executePeople, circle: executeCircle });
   }
 
   // 设置页「记忆备份」面板的数据通道：优先用现成 webServer，拿不到就等它挂上来。
