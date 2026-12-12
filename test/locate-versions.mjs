@@ -1,4 +1,4 @@
-// 2026-11-25：memory_locate 按 keyword 定位时列出同一 keyword 的所有版本
+// 2026-11-25：memory_read（mode=locate）按 keyword 定位时列出同一 keyword 的所有版本
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

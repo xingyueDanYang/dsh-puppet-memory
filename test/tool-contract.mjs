@@ -81,16 +81,17 @@ try {
   // 2026-12-08 加 memory_todo（+1）→ 27
   // 2026-12-12 四个社交工具合并成 memory_social（people/person/group/circle，-3）→ 24
   // 2026-12-12 三个运维工具合并成 memory_admin（stats/control/text，-2）→ 22
+  // 2026-12-12 四个读取工具合并成 memory_read（search/locate/pickup/recall，-3）→ 19
   // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超了记在这里，不悄悄改。
   // 2026-12-09 工具开关 tools_toggle 是同一包的第二个组件（dsh-puppet-memory/toggle），
-  // 由该组件自己注册，核心组件不注册 → 核心仍是 22；总工具数（两组件都开）23。
-  ok("注册数量 = 22", tools.length === 22, `实际 ${tools.length}`);
+  // 由该组件自己注册，核心组件不注册 → 核心仍是 19；总工具数（两组件都开）20。
+  ok("注册数量 = 19", tools.length === 19, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
-  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_admin", "memory_social"]) {
+  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_read", "memory_write", "memory_handoff", "memory_backup", "memory_admin", "memory_social"]) {
     ok(`注册了 ${want}`, names.includes(want));
   }
-  for (const gone of ["memory_people", "memory_person", "memory_group", "memory_circle", "memory_stats", "memory_control", "memory_text"]) {
+  for (const gone of ["memory_people", "memory_person", "memory_group", "memory_circle", "memory_stats", "memory_control", "memory_text", "memory_search", "memory_locate", "memory_pickup", "memory_recall"]) {
     ok(`旧工具 ${gone} 已从工具表删除`, !names.includes(gone));
   }
 
@@ -121,11 +122,28 @@ try {
   ok("memory_rules 有 action 枚举", !!rulesTool && Array.isArray(rulesTool.parameters.properties.action.enum));
   ok("memory_rules 有 output.schema", !!rulesTool?.output?.schema);
 
-  // memory_search 的 0.37 新参数都在
-  const searchTool = tools.find((t) => t.name === "memory_search");
-  for (const p of ["since", "until", "status", "kind", "layers"]) {
-    ok(`memory_search 有参数 ${p}`, !!searchTool?.parameters?.properties?.[p]);
+  // 0.66.0：四个读取工具收成 memory_read——mode 必填、参数取四者并集、按 mode 分发
+  const readTool = tools.find((t) => t.name === "memory_read");
+  ok("memory_read 的 mode 是四选一", JSON.stringify(readTool?.parameters?.properties?.mode?.enum) === JSON.stringify(["search", "locate", "pickup", "recall"]), JSON.stringify(readTool?.parameters?.properties?.mode?.enum));
+  ok("memory_read 的 mode 必填", JSON.stringify(readTool?.parameters?.required) === JSON.stringify(["mode"]), JSON.stringify(readTool?.parameters?.required));
+  for (const p of ["query", "layer", "layers", "since", "until", "asOf", "status", "kind", "limit", "tag", "includeVoided", "minScore", "includeEnded", "includeSoft", "scope", "personId", "groupId"]) {
+    ok(`memory_read 有 search 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
   }
+  for (const p of ["ref", "hash", "keyword", "context", "before", "after", "page"]) {
+    ok(`memory_read 有 locate 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
+  }
+  for (const p of ["days", "maxChars"]) {
+    ok(`memory_read 有 pickup 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
+  }
+  for (const p of ["session", "seqFrom", "seqTo"]) {
+    ok(`memory_read 有 recall 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
+  }
+  const readUnknown = await readTool.execute({ mode: "nope" });
+  ok("memory_read 未知 mode 有回执", String(readUnknown).startsWith("未知 mode："), String(readUnknown));
+  const readLocate = await readTool.execute({ mode: "locate" });
+  ok("memory_read mode=locate 无参数时给回执", String(readLocate).includes("需要 ref / hash / keyword"), String(readLocate).slice(0, 60));
+  const readPickup = await readTool.execute({ mode: "pickup" });
+  ok("memory_read mode=pickup 读回三张卡", String(readPickup).includes("【读回记忆】"), String(readPickup).slice(0, 40));
 
   // 每个工具的 output.render 都真的能渲染一次（拿空值试，不许抛）
   let renderThrown = "";

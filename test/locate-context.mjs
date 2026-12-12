@@ -1,4 +1,4 @@
-// 2026-11-25：memory_locate 的「取证上下文」——命中行前后各拉 context 行
+// 2026-11-25：memory_read（mode=locate）的「取证上下文」——命中行前后各拉 context 行
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

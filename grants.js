@@ -45,7 +45,7 @@ function textOf(v) {
 }
 
 // 证据分档（2026-11-24 丹阳）：cite/share 的判据只写在这一处，守卫与 grants 不再各写一份。
-//   strong  库内门牌（8 位以上十六进制 hash，可 memory_locate 回原文）或本地资产（assets/ 路径且文件在盘上）
+//   strong  库内门牌（8 位以上十六进制 hash，可 memory_read（mode=locate）回原文）或本地资产（assets/ 路径且文件在盘上）
 //   weak    外链 URL——能点开，但我们没存证，链接会失效/被改
 //   none    state=heard / 没有 source / 只有「据说」这类模糊说法
 const STRONG_HASH_ANY = /#[0-9a-f]{8,}/i;

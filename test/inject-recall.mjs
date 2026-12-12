@@ -44,7 +44,7 @@ try {
   // v1.0 标题卡：默认只给标题/标签/id，正文不进块
   ok("块里带标题卡（不带正文）", r1.includes("守夜人") && r1.includes("#r0000001"), r1);
   ok("块里带 hash 便于回查", r1.includes("#r0000001"));
-  ok("块里说明要细节去 search", r1.includes("memory_search"));
+  ok("块里说明要细节去 search", r1.includes("memory_read"));
 
   // ---- 命中 user keyword ----
   const r2 = buildRecallInjection(cfg, "今天吃白米饭");

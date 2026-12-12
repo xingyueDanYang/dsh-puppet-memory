@@ -11,8 +11,8 @@ const { summaryInputOf, summaryToolsLineOf } = mod;
 let pass = 0; const fails = [];
 const ok = (n, c, e = "") => { if (c) pass += 1; else fails.push(n + (e ? `（${e}）` : "")); };
 const turns = [
-  { ts: "2026-11-27T10:00:00+08:00", user: "看下这个插件", assistant: "好，我去查", tools: ["run_code", "memory_search"] },
-  { ts: "2026-11-27T10:01:00+08:00", user: "再查一下", assistant: "查到了", tools: ["memory_search", "read"] },
+  { ts: "2026-11-27T10:00:00+08:00", user: "看下这个插件", assistant: "好，我去查", tools: ["run_code", "memory_read"] },
+  { ts: "2026-11-27T10:01:00+08:00", user: "再查一下", assistant: "查到了", tools: ["memory_read", "read"] },
   { ts: "2026-11-27T10:02:00+08:00", user: "谢谢", assistant: "不客气" },
 ];
 try {
@@ -20,10 +20,10 @@ try {
   const joined = lines.join("\n");
   ok("对话内容在", joined.includes("看下这个插件") && joined.includes("查到了"));
   ok("行内不再逐轮列工具", !/用过：/.test(joined), joined.slice(0, 120));
-  ok("行内不含工具名", !/memory_search|run_code/.test(joined), joined.slice(0, 160));
+  ok("行内不含工具名", !/memory_read|run_code/.test(joined), joined.slice(0, 160));
   const tl = summaryToolsLineOf(turns);
   ok("工具统一记一行", /^工具记录：这段用过 /.test(tl), tl);
-  ok("工具去重", (tl.match(/memory_search/g) || []).length === 1, tl);
+  ok("工具去重", (tl.match(/memory_read/g) || []).length === 1, tl);
   ok("工具行含 run_code 与 read", tl.includes("run_code") && tl.includes("read"), tl);
   ok("明确说了细节已丢", tl.includes("细节已丢"), tl);
   const many = [{ tools: Array.from({ length: 20 }, (_, i) => "tool" + i) }];

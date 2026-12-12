@@ -1,7 +1,7 @@
 // rules.js — 规则册数据化（v0.37 / B-77）
 //
 // 单向派生：`deep/workbook/10-规则册.md` 是唯一源，`deep/rules.jsonl` 只是派生物。
-// 解析失败只影响 `memory_rules` 与 `memory_search kind=rule`，**不影响注入**。
+// 解析失败只影响 `memory_rules` 与 `memory_read kind=rule`（mode=search），**不影响注入**。
 //
 // 解析对象（都是现行格式）：
 //   - 元规则：`- **M-01 谁定这本册子**：正文…`

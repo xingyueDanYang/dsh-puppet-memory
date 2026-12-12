@@ -1,4 +1,4 @@
-// v0.37（B-76③）：memory_search 查询参数——时间窗 / 三态 / 多层 / kind / 兼容旧调用
+// v0.37（B-76③）：memory_read（mode=search）查询参数——时间窗 / 三态 / 多层 / kind / 兼容旧调用
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";

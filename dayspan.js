@@ -293,6 +293,6 @@ export function buildDayBlock({ spans, stripped, paths, nowMs = Date.now(), maxL
   return [
     head,
     ...hits.map((h) => h.line),
-    "（按日期＋关键词取的；要更多细节用 memory_search 带 since/until 再查。）",
+    "（按日期＋关键词取的；要更多细节用 memory_read 带 since/until 再查。）",
   ].join("\n");
 }

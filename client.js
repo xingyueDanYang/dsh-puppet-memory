@@ -865,7 +865,7 @@ window.__ModuleLoader__.load({
             'div',
             { className: 'pmb-card' },
             h('div', { className: 'pmb-title' }, '自动摘要设置'),
-            h('div', { className: 'pmb-sub' }, '模型把压过的回合压成一段「【自动摘要】」，只在 memory_search 命中时出现，不进每轮注入。关掉总开关就不会再生成新的。'),
+            h('div', { className: 'pmb-sub' }, '模型把压过的回合压成一段「【自动摘要】」，只在 memory_read 命中时出现，不进每轮注入。关掉总开关就不会再生成新的。'),
             h(Row, { label: '总开关' }, h(Check, { checked: !!autoCfg.enabled, disabled: busy, text: autoCfg.enabled ? '开（按下面的触发条件自动摘要）' : '关（不生成新的自动摘要）', onChange: (v) => setAutoCfg({ ...autoCfg, enabled: v }) })),
             h(Row, { label: '触发条件' },
               h(Check, { checked: !!autoCfg.onCompaction, disabled: busy, text: '上下文压缩时', onChange: (v) => setAutoCfg({ ...autoCfg, onCompaction: v }) }),
@@ -902,7 +902,7 @@ window.__ModuleLoader__.load({
         'div',
         { className: 'pmb-card' },
         h('div', { className: 'pmb-title' }, '自动摘要' + (summaries && summaries.ok ? '（共 ' + String(summaries.total || 0) + ' 条）' : '')),
-        h('div', { className: 'pmb-sub' }, '这些是模型压过的回合，只在 memory_search 命中时出现，不进每轮注入。删掉一条不会动原始会话和手写日记；删了以后那些回合会重新变成「未摘要」，下次触发摘要时会再摘一遍。'),
+        h('div', { className: 'pmb-sub' }, '这些是模型压过的回合，只在 memory_read 命中时出现，不进每轮注入。删掉一条不会动原始会话和手写日记；删了以后那些回合会重新变成「未摘要」，下次触发摘要时会再摘一遍。'),
         summaryItems.length === 0
           ? h(NOTE, null, summaries && summaries.ok ? '还没有自动摘要。' : '读不到自动摘要列表：' + ((summaries && summaries.error) || '接口不可用'))
           : h(

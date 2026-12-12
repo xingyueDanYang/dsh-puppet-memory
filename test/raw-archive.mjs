@@ -1,6 +1,6 @@
 // v0.36（B-61）：重要会话原文归档
 // 验的是四件事：①列得出宿主会话（按体积倒序）②apply 复制后 sha256 与源文件一致、索引只留一行
-// ③宿主文件没了以后 memory_recall 能回落到副本 ④坏输入（查不到的 id / 过滤太狠）不崩、给话说
+// ③宿主文件没了以后 memory_read（mode=recall）能回落到副本 ④坏输入（查不到的 id / 过滤太狠）不崩、给话说
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -103,7 +103,7 @@ try {
   ok("查不到的 id 有话说", archiveSessions({ action: "apply", sessionDir: SESSIONS, session: "zzzz" }).includes("没找到会话"));
   ok("minBytes 过滤太狠有话说", archiveSessions({ action: "apply", sessionDir: SESSIONS, minBytes: 99999999 }).includes("没有满足条件"));
 
-  // ---- 7. 宿主文件没了，memory_recall 回落读副本 ----
+  // ---- 7. 宿主文件没了，memory_read（mode=recall）回落读副本 ----
   const archivedB = archiveSessions({ action: "apply", sessionDir: SESSIONS, session: ID_B });
   ok("B 也归档了", archivedB.includes("✅"), archivedB.split("\n")[0]);
   fs.rmSync(path.dirname(fileB), { recursive: true, force: true }); // 模拟宿主清理

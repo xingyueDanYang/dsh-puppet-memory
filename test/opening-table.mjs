@@ -1,6 +1,6 @@
 // v0.40（B-99）：开幕表——特殊日子每天第一次读一次；农历条目一次只算一年；能被检索到并带出处
 // 覆盖点：今天命中 / N 天后命中 / 超 lookahead 不出现 / 同一天第二次不重复 / 跨天恢复 / 关掉不注入 /
-//         文件缺失不崩 / 农历条目只补「下一个」一年 / 补齐幂等 / memory_search 能搜到开幕表条目
+//         文件缺失不崩 / 农历条目只补「下一个」一年 / 补齐幂等 / memory_read 能搜到开幕表条目
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -80,7 +80,7 @@ try {
 
   // 9) 能被检索到，并带出处
   const found = String(mod.searchMemory("生日 农历", { layers: ["deep"], limit: 5 }));
-  ok("memory_search 能搜到开幕表", found.includes("opening-table.jsonl"), found.slice(0, 160));
+  ok("memory_read 能搜到开幕表", found.includes("opening-table.jsonl"), found.slice(0, 160));
   ok("检索结果带出处", found.includes("出处"), found.slice(0, 220));
 
   // 10) 一次性提醒：add(inDays) 写进去 → 到附近能提示 → 提示完自动删

@@ -384,7 +384,7 @@ export function createCuePrompter({ memDir, now = () => Date.now() } = {}) {
       if (out.length >= limit) break;
     }
 
-    // ③ 常规库：调外部检索函数（工具里就是 memory_search 的那套）
+    // ③ 常规库：调外部检索函数（工具里就是 memory_read 的 search 模式那套）
     if (out.length < limit && typeof searchFn === "function") {
       let hits = [];
       try {

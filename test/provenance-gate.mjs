@@ -44,7 +44,7 @@ try {
   const located = locateMemory({ hash: row.hash });
   ok("locate 输出里有「门牌：」", located.includes("门牌："), located.slice(0, 120));
   ok("门牌写明会话与序号区间", located.includes("session-prov-1") && located.includes("#41") && located.includes("#42"), located.slice(0, 300));
-  ok("门牌给出回原文的命令", located.includes("memory_recall session=session-prov-1"), located.slice(0, 300));
+  ok("门牌给出回原文的命令", located.includes("memory_read mode=recall session=session-prov-1"), located.slice(0, 300));
 
   // ---- 3. 没有 seq：明确标位置未知，不猜
   writeTurnDiary(mkAgent("session-prov-2"), [

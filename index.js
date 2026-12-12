@@ -6,7 +6,7 @@
  *                       用户档案 user.jsonl（长期资料，不常注入）、便签 memo.jsonl（工作交接/临时草稿，可清空）
  *   深层记忆 deep/      常言 sayings.jsonl、树状日记 tree/YYYY-MM.jsonl、引导 guide.jsonl
  *   阵列记忆 array/     会话索引 index.jsonl、会话清单 sessions.jsonl
- *                       原始上下文仍由 DSH 存在 ~/.dsh/sessions/，本插件不复制，只建索引（memory_recall 可按需解码读取）
+ *                       原始上下文仍由 DSH 存在 ~/.dsh/sessions/，本插件不复制，只建索引（memory_read mode=recall 可按需解码读取）
  *   媒体记忆 assets/    记忆条目引用的图片与音频（按 sha256 命名保存，随备份一起走）
  *
  * 钩子：
@@ -17,8 +17,8 @@
  *   agent/disposed        会话结束 → 备份一次（深层 / 阵列 / 原始会话），永不自动删除旧备份
  *
  * 工具（供智能体主动读写）：
- *   memory_write / memory_search / memory_locate / memory_admin / memory_backup
- *   memory_clear（清空便签） / memory_recall（读取已归档会话）
+ *   memory_write / memory_read（检索 / 定位 / 读回 / 读归档会话） / memory_admin / memory_backup
+ *   memory_clear（清空便签）
  *
  * MVP 阶段刻意不做的事：
  *   - 不自动调用 LLM 做摘要（重要笔记由智能体通过 memory_write 显式写入）
@@ -1104,7 +1104,7 @@ function defaultConfig() {
       // 流程提醒（笔记绑 tools）用：拿不到运行时工具清单时的兜底；默认空＝不触发
       availableTools: [],
       // 2026-11-25：钩子索引（实验，默认关）——长条目注入时只留一行「- N12 ｜ 标题 ｜ 400字」，
-      // 正文用 memory_locate ref=N12 取回。关着时行为与旧版完全一致。
+      // 正文用 memory_read mode=locate ref=N12 取回。关着时行为与旧版完全一致。
       hooks: false,
       // 2026-12-04：空闲回想——没勾起别的回忆 + 寒暄时补一条旧片段/近期约定。默认关。
       idle: { enabled: false, maxChars: 220 },
@@ -1850,7 +1850,7 @@ function relationInjectionLines(cfg, ratio = 0.55, suppressed = new Set(), extra
   return { kept: neighborLines.length ? relLines.concat(neighborLines) : relLines, dropped, droppedEntries, budget };
 }
 
-// 把注入装不下的旧关系转存到深层引导（带时间标注，便于 memory_search layer=deep 回查）
+// 把注入装不下的旧关系转存到深层引导（带时间标注，便于 memory_read mode=search layer=deep 回查）
 function archiveRelationOverflow(cfg) {
   const { dropped, droppedEntries } = relationInjectionLines(cfg);
   if (!dropped.length) return 0;
@@ -2080,10 +2080,10 @@ function buildHandoffInjection(cfg, { nowMs = Date.now() } = {}) {
 
 /**
  * v0.37（B-84）：事件触发取记忆——按用户这句话里的关键词，从 relations / user / notes 里取回几条要点。
- * 零模型调用；命中才注入；总长 ≤300 字；靠 briefOf 给一行要点，细节仍要 memory_search。
+ * 零模型调用；命中才注入；总长 ≤300 字；靠 briefOf 给一行要点，细节仍要 memory_read。
  */
 // 2026-11-25 丹阳定：借 dsh-memory-loom 的「钩子 + 展开」思路——
-// 长条目在注入里只留一行「- N12 ｜ 标题 ｜ 400字」，正文用 memory_locate ref=... 取回。
+// 长条目在注入里只留一行「- N12 ｜ 标题 ｜ 400字」，正文用 memory_read mode=locate ref=... 取回。
 // ref = 层首字母 + 当日序号（N12）；同一个 hash 在同一天内 ref 不变，跨天重编。
 const HOOK_MIN_CHARS = 300;
 const HOOK_LAYER_PREFIX = { relation: "R", user: "U", note: "N", diary: "D", saying: "S", memo: "P" };
@@ -2143,7 +2143,7 @@ function hookLineOf(entry, layer, body, { nowMs = Date.now(), max = 20 } = {}) {
   const rawTitle = String((entry && (entry.keyword || entry.title || entry.brief)) || text).replace(/\s+/g, " ").trim();
   const title = clip(rawTitle, max);
   // 2026-12-06（R1 修复）：ref 每天重编、跨天就失效，而注入行原来只有 ref——过一天就取不回来。
-  // 现在把短 hash 一起印上，ref 过期也能用 memory_locate hash=… 直接取。
+  // 现在把短 hash 一起印上，ref 过期也能用 memory_read mode=locate hash=… 直接取。
   const shortHash = String((entry && entry.hash) || "").trim().toLowerCase().slice(0, 8);
   return `- ${ref} ｜ ${title} ｜ ${text.length}字${shortHash ? ` ｜ #${shortHash}` : ""}`;
 }
@@ -2240,11 +2240,11 @@ function locateByRef(refArg, opts = {}) {
   const lines = [head];
   if (expiredNote) lines.unshift(expiredNote);
   if (!total) {
-    lines.push("（这条没有正文，只有元数据；原始 JSONL 用 memory_locate hash=" + hash.slice(0, 12) + " 取）");
+    lines.push("（这条没有正文，只有元数据；原始 JSONL 用 memory_read mode=locate hash=" + hash.slice(0, 12) + " 取）");
   } else {
     lines.push(chunk);
     const next = from + limit < total ? page + 1 : 0;
-    lines.push(next ? `（还有 ${total - from - limit} 字：memory_locate ref=${ref} page=${next}）` : `（已到末尾）`);
+    lines.push(next ? `（还有 ${total - from - limit} 字：memory_read mode=locate ref=${ref} page=${next}）` : `（已到末尾）`);
   }
   return lines.join("\n");
 }
@@ -2432,7 +2432,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
       pushHit("user", e.keyword, e);
     }
     // 2026-12-11 丹阳：整个笔记文件不进「顺手取回」——笔记一般要看全文，
-    // 强弱提示只给半截反而还得自己再翻一遍。笔记仍可 memory_search / memory_locate 取。
+    // 强弱提示只给半截反而还得自己再翻一遍。笔记仍可 memory_read 取。
   } catch {
     return "";
   }
@@ -2486,7 +2486,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     const recHits = matchRecordHits(String(userText || ""));
     strongRecordRows = recHits.filter((h) => h.attrHit).map((h) => h.row);
     // 2026-12-10 丹阳：推断条目（certainty=未确认 / source=自动抽取）只是候选，不进【链】弱提示，
-    // 只留检索可查（memory_search records 仍能捞到）。起因：一只被猜出来的猫被当成链注入了。
+    // 只留检索可查（memory_read mode=search records 仍能捞到）。起因：一只被猜出来的猫被当成链注入了。
     weakRecordRows = recHits.filter((h) => !h.attrHit && !h.candidate).map((h) => h.row);
   } catch {}
   const recordLines = strongRecordRows.slice(0, 3).map((r) => `· [记录] ${formatRecordRow(r)}`);
@@ -2543,8 +2543,8 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     return `· [${h.layer}] ${prose}${h.assume || ""}${h.hash ? ` #${h.hash}` : ""}${why}`;
   };
   const head = shown.length === picked.length
-    ? "以下是按你这句话里的关键词顺手取回的几条记忆（不是全部；要细节用 memory_search）："
-    : "以下几条几乎肯定与这句话相关（按关键词命中；要细节用 memory_search）：";
+    ? "以下是按你这句话里的关键词顺手取回的几条记忆（不是全部；要细节用 memory_read）："
+    : "以下几条几乎肯定与这句话相关（按关键词命中；要细节用 memory_read）：";
   const maxLines = Math.max(1, Math.min(6, Number(rec.maxLines) || (rec.titleCard === false ? 3 : 4)));
   // v0.48：知识指针——只给「原名 + 一句结论 + 全文在哪」，不抄原文
   let knowLines = [];
@@ -3312,7 +3312,7 @@ function buildDueInjection(cfg, { nowMs = Date.now(), persist = true } = {}) {
   const lines = shown.map((x) => `· 到期 ${localMonthDay(x.until)}｜${clip(x.text, 60)}`);
   const rest = due.length - shown.length;
   const head = lines.join("\n");
-  const more = rest > 0 ? `\n（还有 ${rest} 条也到期了，用 memory_search 查）` : "";
+  const more = rest > 0 ? `\n（还有 ${rest} 条也到期了，用 memory_read 查）` : "";
   const body = clip(`${head}${more}`, Math.max(60, Number(opt.maxChars) || 140));
   if (persist) {
     // 2026-12-02：改成延后提交——build 时只登记，等 pre-step 确认这轮真要注入才写。
@@ -3369,7 +3369,7 @@ function buildRelationCue(userText) {
   }
   const uniq = [...new Set(hits)].slice(0, 3);
   if (!uniq.length) return "";
-  return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_search 查（不整层注入）。";
+  return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_read 查（不整层注入）。";
 }
 
 // 2026-11-25 丹阳：流程提醒类笔记绑定工具（方案 A —— 按会话可用工具触发，不按每轮实际调用）
@@ -3487,10 +3487,10 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
   const notes = tailJsonl(PATHS.notes, 24)
     .filter((n) => !suppressed.has(String(n?.hash || "")) && !n?.voided && !isWorkLog(n) && !(excludeNotes && excludeNotes.has(String(n?.hash || ""))))
     .slice(-6);
-  // 2026-12-11 丹阳：笔记默认不再进注入（绝大多数用不上；要看直接读文件或 memory_search）。
+  // 2026-12-11 丹阳：笔记默认不再进注入（绝大多数用不上；要看直接读文件或 memory_read）。
   // 需要旧行为时在 config.json 写 inject.notes = true。
   if (cfg?.inject?.notes === true && notes.length && want("notes")) {
-    // 2026-11-25：开 hooks 时，超过 300 字的笔记只占一行钩子，正文用 memory_locate ref= 取。
+    // 2026-11-25：开 hooks 时，超过 300 字的笔记只占一行钩子，正文用 memory_read mode=locate ref= 取。
     const useHooks = !compact && hooksEnabled(cfg);
     const hookRefs = [];
     const notePieces = [];
@@ -3510,7 +3510,7 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
       : clip(notePieces.join("；"), primary === "learning" ? 420 : 320);
     parts.push(`【最近笔记】${noteBody}`);
     if (hookRefs.filter(Boolean).length) {
-      parts.push(`（笔记正文用 memory_locate ${hookRefs.filter(Boolean).map((r) => "ref=" + r).join(" / ")} 取回）`);
+      parts.push(`（笔记正文用 memory_read mode=locate ${hookRefs.filter(Boolean).map((r) => "ref=" + r).join(" / ")} 取回）`);
     }
   }
 
@@ -3629,7 +3629,7 @@ async function directChatOnce({ baseUrl, model, apiKey }, prompt, { maxTokens = 
 
 function trimToBudget(text, maxChars) {
   if (text.length <= maxChars) return text;
-  return `${text.slice(0, maxChars)}…（已截断，用 memory_search 查细节）`;
+  return `${text.slice(0, maxChars)}…（已截断，用 memory_read 查细节）`;
 }
 
 // v0.44.1（丹阳：「上次对话是正常的」+ 截图里一条消息下 4-5 条注入）：
@@ -5585,7 +5585,7 @@ function searchTargets(layer) {
   ];
   // v0.40（B-99③）：开幕表也进检索——「我的生日是哪天/谁说的」要能搜到，来源在 source 字段
   // 2026-12-06（R3 修复）：记录册也在 deep 下，但原来不在检索目标里——它的 hash 取不回来。
-  // 2026-12-06：钩子注册表也在 deep 下——memory_search 才能按 kind=hook 找到它。
+  // 2026-12-06：钩子注册表也在 deep 下——memory_read 才能按 kind=hook 找到它。
   const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, PATHS.records, PATHS.hooks, ...dirJsonl(PATHS.treeDir)];
   const array = [...arrayIndexFiles(), PATHS.sessionsIndex];
   if (layer === "behavior") return behavior;
@@ -6237,7 +6237,7 @@ function cueSeenSet(sessionId, patch) {
   writeJson(CUE_SEEN_PATH, kept);
 }
 
-/** 把 memory_search 的文本结果转成提词器的候选（只要 hash/摘要/来源） */
+/** 把 memory_read（mode=search）的文本结果转成提词器的候选（只要 hash/摘要/来源） */
 function cueHitsOf(query, n = 7) {
   try {
     const text = String(searchMemory(query, { limit: n }));
@@ -6640,7 +6640,7 @@ function deepRecallRaw(query, limit = 8, windowSize = 3) {
 }
 
 function searchMemory(query, layer, limit, tag, includeVoided = false, minScore = 0, includeEnded = false, extra = {}) {
-  // 兼容两种调用：旧的位置参数；新的 options 对象（memory_search 工具用后者）
+  // 兼容两种调用：旧的位置参数；新的 options 对象（memory_read 的 search 模式用后者）
   if (layer && typeof layer === "object") {
     extra = layer;
     layer = extra.layer;
@@ -7124,7 +7124,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
 }
 
 // v0.35（B-55）：标废 / 恢复。数据不删，只加 voided:{at,reason}；
-// 标废后不进注入、默认不进检索，但 memory_locate 仍能查到原因（可回查是底线）。
+// 标废后不进注入、默认不进检索，但 memory_read mode=locate 仍能查到原因（可回查是底线）。
 // 2026-12-11：笔记是临时使用的小纸条，允许真删（先归档，不静默消失）。
 function hardDeleteNote(rawHash) {
   const want = String(rawHash || "").trim().toLowerCase();
@@ -7239,7 +7239,7 @@ function voidMemory(args) {
   }
   return action === "unvoid"
     ? `已恢复 ${total} 条：重新进注入与检索。`
-    : `已标废 ${total} 条：不再进注入、默认不进检索；memory_locate 仍能查到原因（${clip(reason, 40)}）。要撤销用 memory_void action=unvoid。`;
+    : `已标废 ${total} 条：不再进注入、默认不进检索；memory_read mode=locate 仍能查到原因（${clip(reason, 40)}）。要撤销用 memory_void action=unvoid。`;
 }
 
 // 用 hash 或关键词精确定位原文：返回 文件:行号 + 完整 JSONL 行
@@ -7355,7 +7355,7 @@ function locateVersions(keyword, layer) {
   return {
     handled: true,
     first: fallbackPos,
-    text: `共 ${total} 个版本（${shown.length} 组）\n${lines.join("\n")}\n\n全文用 memory_locate hash=<上面任一 hash> 加 before/after 展开`,
+    text: `共 ${total} 个版本（${shown.length} 组）\n${lines.join("\n")}\n\n全文用 memory_read mode=locate hash=<上面任一 hash> 加 before/after 展开`,
   };
 }
 
@@ -7451,10 +7451,10 @@ function locateMemory(args) {
         // v0.39（B-93）门牌：能精确就写精确位置；拿不到就写「位置未知」，绝不猜
         const gate =
           entry?.session && Number.isInteger(entry?.seqFrom)
-            ? `\n  门牌：会话 ${entry.session} · 事件 #${entry.seqFrom}–#${entry.seqTo}（回原文：memory_recall session=${entry.session} seqFrom=${entry.seqFrom} seqTo=${entry.seqTo}）`
+            ? `\n  门牌：会话 ${entry.session} · 事件 #${entry.seqFrom}–#${entry.seqTo}（回原文：memory_read mode=recall session=${entry.session} seqFrom=${entry.seqFrom} seqTo=${entry.seqTo}）`
             : entry?.session
-              ? `\n  门牌：只知道会话 ${entry.session}，序号未知（回原文：memory_recall session=${entry.session}，别猜位置）`
-              : `\n  门牌：位置未知（这条没记会话/序号，不猜；可用 memory_search 找相邻记录）`;
+              ? `\n  门牌：只知道会话 ${entry.session}，序号未知（回原文：memory_read mode=recall session=${entry.session}，别猜位置）`
+              : `\n  门牌：位置未知（这条没记会话/序号，不猜；可用 memory_read mode=search 找相邻记录）`;
         const stamp = beijingStampOf(entry);
         const ledgerTail = entry?.ledger ? ledgerTailLines(entry, LEDGER_TAIL_SHOWN) : [];
         const ledgerPart = ledgerTail.length ? `\n  ${ledgerLabelOf(entry)}： ${ledgerTail.join(" ｜ ")}` : "";
@@ -7707,7 +7707,7 @@ function recallSession(args) {
 // 为什么：真原文只在宿主 ~/.dsh/sessions/<cwd>/<会话>/session.v4.jsonl.zstd，留多久是宿主的策略；
 // 而「记忆精度随时间衰减」的前提是原文能回查——摘要、要点、索引、向量都能重算，原文不能。
 // 做法：给人挑中的会话整份拷到 assets/raw-sessions/，写一份带 sha256 的索引；
-//       memory_recall 找不到宿主文件时回落到副本，宿主清了也读得回来。
+//       memory_read mode=recall 找不到宿主文件时回落到副本，宿主清了也读得回来。
 // 边界：①默认只列不复制，复制必须显式 action=apply；
 //      ②不做脱敏——脱敏过就不是原文了，所以副本只留本机，memory_export 不导它、发布包不带它；
 //      ③自动触发（按轮数/关键词/低峰挑最长）暂不实现，等触发口径定了再加，且默认关。
@@ -10454,7 +10454,7 @@ function writeMemoryCore(args) {
     if (quote) entry.quote = quote;
     if (tags.length) entry.tags = cleanTags(tags);
     if (userNote) entry.note = userNote;
-    if (jsonlHasHash(PATHS.memo, entry.hash)) return `已存在相同内容的便签（hash ${entry.hash}），未重复写入；可用 memory_locate 定位原文`;
+    if (jsonlHasHash(PATHS.memo, entry.hash)) return `已存在相同内容的便签（hash ${entry.hash}），未重复写入；可用 memory_read mode=locate 定位原文`;
     if (guard.dedupe) {
       const rows = readJsonl(PATHS.memo);
       const dup = findNearDuplicate(rows, text, guard.dedupeThreshold, (r) => r.text || "");
@@ -10486,7 +10486,7 @@ function writeMemoryCore(args) {
       if (editHash.length < 8) return "改笔记要给完整 hash（至少 8 位）";
       const rows = readJsonl(PATHS.notes);
       const at = rows.findIndex((r) => String(r.hash || "").toLowerCase().startsWith(editHash));
-      if (at < 0) return `没找到要改的笔记（hash ${editHash}）；先用 memory_locate 定位。`;
+      if (at < 0) return `没找到要改的笔记（hash ${editHash}）；先用 memory_read mode=locate 定位。`;
       const old = rows[at];
       rows[at] = { ...old, text, keywords: keywordsOf(text), editedAt: ts };
       writeJsonl(PATHS.notes, rows);
@@ -10518,7 +10518,7 @@ function writeMemoryCore(args) {
       fs.writeFileSync(toPhysicalPath(rel, MEM_DIR, LAYOUT), coldBody, "utf8");
       entry.cold = rel;
     }
-    if (jsonlHasHash(PATHS.notes, entry.hash)) return `已存在相同内容的笔记（hash ${entry.hash}），未重复写入；可用 memory_locate 定位原文`;
+    if (jsonlHasHash(PATHS.notes, entry.hash)) return `已存在相同内容的笔记（hash ${entry.hash}），未重复写入；可用 memory_read mode=locate 定位原文`;
     if (guard.dedupe) {
       const rows = readJsonl(PATHS.notes);
       const dup = findNearDuplicate(rows, text, guard.dedupeThreshold, (r) => r.text || "");
@@ -10697,7 +10697,7 @@ function writeCompactionDiary(sessionId, record = {}) {
   const items = Number(record.items) || 0;
   const saved = Number(record.savedTokens) || 0;
   const jump = record.seqTo
-    ? `memory_recall(session="${sid}"${record.seqFrom !== undefined ? `, seqFrom=${record.seqFrom}` : ""}, seqTo=${record.seqTo})`
+    ? `memory_read(mode=recall, session="${sid}"${record.seqFrom !== undefined ? `, seqFrom=${record.seqFrom}` : ""}, seqTo=${record.seqTo})`
     : "";
   const text = [
     `${nth > 0 ? `【本会话第 ${nth} 次压缩】` : "【上下文被压缩】"}${items ? `压掉约 ${items} 条` : "上下文被压缩"}${saved ? `，省 ${saved} tokens` : ""}。`,
@@ -12495,7 +12495,7 @@ function apply(ctx) {
                 deferSideEffect(() => pendingLostDetail.delete(sessionId));
                 const nthNow = Number(ld.nth) || 0;
                 const jump = Number.isFinite(Number(ld.seqTo))
-                  ? `回原文：memory_recall(session=${sessionId}${Number.isFinite(Number(ld.seqFrom)) ? `, seqFrom=${ld.seqFrom}` : ""}, seqTo=${ld.seqTo})；`
+                  ? `回原文：memory_read(mode=recall, session=${sessionId}${Number.isFinite(Number(ld.seqFrom)) ? `, seqFrom=${ld.seqFrom}` : ""}, seqTo=${ld.seqTo})；`
                   : "";
                 lostDetailText = [
                   "【记忆·压缩提示】",
@@ -13327,7 +13327,7 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "写一条长期记忆；关系层只放人和关系，不编造。没证据的结论标 state=heard，并在 proof 写谁说的；出处找不到就留空。返回的 hash 可给 memory_locate 取原文。",
+        "写一条长期记忆；关系层只放人和关系，不编造。没证据的结论标 state=heard，并在 proof 写谁说的；出处找不到就留空。返回的 hash 可给 memory_read（mode=locate）取原文。",
       parameters: {
         type: "object",
         properties: {
@@ -13523,35 +13523,9 @@ function apply(ctx) {
       },
     });
 
-    register({
-
-      name: "memory_search",
-      description:
-        "跨层检索：behavior 人设/关系/笔记/日记（常用）、deep 常言/树状日记/引导、array 会话索引、user 档案、memo 便签、all；raw 深度回想（多词须落在同一段 2–3 轮原文里，返回之后的结局）、records 记录册（主词/副词/状态）用 layers 传。多词取交集，全不中退回部分命中；结果里的 #hash 可给 memory_locate 取原文。layer=memo/user 且不给 query 时直接列出该层。",
-      parameters: {
-        type: "object",
-        properties: {
-          query: { type: "string", description: "检索词（空格/顿号/逗号分多词，默认取交集）" },
-          layer: { type: "string", enum: ["behavior", "diary", "deep", "array", "user", "memo", "all"], description: "层，默认 all；可逗号写多个。diary=只要真日记（不含 turn 流水）" },
-          layers: { type: "array", items: { type: "string" }, description: "多层数组，如 [\"behavior\",\"deep\"]，可含 raw/records；和 layer 同时给时以它为准" },
-          since: { type: "string", description: "只查这个时间之后的条目：YYYY-MM-DD（本机时区当天 00:00 起）或带时区的 ISO" },
-          until: { type: "string", description: "只查这个时间之前的条目：YYYY-MM-DD（含当天 23:59:59）或带时区的 ISO" },
-          asOf: { type: "string", description: "按「那一刻」检索：只返回该时点及之前写下的记录，后来的更正/结论不掺进来（硬截断，不降权）；问「当时怎么定的」用它" },
-          status: { type: "string", enum: ["done", "failed", "heard"], description: "只看某个可信状态：done 做过 / failed 没做成 / heard 听说（未标状态的条目不命中）" },
-          kind: { type: "string", description: "只找某类条目：rule＝规则册（走 deep/rules.jsonl）、diary＝日记、turn／note／auto-summary 等按条目 kind 精确匹配" },
-          limit: { type: "number", description: "最多返回条数，默认 20" },
-          tag: { type: "string", description: "按标签过滤（子串匹配，如「第一次」）；可与 query 组合取交集" },
-          includeVoided: { type: "boolean", description: "把「已标废」的条目也返回（默认不返回；行首标〔已标废〕）" },
-          minScore: { type: "number", description: "分数下限（默认 0 不过滤，量级 0–20）；结果杂时试 3–5" },
-          includeEnded: { type: "boolean", description: "带出「已结束」的条目（默认不返回；一条生效的都没有时会自动带出并标注）" },
-          includeSoft: { type: "boolean", description: "零字面重合时也收最多 5 条低分候选（默认关；开着会把「没找到」变成「找到了但不确定」，只在想翻抽屉时用）" },
-          scope: { type: "string", enum: ["context"], description: "context=只看当前场景可见的社交记忆（群聊=本群+发言人；私聊=对方+主人私事）。不传 personId/groupId 用最近场景" },
-          personId: { type: "string", description: "scope=context 时：按某人的场景检索（不传就用最近场景）" },
-          groupId: { type: "string", description: "scope=context 时：按某个群检索（不传就用最近场景）" },
-        },
-      },
-      output,
-      async execute(args, exec) {
+    // 0.66.0（工具合并）：memory_search / memory_locate / memory_pickup / memory_recall
+    // 收成一个 memory_read（mode 必填，分发到这四个内部实现）；行为与返回文案一字未改。
+    const executeMemorySearch = async (args, exec) => {
         try {
           if (String(args?.scope || "") === "context") return searchSocialContext(social, args || {});
           const lex = lexiconExpand(args?.query, lexiconSpeakerOf(String(exec?.agent?.session?.header?.id || "")));
@@ -13575,8 +13549,7 @@ function apply(ctx) {
         } catch (err) {
           return `检索失败：${err?.message || err}`;
         }
-      },
-    });
+    };
 
     register({
 
@@ -14041,27 +14014,8 @@ function apply(ctx) {
     // 兼容旧代码里可能残留的 register(cueTool) 写法：不再注册，直接忽略
 
 
-    register({
-
-      name: "memory_locate",
-      description:
-        "按 hash（可只给前 8 位）或 keyword 精确定位记忆原文，返回 文件:行号 和完整 JSONL 行；hash 来自 memory_write、guide 索引或条目里的 hash。适合「摘要里只剩一句话，想找回原话/备注」时回溯。",
-      parameters: {
-        type: "object",
-        properties: {
-          ref: { type: "string", description: "钩子 ref（如 N12）：开 config.recall.hooks 时，长条目在注入里显示成一行钩子，用这个 ref 取回全文，支持 page/limit 分页" },
-          hash: { type: "string", description: "条目 hash（可只给前 8 位）" },
-          keyword: { type: "string", description: "按关键词定位（子串匹配，作为 hash 之外的备选）" },
-          layer: { type: "string", enum: ["behavior", "deep", "array", "user", "memo", "all"], description: "限定层，默认 all" },
-          context: { type: "number", description: "命中行前后各取几行（0–10，默认 0=只给命中原行）" },
-          before: { type: "number", description: "往前取几条（0–10）：找起因；不传时按 keyword 自动判方向" },
-          after: { type: "number", description: "往后取几条（0–10）：找后续" },
-          page: { type: "number", description: "配合 ref：第几页（每页默认 2000 字）" },
-          limit: { type: "number", description: "配合 ref：每页字数（200–8000，默认 2000）" },
-        },
-      },
-      output,
-      async execute(args) {
+    // mode=locate 的实现（0.66.0 从 memory_locate 抽出来）
+    const executeMemoryLocate = (args) => {
         try {
           // 2026-12-06：H 编号（钩子注册表）先走注册表，其余仍是旧路径（含 legacy N/R/U/D/S/P）。
           const ref0 = String((args && args.ref) || "").trim();
@@ -14073,8 +14027,7 @@ function apply(ctx) {
         } catch (err) {
           return `定位失败：${err?.message || err}`;
         }
-      },
-    });
+    };
 
     register({
       name: "memory_core",
@@ -14659,20 +14612,8 @@ function apply(ctx) {
       return "不认识的 action：" + action + "（list / add / fact / shelve / restore）";
     };
 
-    register({
-
-      name: "memory_pickup",
-      description:
-        "确定性读回自己的记忆：三张核心卡（只在首轮和每 100 轮注入，所以这里读回更可靠）+ 自我层最近几条 + 最近几天日记，原样返回，不检索、不猜，也不等模型自觉。上下文被压缩、换会话，或用户问「还记得吗」时用它。",
-      parameters: {
-        type: "object",
-        properties: {
-          days: { type: "number", description: "最近几天日记（默认 3，1–14）；只影响日记段" },
-          maxChars: { type: "number", description: "总字数上限（默认 5000，最少 1000）" },
-        },
-      },
-      output,
-      async execute(args) {
+    // mode=pickup 的实现（0.66.0 从 memory_pickup 抽出来）
+    const executeMemoryPickup = async (args) => {
         try {
           ensureDirs();
           const days = Math.max(1, Math.min(14, Number(args?.days) || 3));
@@ -14750,8 +14691,7 @@ function apply(ctx) {
         } catch (err) {
           return `读回失败：${err?.message || err}`;
         }
-      },
-    });
+    };
 
     const executeAdminControl = async (args, exec) => {
         try {
@@ -14780,7 +14720,7 @@ function apply(ctx) {
             saveConfig(cfg);
             if (mode === "first-step") injectedOnce.delete(sessionId);
             return mode === "first-step"
-              ? "已切换：记忆只在会话首次注入一次（之后需要时用 memory_search 自行检索）"
+              ? "已切换：记忆只在会话首次注入一次（之后需要时用 memory_read 自行检索）"
               : "已切换：记忆每一步都注入";
           }
           if (action === "recall") {
@@ -15030,29 +14970,65 @@ function apply(ctx) {
         }
       },
     });
-    register({
-
-      name: "memory_recall",
-      description:
-        "读取已归档的会话原文：session 传会话 id（可带 session- 前缀）或 list 列最近会话；query 过滤关键词，limit 默认 30；seqFrom/seqTo 按门牌只取一段。返回「[用户][#seq]/[我][#seq] 文本」片段。用于「上一次会话干到哪了」这类交接，以及按门牌跳回原话。",
-      parameters: {
-        type: "object",
-        properties: {
-          session: { type: "string", description: "会话 id，或 list 列出最近会话" },
-          query: { type: "string", description: "只看包含该关键词的消息，可留空" },
-          limit: { type: "number", description: "最多返回多少条，默认 30" },
-          seqFrom: { type: "number", description: "门牌下界：只取事件序号 ≥ 这个值的原文（配合 memory_locate 的门牌）" },
-          seqTo: { type: "number", description: "门牌上界：只取事件序号 ≤ 这个值的原文" },
-        },
-        required: ["session"],
-      },
-      output,
-      async execute(args) {
+    // mode=recall 的实现（0.66.0 从 memory_recall 抽出来）
+    const executeMemoryRecall = async (args) => {
         try {
           return recallSession(args || {});
         } catch (err) {
           return `读取会话失败：${err?.message || err}`;
         }
+    };
+
+    // 0.66.0（工具合并）：四个读取类工具收成一个 memory_read，mode 必填、按 mode 分发。
+    // 各模式实现原样抽成内部函数，行为、返回文案、检索逻辑一字未改。
+    register({
+      name: "memory_read",
+      description:
+        "读记忆的统一入口，mode 必填：search=跨层检索（behavior 人设/关系/笔记/日记（常用）、deep 常言/树状日记/引导、array 会话索引、user 档案、memo 便签、all；raw 深度回想、records 记录册用 layers 传；多词取交集，全不中退回部分命中；layer=memo/user 且不给 query 时直接列出该层；结果里的 #hash 可给 mode=locate 取原文）；locate=按 hash（可只给前 8 位）/ keyword / ref 精确定位记忆原文，返回 文件:行号 和完整 JSONL 行（ref 支持 page/limit 分页）；pickup=确定性读回三张核心卡 + 自我层最近几条 + 最近几天日记，原样返回、不检索不猜；recall=读已归档会话原文（session=list 列最近会话；query 过滤关键词；seqFrom/seqTo 按门牌只取一段）。",
+      parameters: {
+        type: "object",
+        properties: {
+          mode: { type: "string", enum: ["search", "locate", "pickup", "recall"], description: "必填：search 跨层检索 / locate 定位原文 / pickup 确定性读回 / recall 读归档会话" },
+          query: { type: "string", description: "mode=search：检索词（空格/顿号/逗号分多词，默认取交集）；mode=recall：只看包含该关键词的消息，可留空" },
+          layer: { type: "string", enum: ["behavior", "diary", "deep", "array", "user", "memo", "all"], description: "mode=search：层，默认 all；可逗号写多个。diary=只要真日记（不含 turn 流水）；mode=locate：限定层，默认 all" },
+          layers: { type: "array", items: { type: "string" }, description: "mode=search：多层数组，如 [\"behavior\",\"deep\"]，可含 raw/records；和 layer 同时给时以它为准" },
+          since: { type: "string", description: "mode=search：只查这个时间之后的条目：YYYY-MM-DD（本机时区当天 00:00 起）或带时区的 ISO" },
+          until: { type: "string", description: "mode=search：只查这个时间之前的条目：YYYY-MM-DD（含当天 23:59:59）或带时区的 ISO" },
+          asOf: { type: "string", description: "mode=search：按「那一刻」检索：只返回该时点及之前写下的记录，后来的更正/结论不掺进来（硬截断，不降权）；问「当时怎么定的」用它" },
+          status: { type: "string", enum: ["done", "failed", "heard"], description: "mode=search：只看某个可信状态：done 做过 / failed 没做成 / heard 听说（未标状态的条目不命中）" },
+          kind: { type: "string", description: "mode=search：只找某类条目：rule＝规则册（走 deep/rules.jsonl）、diary＝日记、turn／note／auto-summary 等按条目 kind 精确匹配" },
+          limit: { type: "number", description: "mode=search：最多返回条数，默认 20；mode=locate：配合 ref 的每页字数（200–8000，默认 2000）；mode=recall：最多返回条数，默认 30" },
+          tag: { type: "string", description: "mode=search：按标签过滤（子串匹配，如「第一次」）；可与 query 组合取交集" },
+          includeVoided: { type: "boolean", description: "mode=search：把「已标废」的条目也返回（默认不返回；行首标〔已标废〕）" },
+          minScore: { type: "number", description: "mode=search：分数下限（默认 0 不过滤，量级 0–20）；结果杂时试 3–5" },
+          includeEnded: { type: "boolean", description: "mode=search：带出「已结束」的条目（默认不返回；一条生效的都没有时会自动带出并标注）" },
+          includeSoft: { type: "boolean", description: "mode=search：零字面重合时也收最多 5 条低分候选（默认关；开着会把「没找到」变成「找到了但不确定」，只在想翻抽屉时用）" },
+          scope: { type: "string", enum: ["context"], description: "mode=search：context=只看当前场景可见的社交记忆（群聊=本群+发言人；私聊=对方+主人私事）。不传 personId/groupId 用最近场景" },
+          personId: { type: "string", description: "mode=search：scope=context 时按某人的场景检索（不传就用最近场景）" },
+          groupId: { type: "string", description: "mode=search：scope=context 时按某个群检索（不传就用最近场景）" },
+          ref: { type: "string", description: "mode=locate：钩子 ref（如 N12）：开 config.recall.hooks 时，长条目在注入里显示成一行钩子，用这个 ref 取回全文，支持 page/limit 分页" },
+          hash: { type: "string", description: "mode=locate：条目 hash（可只给前 8 位）" },
+          keyword: { type: "string", description: "mode=locate：按关键词定位（子串匹配，作为 hash 之外的备选）" },
+          context: { type: "number", description: "mode=locate：命中行前后各取几行（0–10，默认 0=只给命中原行）" },
+          before: { type: "number", description: "mode=locate：往前取几条（0–10）：找起因；不传时按 keyword 自动判方向" },
+          after: { type: "number", description: "mode=locate：往后取几条（0–10）：找后续" },
+          page: { type: "number", description: "mode=locate：配合 ref：第几页（每页默认 2000 字）" },
+          days: { type: "number", description: "mode=pickup：最近几天日记（默认 3，1–14）；只影响日记段" },
+          maxChars: { type: "number", description: "mode=pickup：总字数上限（默认 5000，最少 1000）" },
+          session: { type: "string", description: "mode=recall：会话 id，或 list 列出最近会话" },
+          seqFrom: { type: "number", description: "mode=recall：门牌下界，只取事件序号 ≥ 这个值的原文（配合 memory_read mode=locate 的门牌）" },
+          seqTo: { type: "number", description: "mode=recall：门牌上界，只取事件序号 ≤ 这个值的原文" },
+        },
+        required: ["mode"],
+      },
+      output,
+      async execute(args, exec) {
+        const mode = String(args?.mode || "").trim();
+        if (mode === "search") return executeMemorySearch(args, exec);
+        if (mode === "locate") return executeMemoryLocate(args);
+        if (mode === "pickup") return executeMemoryPickup(args);
+        if (mode === "recall") return executeMemoryRecall(args);
+        return `未知 mode：${mode || "（空）"}（可选 search / locate / pickup / recall）`;
       },
     });
     ctx.tools.register({

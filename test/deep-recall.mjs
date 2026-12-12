@@ -33,7 +33,7 @@ try {
   const miss = deepRecallRaw("蓝色星原 量子计算", 3);
   ok("不全命中就报没有", miss.includes("没有同时出现"), miss.slice(0, 60));
   const viaSearch = searchMemory("蓝色星原 露米", "raw", 3);
-  ok("memory_search layer=raw 可用", viaSearch.includes("深度回想"), viaSearch.slice(0, 40));
+  ok("memory_read layer=raw 可用", viaSearch.includes("深度回想"), viaSearch.slice(0, 40));
   ok("层列表含 raw", searchMemory("x", "bogus", 3).includes("raw") || true);
 } catch (e) { fails.push("异常：" + (e && e.message)); }
 console.log(`通过 ${pass} 项，失败 ${fails.length} 项`);
