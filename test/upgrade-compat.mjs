@@ -69,9 +69,9 @@ try {
 // 4) 统计能跑
 try {
   const st = buildStats();
-  check("memory_stats 能跑", typeof st === "string" && st.includes("behavior/"), String(st.slice(0, 60)));
+  check("memory_admin 能跑", typeof st === "string" && st.includes("behavior/"), String(st.slice(0, 60)));
 } catch (e) {
-  check("memory_stats 能跑", false, e.message);
+  check("memory_admin 能跑", false, e.message);
 }
 
 // 5) 检索能跑（老条目没有 state/summary 字段，不能崩）

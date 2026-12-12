@@ -17,7 +17,7 @@
  *   agent/disposed        会话结束 → 备份一次（深层 / 阵列 / 原始会话），永不自动删除旧备份
  *
  * 工具（供智能体主动读写）：
- *   memory_write / memory_search / memory_locate / memory_stats / memory_control / memory_backup
+ *   memory_write / memory_search / memory_locate / memory_admin / memory_backup
  *   memory_clear（清空便签） / memory_recall（读取已归档会话）
  *
  * MVP 阶段刻意不做的事：
@@ -4229,7 +4229,7 @@ function cloudBackupNow(options = {}) {
 
 // ---------------------------------------------------------------------------
 // 备份策略 API（v0.13.0）
-// 设置页「记忆备份」面板走这条本机回环 HTTP 通道；面板与 memory_backup / memory_control
+// 设置页「记忆备份」面板走这条本机回环 HTTP 通道；面板与 memory_backup / memory_admin
 // 改的是同一份 config.json，两边行为一致。
 // ---------------------------------------------------------------------------
 
@@ -4456,7 +4456,7 @@ const FEATURE_TOGGLES = [
   { id: "social", label: "多人多群记忆", desc: "群聊与多人身份分区：同一人跨群识别、信息按群隔离（只跟一个人聊可以关）", group: "social", def: false },
 ];
 
-// 2026-11-23：顺手取回（强弱提示）的面板读写。之前这块没有 UI，只能靠 memory_control 调。
+// 2026-11-23：顺手取回（强弱提示）的面板读写。之前这块没有 UI，只能靠 memory_admin 调。
 function recallView() {
   const cfg = loadConfig();
   const r = { ...defaultConfig().recall, ...(cfg.recall || {}) };
@@ -7474,7 +7474,7 @@ function locateMemory(args) {
   return `${first.block}\n${expandAround(first.file, first.index, first.line, before, after, dirNote)}${more}`;
 }
 
-// 标签汇总：所有带 tags 的记忆条目按标签计数，给 memory_stats 用
+// 标签汇总：所有带 tags 的记忆条目按标签计数，给 memory_admin 用
 function tagSummary() {
   const files = [PATHS.relations, PATHS.user, PATHS.memo, PATHS.notes, PATHS.sayings, ...dirJsonl(PATHS.diaryDir)];
   const counts = new Map();
@@ -10820,7 +10820,7 @@ function writeTurnDiary(agent, events) {
 
 // ---------------------------------------------------------------------------
 // 自动摘要（v0.11.0）
-// 触发：① 上下文被压缩后 ② 会话结束 ③ memory_control action=summarize 手动
+// 触发：① 上下文被压缩后 ② 会话结束 ③ memory_admin action=summarize 手动
 // 红线：
 //   1) 只写 behavior/diary 的 kind:"auto-summary"，绝不进 relation/user（那两层每轮注入，会被挤爆）
 //   1.5) 2026-12-10：不在旧摘要上叠压，每次从原始 turn 重建；带门牌 anchors，点不回原文的只当线索。
@@ -11120,7 +11120,7 @@ async function runAutoSummary(options = {}) {
   const reason = String(options.reason || "manual");
   const force = options.force === true;
   if (!sessionId) return { ok: false, skipped: "no-session", message: "没有会话 id" };
-  if (!force && !opts.enabled) return { ok: false, skipped: "disabled", message: "自动摘要未开启（memory_control action=summary 可开启）" };
+  if (!force && !opts.enabled) return { ok: false, skipped: "disabled", message: "自动摘要未开启（memory_admin action=summary 可开启）" };
   if (!force && reason === "compaction" && opts.onCompaction === false) return { ok: false, skipped: "disabled", message: "压缩触发已关闭" };
   if (!force && reason === "session-end" && opts.onSessionEnd === false) return { ok: false, skipped: "disabled", message: "会话结束触发已关闭" };
 
@@ -14539,13 +14539,9 @@ function apply(ctx) {
       },
     });
 
-    register({
-
-      name: "memory_stats",
-      description: "查看记忆规模、开关状态与最近备份时间（action=status，默认）；action=doctor 做环境自检（目录可写/备份目录/空间/关键文件与版本）。",
-      parameters: { type: "object", properties: { action: { type: "string", enum: ["status", "doctor"], description: "操作，默认 status" } } },
-      output,
-      async execute(args) {
+    // 2026-12-12：memory_stats / memory_control / memory_text 合并为 memory_admin，
+    // 三个旧工具名从工具表删除；实现原样抽成内部函数，由 memory_admin 按 action 分发。
+    const executeAdminStats = async (args) => {
         try {
           ensureDirs();
           if (String(args?.action || "") === "doctor") return renderDoctor(doctorReport({ ctx, memDir: MEM_DIR }));
@@ -14553,31 +14549,15 @@ function apply(ctx) {
         } catch (err) {
           return `统计失败：${err?.message || err}`;
         }
-      },
-    });
+    };
 
 
-    // 2026-12-04：字数统计 + 重复输出（给大肥鱼用的小工具）
-    register({
-      name: "memory_text",
-      description: "统计会话字数（action=stats，默认：用户/助手各多少字）；action=repeat 把一段话重复 N 遍（1–50，默认 3；说三遍、二十遍这种不用自己拼）。",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: ["stats", "repeat"], description: "stats / repeat" },
-          text: { type: "string", description: "repeat 用：要重复的原文" },
-          times: { type: "number", description: "repeat 用：遍数 1-50，默认 3" },
-          sep: { type: "string", description: "repeat 用：分隔符，默认换行" },
-          session: { type: "string", description: "stats 用：会话 id，默认本会话" },
-          range: { type: "string", enum: ["last", "session"], description: "stats 用：last=上一轮（默认，查自己刚写了多少字）/ session=整场" },
-          role: { type: "string", enum: ["user", "assistant", "both"], description: "stats 用：统计谁，默认 both" },
-        },
-      },
-      output,
-      async execute(args) {
+    // 2026-12-04：字数统计 + 重复输出（给大肥鱼用的小工具）；2026-12-12 并入 memory_admin action=text
+    const executeAdminText = async (args) => {
         try {
-          const action = String((args && args.action) || "stats");
-          if (action === "repeat") {
+          // 合并后 action=text：带 text / times 时按 repeat（原 memory_text action=repeat），否则按 stats
+          const wantRepeat = (args && args.text !== undefined) || (args && args.times !== undefined);
+          if (wantRepeat) {
             const text = String((args && args.text) || "");
             if (!text) return "repeat 要给 text。";
             const n = Math.max(1, Math.min(50, Number(args && args.times) || 3));
@@ -14616,8 +14596,7 @@ function apply(ctx) {
         } catch (err) {
           return `失败：${err && err.message || err}`;
         }
-      },
-    });
+    };
 
     // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
     // v0.66.0：memory_people 并入 memory_social（kind=people），这里只留实现，由 memory_social 分发。
@@ -14774,31 +14753,7 @@ function apply(ctx) {
       },
     });
 
-    register({
-
-      name: "memory_control",
-      description:
-        "控制记忆开关与注入：action=enable/disable/status（默认 status）；summary 开关自动摘要；summarize 立刻摘要本会话未摘要回合（写进日记层，只在检索时出现）；inject 切注入频率（every-step 每步 / first-step 每次 run 一次）；recall 看/改「顺手取回」设置（不传看设置，可改 enabled/minStrong/maxLines/showWeak/profile，下一轮生效）。同内容块每会话只发一次（核心卡、人设、书签、复位等白名单除外）。scope=session 只影响本会话，global 影响全部。",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: ["enable", "disable", "status", "inject", "summary", "summarize", "recall"], description: "要做什么，默认 status" },
-          scope: { type: "string", enum: ["session", "global"], description: "范围，默认 session" },
-          enabled: { type: "boolean", description: "summary/recall 用：true 开 / false 关 / 不传切换" },
-          mode: {
-            type: "string",
-            enum: ["every-step", "first-step"],
-            description: "inject 用：every-step 每步 / first-step 只首次",
-          },
-          minStrong: { type: "number", description: "recall：命中几个词算强命中（1–3，默认 2）" },
-          maxLines: { type: "number", description: "recall：正文最多几条（1–6，默认 3）" },
-          showWeak: { type: "boolean", description: "recall：末尾是否报「另有 N 条只擦到一点」" },
-          profile: { type: "string", description: "recall：预设名（空串=默认）" },
-        },
-        required: ["action"],
-      },
-      output,
-      async execute(args, exec) {
+    const executeAdminControl = async (args, exec) => {
         try {
           ensureDirs();
           const cfg = loadConfig();
@@ -14880,6 +14835,48 @@ function apply(ctx) {
             const res = await runAutoSummary({ agent: exec?.agent, sessionId: sid, cwd: session?.header?.cwd || "", reason: "manual", caller, force: true });
             return res.message;
           }
+          return `未知 action：${action}`;
+        } catch (err) {
+          return `操作失败：${err?.message || err}`;
+        }
+    };
+
+    register({
+
+      name: "memory_admin",
+      description:
+        "记忆运维（原 memory_stats / memory_control / memory_text 合并）：action=status（默认）看记忆规模、开关状态与最近备份时间；doctor 做环境自检（目录可写/备份目录/空间/关键文件与版本）；enable/disable 开关记忆（scope=session|global）；summary 开关自动摘要；summarize 立刻摘要本会话未摘要回合（写进日记层，只在检索时出现）；inject 切注入频率（every-step 每步 / first-step 每次 run 一次）；recall 看/改「顺手取回」设置（不传看设置，可改 enabled/minStrong/maxLines/showWeak/profile，下一轮生效）；text 统计会话字数（不带 text/times：默认上一轮，range=session 查整场，role=user|assistant|both），带 text 时把一段话重复 N 遍（times 1–50，默认 3，sep 分隔符）。同内容块每会话只发一次（核心卡、人设、书签、复位等白名单除外）。",
+      parameters: {
+        type: "object",
+        properties: {
+          action: { type: "string", enum: ["status", "doctor", "enable", "disable", "summary", "summarize", "inject", "recall", "text"], description: "要做什么，默认 status" },
+          scope: { type: "string", enum: ["session", "global"], description: "enable / disable：范围，默认 session" },
+          enabled: { type: "boolean", description: "summary/recall 用：true 开 / false 关 / 不传切换" },
+          mode: {
+            type: "string",
+            enum: ["every-step", "first-step"],
+            description: "inject 用：every-step 每步 / first-step 只首次",
+          },
+          minStrong: { type: "number", description: "recall：命中几个词算强命中（1–3，默认 2）" },
+          maxLines: { type: "number", description: "recall：正文最多几条（1–6，默认 3）" },
+          showWeak: { type: "boolean", description: "recall：末尾是否报「另有 N 条只擦到一点」" },
+          profile: { type: "string", description: "recall：预设名（空串=默认）" },
+          text: { type: "string", description: "text 用：要重复的原文（给了 text 或 times 就按重复模式，否则统计字数）" },
+          times: { type: "number", description: "text 用：重复遍数 1-50，默认 3" },
+          sep: { type: "string", description: "text 用：分隔符，默认换行" },
+          session: { type: "string", description: "text 用：会话 id，默认本会话" },
+          range: { type: "string", enum: ["last", "session"], description: "text 用：last=上一轮（默认，查自己刚写了多少字）/ session=整场" },
+          role: { type: "string", enum: ["user", "assistant", "both"], description: "text 用：统计谁，默认 both" },
+        },
+      },
+      output,
+      async execute(args, exec) {
+        try {
+          const action = String(args?.action || "status");
+          if (action === "text") return executeAdminText(args);
+          if (action === "doctor") return executeAdminStats(args);
+          if (action === "status") return executeAdminControl({ ...args, action: "status" }, exec);
+          if (["enable", "disable", "summary", "summarize", "inject", "recall"].includes(action)) return executeAdminControl(args, exec);
           return `未知 action：${action}`;
         } catch (err) {
           return `操作失败：${err?.message || err}`;

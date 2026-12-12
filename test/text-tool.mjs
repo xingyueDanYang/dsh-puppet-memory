@@ -1,4 +1,4 @@
-// 2026-12-04：memory_text —— 字数统计 + 重复输出。
+// 2026-12-04：memory_text —— 字数统计 + 重复输出（0.66.0 并入 memory_admin action=text）。
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -23,19 +23,19 @@ let pass = 0;
 const fails = [];
 function ok(name, cond, extra = "") { if (cond) pass += 1; else fails.push(name + (extra ? `（${extra}）` : "")); }
 
-const t = tools.find((x) => x.name === "memory_text");
+const t = tools.find((x) => x.name === "memory_admin");
 ok("工具已注册", Boolean(t));
 if (t) {
-  const r3 = await t.execute({ action: "repeat", text: "重要的事情说三遍", times: 3 });
+  const r3 = await t.execute({ action: "text", text: "重要的事情说三遍", times: 3 });
   ok("重复 3 遍", r3.split("\n").length === 3 && r3.includes("重要的事情说三遍"), r3.slice(0, 30));
-  const r20 = await t.execute({ action: "repeat", text: "x", times: 20, sep: "" });
+  const r20 = await t.execute({ action: "text", text: "x", times: 20, sep: "" });
   ok("重复 20 遍", r20.length === 20, String(r20.length));
-  const r99 = await t.execute({ action: "repeat", text: "y", times: 99, sep: "" });
+  const r99 = await t.execute({ action: "text", text: "y", times: 99, sep: "" });
   ok("上限 50", r99.length === 50, String(r99.length));
-  const last = await t.execute({ action: "stats" });
+  const last = await t.execute({ action: "text" });
   ok("默认查上一轮", last.includes("上一轮") && last.includes("助手："), last.replace(/\n/g, " | "));
   ok("上一轮字数对得上", last.includes("助手：10"), last.replace(/\n/g, " | "));
-  const st = await t.execute({ action: "stats", range: "session" });
+  const st = await t.execute({ action: "text", range: "session" });
   ok("整场统计回合数", st.includes("回合：2"), st.replace(/\n/g, " | "));
   ok("整场分开统计两边", st.includes("用户：") && st.includes("助手："), st.replace(/\n/g, " | "));
 }

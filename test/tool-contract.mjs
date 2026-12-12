@@ -80,18 +80,35 @@ try {
   // 2026-12-06 加 memory_hook（+1）
   // 2026-12-08 加 memory_todo（+1）→ 27
   // 2026-12-12 四个社交工具合并成 memory_social（people/person/group/circle，-3）→ 24
+  // 2026-12-12 三个运维工具合并成 memory_admin（stats/control/text，-2）→ 22
   // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超了记在这里，不悄悄改。
   // 2026-12-09 工具开关 tools_toggle 是同一包的第二个组件（dsh-puppet-memory/toggle），
-  // 由该组件自己注册，核心组件不注册 → 核心仍是 24；总工具数（两组件都开）25。
-  ok("注册数量 = 24", tools.length === 24, `实际 ${tools.length}`);
+  // 由该组件自己注册，核心组件不注册 → 核心仍是 22；总工具数（两组件都开）23。
+  ok("注册数量 = 22", tools.length === 22, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
-  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_text", "memory_social"]) {
+  for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_search", "memory_write", "memory_handoff", "memory_backup", "memory_admin", "memory_social"]) {
     ok(`注册了 ${want}`, names.includes(want));
   }
-  for (const gone of ["memory_people", "memory_person", "memory_group", "memory_circle"]) {
+  for (const gone of ["memory_people", "memory_person", "memory_group", "memory_circle", "memory_stats", "memory_control", "memory_text"]) {
     ok(`旧工具 ${gone} 已从工具表删除`, !names.includes(gone));
   }
+
+  const adminTool = tools.find((t) => t.name === "memory_admin");
+  ok(
+    "memory_admin 的 action 是三个旧工具的并集",
+    JSON.stringify(adminTool?.parameters?.properties?.action?.enum) === JSON.stringify(["status", "doctor", "enable", "disable", "summary", "summarize", "inject", "recall", "text"]),
+    JSON.stringify(adminTool?.parameters?.properties?.action?.enum),
+  );
+  for (const p of ["scope", "enabled", "mode", "minStrong", "maxLines", "showWeak", "profile", "text", "times", "sep", "session", "range", "role"]) {
+    ok(`memory_admin 有参数 ${p}`, !!adminTool?.parameters?.properties?.[p]);
+  }
+  const adminStatus = await adminTool.execute({});
+  ok("memory_admin 默认走 status", typeof adminStatus === "string" && adminStatus.includes("behavior/"), String(adminStatus).slice(0, 60));
+  const adminText = await adminTool.execute({ action: "text" });
+  ok("memory_admin action=text 走字数统计", String(adminText).includes("还没有可统计的回合"), String(adminText).slice(0, 60));
+  const adminUnknown = await adminTool.execute({ action: "nope" });
+  ok("memory_admin 未知 action 有回执", String(adminUnknown).startsWith("未知 action："), String(adminUnknown));
   ok("没有重复工具名", new Set(names).size === names.length);
 
   // 关键：memory_rules 的参数能查规则册

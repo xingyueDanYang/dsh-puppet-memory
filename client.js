@@ -1253,7 +1253,7 @@ window.__ModuleLoader__.load({
         { className: 'pmb' },
         h('div', { className: 'pmb-head' },
           h('div', { className: 'pmb-title' }, '记忆备份'),
-          h('div', { className: 'pmb-sub' }, '自动备份一天最多一份、保留一段时间；改这里的设置等于改 config.json 的 backup 段，和 memory_backup / memory_control 看到的是同一份。手动「立即备份一次」不受间隔限制。'),
+          h('div', { className: 'pmb-sub' }, '自动备份一天最多一份、保留一段时间；改这里的设置等于改 config.json 的 backup 段，和 memory_backup / memory_admin 看到的是同一份。手动「立即备份一次」不受间隔限制。'),
         ),
         error ? h('div', { className: 'pmb-err' }, error) : null,
         notice ? h('div', { className: 'pmb-ok' }, notice) : null,

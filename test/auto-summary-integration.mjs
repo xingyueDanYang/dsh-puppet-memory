@@ -134,9 +134,9 @@ const ctx = {
 mem.apply(ctx);
 
 check("hooks wired", hooks.has("agent/disposed") && hooks.has("session/event") && hooks.has("agent/turn-stopping"));
-const control = tools.get("memory_control");
+const control = tools.get("memory_admin");
 const actionEnum = control?.parameters?.properties?.action?.enum || [];
-check("memory_control has summary actions", actionEnum.includes("summary") && actionEnum.includes("summarize"), actionEnum.join(","));
+check("memory_admin has summary actions", actionEnum.includes("summary") && actionEnum.includes("summarize"), actionEnum.join(","));
 // 2026-11-24：工具描述里写的是中文「自动摘要」+ summary/summarize，不再出现英文 kind 名 auto-summary
 check("memory_summary actions documented", /自动摘要/.test(String(control?.description || "")) && String(control?.description || "").includes("summarize"));
 
@@ -180,7 +180,7 @@ check(
 const s2Row = readRows().find((r) => r.kind === "auto-summary" && r.session === "s-int-2");
 check("compaction summary reason", s2Row?.reason === "compaction" && s2Row.text.includes("二期"), s2Row?.reason);
 
-// ---- 手动：memory_control action=summarize（走 force，关掉 enabled 也能跑） ----
+// ---- 手动：memory_admin action=summarize（走 force，关掉 enabled 也能跑） ----
 const cfg = JSON.parse(fs.readFileSync(configPath, "utf8"));
 cfg.autoSummary.enabled = false;
 fs.writeFileSync(configPath, JSON.stringify(cfg, null, 2), "utf8");

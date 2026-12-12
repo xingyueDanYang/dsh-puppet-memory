@@ -340,7 +340,7 @@ try {
   const emptyCoreRun = (await run(mkAgent("core-s4"))).joined;
   ok("空核心卡时不注入核心卡正文", !emptyCoreRun.includes("以下是核心记忆") && !/【称呼】/.test(emptyCoreRun));
 
-  // ---- 8. memory_stats 能看到核心卡 ----
+  // ---- 8. memory_admin 能看到核心卡 ----
   // 2026-11-24 实测：buildStats 只在 core.stateText 非空时报「状态卡一行」，而默认 levels.state="weak"
   // （只发一句提示，stateText 为空）→ 默认配置下根本没有这一行。要验「三张卡各有自己一行」，
   // 这里显式把状态卡要成 strong（同本文件 4c 的做法），不是把断言改松。

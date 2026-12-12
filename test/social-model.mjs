@@ -151,7 +151,7 @@ try {
   ok("统计有数", st.persons >= 1 && st.groups === 1 && st.facts >= 3 && st.events === 2);
   ok("统计含分区明细", typeof st.byScope.person === "number");
   const statsText = buildStats();
-  ok("memory_stats 里能看到 social 行", statsText.includes("social/（v0.21 骨架）"), statsText.slice(0, 80));
+  ok("memory_admin 里能看到 social 行", statsText.includes("social/（v0.21 骨架）"), statsText.slice(0, 80));
   ok("红线：没写过 behavior/", !fs.existsSync(path.join(TMP, "behavior")));
   ok("红线：没写过 deep/", !fs.existsSync(path.join(TMP, "deep")));
   ok("红线：没写过 array/", !fs.existsSync(path.join(TMP, "array")));

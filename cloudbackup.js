@@ -323,7 +323,7 @@ export function recoveryNotes({ name, bytes, plainBytes, entries, sha256, includ
     "  2) 留底：把 %USERPROFILE%\\.dsh\\memory 改名成 memory.before-restore-<日期>",
     "  3) 拷入：把解出来的 memory\\ 复制成 %USERPROFILE%\\.dsh\\memory",
     "  4) 可选：把解出来的 sessions\\ 覆盖 %USERPROFILE%\\.dsh\\sessions",
-    "  5) 启动 DSH，跑一次 memory_doctor / memory_stats 核对规模",
+    "  5) 启动 DSH，跑一次 memory_admin action=doctor / action=status 核对规模",
     "  注意：包里的 config.json 会覆盖当前配置（备份设置、模型路由等）；",
     "        只想恢复记忆不想覆盖配置，就在拷之前删掉解出来的 memory\\config.json。",
     "  注意：不要拷 search-index.sqlite（包里本来就没有），DSH 启动后会自己重建。",
