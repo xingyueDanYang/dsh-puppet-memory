@@ -13,7 +13,7 @@ fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true }
 const relRows = [
   { hash: "v1v1v1v1v1v1v1v1", kind: "relation", keyword: "房东", meaning: "房东姓王（旧说法）", ts: "2026-10-01T00:00:00.000Z" },
   { hash: "v2v2v2v2v2v2v2v2", kind: "relation", keyword: "房东", meaning: "房东姓李（改口）", ts: "2026-10-05T00:00:00.000Z", voided: { at: "2026-10-06T00:00:00.000Z", reason: "说错了", supersededBy: "v3v3v3v3v3v3v3v3" } },
-  { hash: "v3v3v3v3v3v3v3v3", kind: "relation", keyword: "房东", meaning: "房东姓陈（最终）", ts: "2026-10-06T00:00:00.000Z" },
+  { hash: "v3v3v3v3v3v3v3v3", kind: "relation", keyword: "房东", meaning: "房东姓陈（最终）", ts: "2026-10-06T00:00:00.000Z", supersedes: ["v1v1v1v1v1v1v1v1"], changeKind: "改口", invalidFrom: "2026-10-04T00:00:00.000Z" },
 ];
 fs.writeFileSync(path.join(TMP, "behavior", "relations.jsonl"), relRows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
 
@@ -50,6 +50,9 @@ try {
   ok("每条给 hash（≥12 位）", v.includes("#v2v2v2v2v2v2v2v2") && v.includes("#v3v3v3v3v3v3v3v3"));
   ok("给日期", v.includes("2026-10-05"));
   ok("摘要不超过 80 字", !/旧说法\){2}/.test(v));
+  // 2026-12-12：双时间轴——版本行要能看出变更类型和失效日
+  ok("版本行标出变更类型", v.includes("改口"), v.slice(0, 400));
+  ok("版本行标出失效日", v.includes("2026-10-04 起失效"), v.slice(0, 400));
 
   // 记录册（sub|attr 版本）
   const rec = locateMemory({ keyword: "忌口" });

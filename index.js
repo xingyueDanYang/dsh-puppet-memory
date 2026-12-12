@@ -7351,7 +7351,12 @@ function locateVersions(keyword, layer) {
           : latest && r === latest
             ? "最新生效"
             : "旧版（未标废）";
-      lines.push(`  ${versionDateOf(e)}  #${hashText}  〔${status}〕  ${versionSummaryOf(e)}`);
+      // 2026-12-12：旧版这一行补上「谁取代的、什么变更、哪天真不算数」
+      const supRow = e.hash ? g.rows.find((x) => x !== r && Array.isArray(x.entry?.supersedes) && x.entry.supersedes.map(String).includes(String(e.hash))) : null;
+      const supNote = supRow
+        ? `${supRow.entry.changeKind ? ` · ${supRow.entry.changeKind}` : ""}${supRow.entry.invalidFrom ? ` · ${localDayOf(supRow.entry.invalidFrom)} 起失效` : ""}`
+        : "";
+      lines.push(`  ${versionDateOf(e)}  #${hashText}  〔${status}${supNote}〕  ${versionSummaryOf(e)}`);
     }
     if (g.rows.length > VERSION_MAX) lines.push(`  … 共 ${g.rows.length} 个版本，已列前 ${VERSION_MAX}`);
     // 2026-11-25 关系往来：版本列表之后附最近几条往来（只给摘要行）
