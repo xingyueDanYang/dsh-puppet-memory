@@ -51,6 +51,22 @@ const backRow = rowsOf(relFile)[0];
 ok("改回旧值：写入", /已更新/.test(back), back);
 ok("改回旧值：supersedes 不含自己", !(backRow.supersedes || []).includes(backRow.hash), JSON.stringify(backRow.supersedes));
 
+// 2026-12-12：双时间轴——invalidFrom 记「从哪天起不算数」，changeKind 记变更类型
+const r6 = writeMemory({ layer: "relation", keyword: "测试槽", meaning: "新值D", conflict: "取代", invalidFrom: "2026-12-01", changeKind: "推迟" });
+ok("取代：带 invalidFrom 写入", /已更新/.test(r6), r6);
+const cur6 = rowsOf(relFile).find((x) => x.meaning === "新值D");
+ok("invalidFrom 落在新条", Date.parse(cur6?.invalidFrom) === new Date(2026, 11, 1).getTime(), JSON.stringify(cur6?.invalidFrom));
+ok("changeKind 落在新条", cur6?.changeKind === "推迟", String(cur6?.changeKind));
+ok("留档记失效时间", rowsOf(supFile).some((x) => x.meaning === "旧值A" && Date.parse(x.invalidFrom) === new Date(2026, 11, 1).getTime() && x.invalidFromDefaulted === false));
+
+writeMemory({ layer: "relation", keyword: "测试槽", meaning: "新值E", conflict: "取代" });
+ok("不传 invalidFrom：留档按登记日并标 defaulted", rowsOf(supFile).some((x) => x.meaning === "新值D" && x.invalidFromDefaulted === true && x.invalidFrom === x.supersededAt));
+
+const bad1 = writeMemory({ layer: "relation", keyword: "测试槽", meaning: "新值F", conflict: "取代", invalidFrom: "上周三" });
+ok("invalidFrom 乱写被拒", /不是合法日期/.test(bad1), bad1);
+const bad2 = writeMemory({ layer: "relation", keyword: "测试槽", meaning: "新值G", conflict: "取代", changeKind: "改一下" });
+ok("changeKind 乱写被拒", /只收/.test(bad2), bad2);
+
 // 带 hash 参数不能绕过同槽冲突
 writeMemory({ layer: "relation", keyword: "绕过测试", meaning: "A" });
 const bypass = writeMemory({ layer: "relation", keyword: "绕过测试", meaning: "B", hash: "deadbeef" });

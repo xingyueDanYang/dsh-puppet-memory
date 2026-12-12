@@ -24,7 +24,7 @@ const now = new Date().toISOString();
 // 旧 → 新：B 的 supersedes 指向 A。两条用**互不重叠的词**，免得字面重合搅局：
 // A 里有「腌笃鲜」（只属于旧版），B 里有「白米饭」（只属于新版）。
 row({ kind: "relation", ts: "2026-10-01T00:00:00.000Z", keyword: "测试被取代", meaning: "旧版本讲腌笃鲜的做法", hash: "aaaaaaaaaaaaaaaa", tags: ["工作"] });
-row({ kind: "relation", ts: now, keyword: "测试被取代", meaning: "新版本改成讲白米饭", hash: "bbbbbbbbbbbbbbbb", tags: ["工作"], supersedes: ["aaaaaaaaaaaaaaaa"] });
+row({ kind: "relation", ts: now, keyword: "测试被取代", meaning: "新版本改成讲白米饭", hash: "bbbbbbbbbbbbbbbb", tags: ["工作"], supersedes: ["aaaaaaaaaaaaaaaa"], invalidFrom: "2026-11-15T00:00:00.000Z", changeKind: "改口" });
 // 到期：until 已过；「樱花」只出现在这条
 row({ kind: "relation", ts: "2026-10-01T00:00:00.000Z", keyword: "测试到期", meaning: "计划类旧事：去看樱花", hash: "cccccccccccccccc", until: "2020-01-01" });
 // 坏链：supersedes 指向不存在的 hash
@@ -48,10 +48,13 @@ try {
   const degraded = searchMemory("腌笃鲜", "all", 10);
   ok("降级时有说明", degraded.includes("没有仍然生效的条目"), degraded.slice(0, 120));
   ok("降级结果带〔已结束〕标注", degraded.includes("〔已结束：被 #bbbbbbbb"), degraded.slice(0, 200));
+  // 2026-12-12：双时间轴——有 invalidFrom 就显示失效日，没有才回落登记日
+  ok("结束标注带失效时间", degraded.includes("2026-11-15 起失效"), degraded.slice(0, 240));
 
   // ③ 到期条目同样降级带出、原因写到期
   const expired = searchMemory("樱花", "all", 10);
   ok("到期条目降级带出", expired.includes("去看樱花") && expired.includes("〔已结束：到期"), expired.slice(0, 160));
+  ok("到期那条不带失效时间", expired.includes("〔已结束：到期 · 2020-01-01"), expired.slice(0, 240));
 
   // ④ includeEnded 能拿全部
   const all = searchMemory("测试被取代", "all", 10, "", false, 0, true);

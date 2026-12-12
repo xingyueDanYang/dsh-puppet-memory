@@ -1805,7 +1805,7 @@ function relationInjectionLines(cfg, ratio = 0.55, suppressed = new Set(), extra
   for (const row of relRows) {
     for (const oldHash of Array.isArray(row?.supersedes) ? row.supersedes : []) {
       if (!oldHash) continue;
-      supersededBy.set(String(oldHash), { reason: `被 #${String(row.hash || "").slice(0, 8)} 取代`, at: String(row.ts || ""), by: String(row.hash || "") });
+      supersededBy.set(String(oldHash), { reason: `被 #${String(row.hash || "").slice(0, 8)} 取代`, at: String(row.ts || ""), by: String(row.hash || ""), invalidFrom: String(row.invalidFrom || "") });
     }
   }
   // v1.6（2026-11-17 丹阳）：关系层按用途/话题挑——不是全量摊开，只补这轮用得上的
@@ -6106,6 +6106,8 @@ function ensureSearchIndex() {
         reason: `被 #${String(d.entry?.hash || "").slice(0, 8)} 取代`,
         at: String(d.entry?.ts || ""),
         by: String(d.entry?.hash || ""),
+        invalidFrom: String(d.entry?.invalidFrom || ""),
+        changeKind: String(d.entry?.changeKind || ""),
       });
     }
   }
@@ -6330,7 +6332,9 @@ function formatSearchHit(doc, srcIdx) {
   const supMark = entry?.voided && entry.voided.supersededBy ? ` → 被 #${String(entry.voided.supersededBy).slice(0, 8)} 取代` : "";
   const voidMark = entry?.voided ? `〔已标废：${clip(String(entry.voided.reason || ""), 40)}${supMark}〕` : "";
   // v0.37（B-74）：已结束的条目照样能查回，但必须标出来——「真但过期」不是「假的」
-  const endedMark = doc.ended ? `〔已结束：${clip(String(doc.ended.reason || ""), 30)}${doc.ended.at ? ` · ${String(doc.ended.at).slice(0, 10)}` : ""}〕` : "";
+  // 2026-12-12：失效时间优先——记了 invalidFrom 就显示「X 起失效」，否则回落到登记日
+  const endedWhen = doc.ended?.invalidFrom ? ` · ${localDayOf(doc.ended.invalidFrom)} 起失效` : doc.ended?.at ? ` · ${String(doc.ended.at).slice(0, 10)}` : "";
+  const endedMark = doc.ended ? `〔已结束：${clip(String(doc.ended.reason || ""), 30)}${endedWhen}〕` : "";
   // 2026-11-25 关系往来：主册命中时附最近几条往来（副册只给摘要行，不整篇注入）
   const ledgerTail = entry?.ledger ? ledgerTailLines(entry, LEDGER_TAIL_SHOWN) : [];
   const ledgerPart = ledgerTail.length ? `\n    ${ledgerLabelOf(entry)}： ${ledgerTail.join(" ｜ ")}` : "";
@@ -6455,6 +6459,15 @@ function conflictLayer() {
 
 const SEARCH_LAYERS = ["behavior", "diary", "deep", "array", "user", "memo", "raw"];
 const SEARCH_STATUS = ["done", "failed", "heard"];
+
+/** ISO 时间 → 本机时区的 YYYY-MM-DD（显示失效日期用；直接切 ISO 会在 +08 上少一天） */
+function localDayOf(value) {
+  const ms = Date.parse(String(value || ""));
+  if (!Number.isFinite(ms)) return String(value || "").slice(0, 10);
+  const d = new Date(ms);
+  const p = (n) => String(n).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())}`;
+}
 
 /** 解析 YYYY-MM-DD / ISO 成毫秒；endOfDay=true 时补到当天 23:59:59.999（本机时区） */
 function parseTimeBound(value, endOfDay = false) {
@@ -10159,6 +10172,17 @@ function conflictModeOf(raw) {
   if (s === "keep") return "保留";
   return ["改", "取代", "保留"].includes(s) ? s : "";
 }
+// 2026-12-12（丹阳定，参考 memory-ecology 的双时间轴）：取代记两个时间。
+// supersededAt/at = 记账时间（哪天发现并登记）；invalidFrom = 旧值在现实中哪天起不算数。
+// 改口多半同日，推迟/取消常不同（「其实上周三就不去了」）。不自动解析「上周三」，一律模型显式给。
+const CHANGE_KINDS = ["改口", "推迟", "取消", "翻篇"];
+const CHANGE_KIND_ALIASES = { 更新: "改口", 修改: "改口", 换成: "改口", 延后: "推迟", 延期: "推迟", 作废: "取消", 不做了: "取消" };
+function changeKindOf(raw) {
+  const s = String(raw || "").trim();
+  if (!s) return "";
+  if (CHANGE_KINDS.includes(s)) return s;
+  return CHANGE_KIND_ALIASES[s] || null; // null = 给了但不认识，写入侧拒掉，不造新词
+}
 function slotValueOf(layer, entry) {
   if (!entry) return "";
   if (layer === "relation" || layer === "saying") return String(entry.meaning || "");
@@ -10180,9 +10204,19 @@ function slotConflictNotice(layer, oldEntry, nextText) {
     "· 保留：不动旧值，本次不写",
   ].join("\n");
 }
-function archiveSuperseded(layer, oldEntry, byHash, at) {
+function archiveSuperseded(layer, oldEntry, byHash, at, extra = {}) {
   try {
-    appendJsonl(PATHS.superseded, { ...oldEntry, kind: "superseded", layer, supersededBy: byHash, supersededAt: at });
+    // 2026-12-12：双时间轴留档。没给失效时间就按登记日算并标 defaulted——事后能看出这是默认值，不是真失效日。
+    appendJsonl(PATHS.superseded, {
+      ...oldEntry,
+      kind: "superseded",
+      layer,
+      supersededBy: byHash,
+      supersededAt: at,
+      invalidFrom: extra.invalidFrom || at,
+      invalidFromDefaulted: !extra.invalidFrom,
+      ...(extra.changeKind ? { changeKind: extra.changeKind } : {}),
+    });
     return true;
   } catch {
     return false;
@@ -10292,6 +10326,16 @@ function writeMemoryCore(args) {
     if (Number.isNaN(untilMs)) return `until 不是合法日期：「${untilRaw}」。用 YYYY-MM-DD 或带时区的 ISO。`;
     untilISO = new Date(untilMs).toISOString();
   }
+  // 2026-12-12：取代的失效时间与变更类型（只在「取代」那条路上落库，其它写法忽略）
+  const invalidFromRaw = String(args.invalidFrom || "").trim();
+  let invalidFromISO = "";
+  if (invalidFromRaw) {
+    const invalidMs = parseTimeBound(invalidFromRaw, false);
+    if (Number.isNaN(invalidMs)) return `invalidFrom 不是合法日期：「${invalidFromRaw}」。用 YYYY-MM-DD 或带时区的 ISO。`;
+    invalidFromISO = new Date(invalidMs).toISOString();
+  }
+  const changeKind = changeKindOf(args.changeKind);
+  if (changeKind === null) return `changeKind 只收 ${CHANGE_KINDS.join(" / ")}（收到「${String(args.changeKind || "").trim()}」）`;
   // v0.33（B-32）：三态标记——做过（有回执）/ 没做成（有失败原因）/ 听说（别人转述，未验证）
   const markState = (entry) => {
     const st = stateOf(args.state);
@@ -10360,7 +10404,9 @@ function writeMemoryCore(args) {
       if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
         entry.supersedes = [...prev, old.hash].filter((h) => h && h !== entry.hash).slice(-5);
-        if (!archiveSuperseded("relation", old, entry.hash, ts)) {
+        if (invalidFromISO) entry.invalidFrom = invalidFromISO;
+        if (changeKind) entry.changeKind = changeKind;
+        if (!archiveSuperseded("relation", old, entry.hash, ts, { invalidFrom: invalidFromISO, changeKind })) {
           return "取代没写成：旧条没留档（deep/superseded.jsonl 写入失败），本次未覆盖旧值。";
         }
       }
@@ -10423,7 +10469,9 @@ function writeMemoryCore(args) {
       if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
         entry.supersedes = [...prev, old.hash].filter((h) => h && h !== entry.hash).slice(-5);
-        if (!archiveSuperseded("user", old, entry.hash, ts)) {
+        if (invalidFromISO) entry.invalidFrom = invalidFromISO;
+        if (changeKind) entry.changeKind = changeKind;
+        if (!archiveSuperseded("user", old, entry.hash, ts, { invalidFrom: invalidFromISO, changeKind })) {
           return "取代没写成：旧条没留档（deep/superseded.jsonl 写入失败），本次未覆盖旧值。";
         }
       }
@@ -10586,7 +10634,9 @@ function writeMemoryCore(args) {
       if (conflictMode !== "改" && old.hash && old.hash !== entry.hash) {
         const prev = Array.isArray(old.supersedes) ? old.supersedes.filter(Boolean) : [];
         entry.supersedes = [...prev, old.hash].filter((h) => h && h !== entry.hash).slice(-5);
-        if (!archiveSuperseded("saying", old, entry.hash, ts)) {
+        if (invalidFromISO) entry.invalidFrom = invalidFromISO;
+        if (changeKind) entry.changeKind = changeKind;
+        if (!archiveSuperseded("saying", old, entry.hash, ts, { invalidFrom: invalidFromISO, changeKind })) {
           return "取代没写成：旧条没留档（deep/superseded.jsonl 写入失败），本次未覆盖旧值。";
         }
       }
@@ -13335,6 +13385,8 @@ function apply(ctx) {
           text: { type: "string", description: "note/diary/persona/user/memo 的正文" },
           hash: { type: "string", description: "改笔记用：给那条笔记的 hash（至少 8 位），原地改、不新增条目" },
           conflict: { type: "string", enum: ["改", "取代", "保留"], description: "同 keyword 值不一样时会先拒写并给冲突提示；确认后带这个重写：改=覆盖不留旧版 / 取代=旧值记入 supersedes 可追顺序 / 保留=不动旧值" },
+          invalidFrom: { type: "string", description: "取代时用：旧值在现实中从哪天起不算数（YYYY-MM-DD 或带时区 ISO）。不给=按登记当天算并标 defaulted。改口/推迟常不同；「上周三」由你自己换算成日期，工具不解析" },
+          changeKind: { type: "string", enum: ["改口", "推迟", "取消", "翻篇"], description: "取代时用：这次变更属于哪一种，跟着记进条目的 changeKind" },
           worklog: { type: ["object", "boolean"], description: "工作日志（独立模式）：仍需给 layer；给了它只往 behavior/worklog/YYYY-MM-DD.md 追加一行，不写记忆层。true 用 text 当 what；对象 { what, artifact, status:'verified'|'unverified' }" },
           keyword: { type: "string", description: "relation/saying 的关键词；user 可选（给关键词则同关键词更新，不给则追加）" },
           meaning: { type: "string", description: "relation/saying 的详细解释或含义" },
