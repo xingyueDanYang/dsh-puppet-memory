@@ -227,3 +227,13 @@
 | A-147 | 笔记每轮都进【最近笔记】注入，大多数用不上，白占窗口 | 〔默认〕 | buildInjectionText 的笔记块默认关（inject.notes=true 才开）；笔记仍可读文件 / memory_search / memory_locate | test/smoke「injection has 笔记」改为显式开；test/hooks 25 项 | config.json 写 inject.notes=true 即恢复 |
 | A-146 | 笔记按标签进顺手取回，只给半截提示，读笔记还得自己翻全文 | 〔默认〕 | buildRecallInjection 不再扫 notes；日期块也不再搜 notes；笔记仍可 memory_search / memory_locate 取 | test/inject-recall.mjs「notes 不进取回」；test-all | 恢复 notes 循环与 dayBlock 的 notes 路径 |
 | A-145 | 同槽改值静默覆盖；临时笔记（小纸条）不能原地改/真删 | 〔接口/数据〕（新增 deep/superseded.jsonl 留档；旧数据可读） | relation/user/saying 同 keyword 值不同先拒写，回「同槽冲突 #hash」并给 改/取代/保留（conflict=…）；取代时旧条整行进 superseded.jsonl、user 补记 supersedes；笔记支持 hash 原地改，memory_forget delete 可真删并归档 | test/conflict-note.mjs 21 项；node test-all.mjs 138/138 | 用 index.js.bak-20261211-conflict 覆盖 index.js 并同步 profile |
+
+## 0.66.0（2026-12-13，正式版：工具 27→19 / 取代双时间轴 / 索引增量 / 兼容 DSH 0.3.0）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-149 | 工具表 27 个，同类能力散在四五个工具里，模型容易选错入口 | 〔接口〕 | 三批合并：社交 4 → `memory_social`（`kind`）、运维 3 → `memory_admin`（`action`）、读取 4 → `memory_read`（`mode`）；旧名不保留别名，行为/文案/落盘一字未改 | `test/tool-contract.mjs` 断言注册 19 个且旧名不再注册；`node test-all.mjs` 141/141 | `git revert` 三个合并提交（社交 / 运维 / 读取） |
+| A-150 | 改口/推迟只记「哪天登记」，分不清旧说法是哪天起不成立的 | 〔数据〕（新增可选字段，旧数据可读） | `memory_write` 新增 `invalidFrom` + `changeKind`；取代时写进新条，旧条留档写 `invalidFrom` / `invalidFromDefaulted`；检索与版本列表显示「改口 · 2026-10-04 起失效」；乱写日期或类型直接拒写 | `test/conflict-note.mjs` 33 项、`test/ended.mjs` 18 项、`test/locate-versions.mjs` 16 项 | `git revert` 双时间轴与版本列表两次提交 |
+| A-151 | 任何一次写入都触发搜索索引全量重建（10 万条 717ms、30 万条 2.3s） | 〔无〕 | 按文件比 size/mtime 增量重建：只重算变了的文件，词频表跟着增删，删掉的文件把词频扣回 | `test/search-index-incremental.mjs` 8 项；10 万条下改小文件 503ms → 41ms | `git revert` 增量索引提交 |
+| A-152 | DSH 0.3.0 起 `ctx.emit()` 把监听器的同步异常聚成 `AggregateError` 抛出，清理钩子出错会连带「会话结束」失败 | 〔接口〕 | `agent/disposed` 整段 try/catch，出错只写一行 diag | 语法检查 + 141/141；升级 0.3.0 后首轮注入与 `memory_admin action=doctor` 正常 | `git revert` 兼容提交 |
+| A-153 | 检索按「这条更新」加分，把旧的正确条目压下去 | 〔无〕 | 删掉「7 天内 +1」与笔记/指南年龄折扣；同期实测分数无差异 | 全量 141/141 | `git revert` 打分那次提交 |
