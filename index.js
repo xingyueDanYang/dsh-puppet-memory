@@ -13377,6 +13377,9 @@ function apply(ctx) {
 
   // ---- disposed：会话结束 → 先排自动摘要，再备份一次，然后清理内存态 ----
   ctx.on("agent/disposed", ({ agent }) => {
+    // 2026-12-13（配 DSH 0.3.0）：0.3.0 起 ctx.emit 会执行全部监听器、再把同步异常聚成
+    // AggregateError 抛给调用方。清理钩子出错不能把「会话结束」这一步弄挂，所以整段兜住。
+    try {
     const header = agent?.session?.header;
     const sessionId = header?.id;
     if (!sessionId) return;
@@ -13397,6 +13400,9 @@ function apply(ctx) {
     compactionProbeDone.delete(sessionId);
     if (header?.origin === "subagent") return;
     safe("会话结束备份", () => backupNow("session-end"), "");
+    } catch (err) {
+      diag(`会话销毁清理失败：${err?.message || err}`);
+    }
   });
 
   // ---- 工具注册 ----
