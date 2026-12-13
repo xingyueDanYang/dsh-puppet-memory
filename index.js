@@ -6047,7 +6047,7 @@ function searchableTextOf(entry, line) {
   return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 800);
 }
 
-const SEARCH_INDEX = { sig: "", docs: [], df: new Map(), avgdl: 0, N: 0, danglingSupersedes: [] };
+const SEARCH_INDEX = { sig: "", docs: [], df: new Map(), avgdl: 0, N: 0, danglingSupersedes: [], byFile: new Map() };
 
 function searchIndexSignature(files) {
   return files
@@ -6079,23 +6079,65 @@ function endedInfoOf(entry, supersededBy, now = Date.now()) {
   return null;
 }
 
+// 2026-12-13（丹阳定的 #2e65abbb）：按文件增量重建。
+// 原来任何一次写入都会把所有文件重新解析+分词（实测 10 万条 717ms、30 万条 2.3s）；
+// 现在只重算 size/mtime 变了的那个文件，其余沿用上次解析好的文档对象，df 跟着增删。
+function searchFileKey(file) {
+  try {
+    const st = fs.statSync(file);
+    return `${st.size}:${Math.round(st.mtimeMs)}`;
+  } catch {
+    return "0";
+  }
+}
+
+function buildSearchDocsOfFile(file) {
+  const docs = [];
+  if (!fs.existsSync(file)) return docs;
+  readText(file)
+    .split(/\r?\n/)
+    .forEach((line, index) => {
+      if (!line.trim()) return;
+      const entry = parseJsonlLine(line);
+      const toks = searchTokensOf(searchableTextOf(entry, line));
+      docs.push({ file, lineNo: index + 1, line, low: foldText(line), entry, toks, len: toks.length, ts: Date.parse(entry?.ts || "") || 0 });
+    });
+  return docs;
+}
+
+function indexTokensDelta(df, doc, delta) {
+  for (const t of new Set(doc.toks)) {
+    const n = (df.get(t) || 0) + delta;
+    if (n > 0) df.set(t, n);
+    else df.delete(t);
+  }
+}
+
 function ensureSearchIndex() {
   const files = [...new Set(searchTargets("all"))];
   const sig = searchIndexSignature(files);
   if (SEARCH_INDEX.sig === sig && SEARCH_INDEX.docs.length) return SEARCH_INDEX;
+  const prev = SEARCH_INDEX.byFile instanceof Map ? SEARCH_INDEX.byFile : new Map();
+  const byFile = new Map();
   const docs = [];
-  const df = new Map();
+  const df = new Map(SEARCH_INDEX.df instanceof Map ? SEARCH_INDEX.df : []);
   for (const file of files) {
-    if (!fs.existsSync(file)) continue;
-    readText(file)
-      .split(/\r?\n/)
-      .forEach((line, index) => {
-        if (!line.trim()) return;
-        const entry = parseJsonlLine(line);
-        const toks = searchTokensOf(searchableTextOf(entry, line));
-        for (const t of new Set(toks)) df.set(t, (df.get(t) || 0) + 1);
-        docs.push({ file, lineNo: index + 1, line, low: foldText(line), entry, toks, len: toks.length, ts: Date.parse(entry?.ts || "") || 0 });
-      });
+    const key = searchFileKey(file);
+    const old = prev.get(file);
+    let bucket;
+    if (old && old.key === key) {
+      bucket = old;
+    } else {
+      if (old) for (const d of old.docs) indexTokensDelta(df, d, -1);
+      bucket = { key, docs: buildSearchDocsOfFile(file) };
+      for (const d of bucket.docs) indexTokensDelta(df, d, +1);
+    }
+    byFile.set(file, bucket);
+    for (const d of bucket.docs) docs.push(d);
+  }
+  // 消失的文件：把它的词频贡献扣掉，否则 df 会虚高
+  for (const [file, old] of prev) {
+    if (!byFile.has(file)) for (const d of old.docs) indexTokensDelta(df, d, -1);
   }
   // 先扫一遍「谁取代了谁」，再给每条标 ended
   const supersededBy = new Map();
@@ -6120,6 +6162,7 @@ function ensureSearchIndex() {
   SEARCH_INDEX.sig = sig;
   SEARCH_INDEX.docs = docs;
   SEARCH_INDEX.df = df;
+  SEARCH_INDEX.byFile = byFile;
   SEARCH_INDEX.N = docs.length;
   SEARCH_INDEX.avgdl = docs.length ? total / docs.length : 0;
   SEARCH_INDEX.danglingSupersedes = dangling;
