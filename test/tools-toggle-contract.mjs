@@ -88,7 +88,7 @@ const 遮罩 = [];
 const 本组工具 = [];
 const ctx2 = {
   logger: { info() {}, error() {} },
-  tools: { register: (d) => 本组工具.push(d), definitions: () => 定义 },
+  tools: { register: (d) => 本组工具.push(d), getAll: () => 定义 },
 };
 apply(ctx2);
 const 开关2 = 本组工具[0];
@@ -121,7 +121,7 @@ ok("basic 消息说明不会自动回来", String(r3.message).includes("不会")
 const 钩子 = [];
 const ctx3 = {
   logger: { info() {}, error() {} },
-  tools: { register() {}, definitions: () => 定义 },
+  tools: { register() {}, getAll: () => 定义 },
   on: (name, fn) => 钩子.push([name, fn]),
 };
 apply(ctx3);

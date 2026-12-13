@@ -237,3 +237,10 @@
 | A-151 | 任何一次写入都触发搜索索引全量重建（10 万条 717ms、30 万条 2.3s） | 〔无〕 | 按文件比 size/mtime 增量重建：只重算变了的文件，词频表跟着增删，删掉的文件把词频扣回 | `test/search-index-incremental.mjs` 8 项；10 万条下改小文件 503ms → 41ms | `git revert` 增量索引提交 |
 | A-152 | DSH 0.3.0 起 `ctx.emit()` 把监听器的同步异常聚成 `AggregateError` 抛出，清理钩子出错会连带「会话结束」失败 | 〔接口〕 | `agent/disposed` 整段 try/catch，出错只写一行 diag | 语法检查 + 141/141；升级 0.3.0 后首轮注入与 `memory_admin action=doctor` 正常 | `git revert` 兼容提交 |
 | A-153 | 检索按「这条更新」加分，把旧的正确条目压下去 | 〔无〕 | 删掉「7 天内 +1」与笔记/指南年龄折扣；同期实测分数无差异 | 全量 141/141 | `git revert` 打分那次提交 |
+
+## 0.66.0 补（2026-12-13，本地修补：工具开关适配 DSH 0.3.0）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-154 | DSH 0.3.0 删除了 `ctx.tools.definitions()`；工具开关的 `basic` / `chat` 一进就报「ctx.tools.definitions is not a function」，持久 `basic` 恢复也被同一错误静默吞掉，实际一直跑 `work` | 〔接口〕 | `tools-toggle.js` 三处调用 + 一处注释改为 `ctx.tools.getAll()`；`test/tools-toggle-contract.mjs` 的 mock 从 `definitions` 同步改 `getAll` | `node --check tools-toggle.js`；`node test/tools-toggle-contract.mjs` 25/25；重启后 `basic` / `chat` / `work` 三模式实跑（重启部分未实测） | `git revert` 本次修复提交；profile 副本用源码目录回填 |
+

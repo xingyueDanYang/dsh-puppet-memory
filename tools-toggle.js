@@ -3,7 +3,7 @@
 // 一个开关：聊天时把工具收起来，干活时放回去。
 //
 // 做法（都是 DSH 现成 API，不碰宿主内部）：
-//   · ctx.tools.definitions(undefined) 读「全局工具」名单
+//   · ctx.tools.getAll() 读「全局工具」名单
 //   · agent.ctx.tools.restrict({ deny }) 在该会话作用域上加一层屏蔽，返回 disposer
 //   · 每个会话各记一个 disposer；切 work 就调它把屏蔽撤掉
 //
@@ -243,7 +243,7 @@ function 注册开关(ctx) {
           会话遮罩.delete(key)
         }
         let all = []
-        try { all = ctx.tools.definitions(undefined) || [] } catch (error) {
+        try { all = ctx.tools.getAll() || [] } catch (error) {
           return { ok: false, mode, message: `读不到工具名单：${error?.message || error}` }
         }
         const names = all.map((d) => d.name).filter((n) => n !== 工具名)
@@ -288,7 +288,7 @@ function 注册开关(ctx) {
       // chat：先算「要挡谁」——全局工具里除自己以外的全部
       let names = []
       try {
-        const all = ctx.tools.definitions(undefined) || []
+        const all = ctx.tools.getAll() || []
         names = all.map((d) => d.name).filter((n) => n !== 工具名)
       } catch (error) {
         return { ok: false, mode, message: `读不到工具名单：${error?.message || error}` }
@@ -344,7 +344,7 @@ function 注册开关(ctx) {
       if (agent && !已恢复.has(agent) && 读状态().mode === 'basic') {
         const actx = agent.ctx
         if (actx && typeof actx.tools?.restrict === 'function' && !会话遮罩.has(String(agent.id || ''))) {
-          const all = ctx.tools.definitions(undefined) || []
+          const all = ctx.tools.getAll() || []
           const names = all.map((d) => d.name).filter((n) => n !== 工具名)
           const { 不用 } = 分两组(names)
           if (不用.length) {
