@@ -178,9 +178,9 @@ foreach ($f in 'index.js','client.js','package.json') {
 
 ## 四、验证（必须做完再回话）
 
-> 这里的「调用」= **在 DSH 会话里对 agent 说话**（例如「跑一下 memory_doctor」），不是让你在命令行执行。文档里所有 `memory_xxx` 都是工具名，人话就是「让 AI 用一下这个工具」。
+> 这里的「调用」= **在 DSH 会话里对 agent 说话**（例如「跑一下 memory_admin action=doctor」），不是让你在命令行执行。文档里所有 `memory_xxx` 都是工具名，人话就是「让 AI 用一下这个工具」。
 
-1. **memory_doctor**：大部分 `✓`、最多一条 `⚠ 设置页接口`（离线时正常）→ 通过。期望看到的样子（节选）：
+1. **memory_admin action=doctor**：大部分 `✓`、最多一条 `⚠ 设置页接口`（离线时正常）→ 通过。期望看到的样子（节选）：
    ```
    ✓ 记忆目录可写：C:\Users\<用户>\.dsh\memory
    ✓ 核心卡 core.md：存在
@@ -206,11 +206,11 @@ foreach ($f in 'index.js','client.js','package.json') {
 
 | 现象 | 原因 | 修法 |
 |---|---|---|
-| 重启后工具全都没有，`memory_doctor` 不认识 | 路径多套了一层，或装到了别的 profile | 看 2.2；确认 `~/.dsh/profiles/<用户实际用的>/node_modules/dsh-puppet-memory/package.json` 存在 |
+| 重启后工具全都没有，`memory_admin action=doctor` 不认识 | 路径多套了一层，或装到了别的 profile | 看 2.2；确认 `~/.dsh/profiles/<用户实际用的>/node_modules/dsh-puppet-memory/package.json` 存在 |
 | 工具在，但记忆是空的 | 用户是新装，正常 | 不用修，聊两句就有了 |
 | 目标目录里缺 `index.js/client.js/package.json` | 复制错了层 / 没复制成功（2.2 第一项没过） | 回 2.1 重算 `$srcDir` 重新复制；两次都不对就按 2.4 判坏、转 5.1 收尾 |
 | `node_modules` 目录本身不存在（全新 profile） | 这个 profile 里还没装过任何插件 | 先建目录再复制：`New-Item -ItemType Directory -Force -Path (Split-Path $dstDir)`，然后回 2.1 |
-| `memory_doctor` 报目录不可写 | 文件夹权限 | 按它输出的「→」处理，不要自己 chmod 整个 `.dsh` |
+| `memory_admin action=doctor` 报目录不可写 | 文件夹权限 | 按它输出的「→」处理，不要自己 chmod 整个 `.dsh` |
 | 备份失败但说「已回退」 | 用户以前配了不存在的盘（如 F 盘） | 正常回退，不是错误；要改去 设置→记忆设置→备份 |
 | md5 对不上 | 复制不完整 / 源包损坏 | 按 2.4 的 1→5 步走：坏的改名留证据、重新复制，两次不对就判定包损坏并停 |
 

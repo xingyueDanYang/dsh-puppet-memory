@@ -1,8 +1,8 @@
 # 木偶记忆（Puppet Memory）
 
-> 当前最新发布为 `0.65.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
+> 当前最新发布为 `0.66.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
 
-> ⭐ **0.66.0（开发中，未发布）**：**三批工具合并**——① 四个社交工具 `memory_people` / `memory_person` / `memory_group` / `memory_circle` 收成 `memory_social`（`kind=people/person/group/circle`）；② 三个运维工具 `memory_stats` / `memory_control` / `memory_text` 收成 `memory_admin`（`action=status/doctor/enable/disable/summary/summarize/inject/recall/text`，原 `memory_text` 的统计/重复都走 `action=text`）；③ 四个读取工具 `memory_search` / `memory_locate` / `memory_pickup` / `memory_recall` 收成 `memory_read`（`mode=search/locate/pickup/recall`，参数取四者并集）。旧工具名从工具表删除、不保留别名；每个旧 action / mode 的行为、返回文案、写盘格式不变。工具数 27 → 19。
+> ⭐ **0.66.0（2026-12-13，正式版）**：**工具合并三批（27 → 19）+ 取代记双时间轴 + 检索提速**。① 四个社交工具 `memory_people` / `memory_person` / `memory_group` / `memory_circle` → `memory_social`（`kind=people/person/group/circle`）；② 三个运维工具 `memory_stats` / `memory_control` / `memory_text` → `memory_admin`（`action=status/doctor/enable/disable/summary/summarize/inject/recall/text`）；③ 四个读取工具 `memory_search` / `memory_locate` / `memory_pickup` / `memory_recall` → `memory_read`（`mode=search/locate/pickup/recall`）。旧工具名不保留别名，每个旧 action / mode 的行为、返回文案、写盘格式一字未改。④ 取代记两个时间：`invalidFrom`（旧值哪天起不算数）+ `changeKind`（改口/推迟/取消/翻篇），版本列表直接显示「改口 · 2026-10-04 起失效」。⑤ 搜索索引按文件增量重建，10 万条下改小文件 503ms → 41ms。⑥ 检索打分删掉年龄权重（实测只影响排序）。
 
 > ⭐ **0.65.0（2026-12-11，正式版）**：**同槽冲突先问、取代留档、笔记去噪**。① relation/user/saying 写同 keyword 但值不同时先不写，回「同槽冲突 #hash」并给 改/取代/保留（`conflict=…`）；② 选「取代」时旧条整行进 `deep/superseded.jsonl`，user 层也补记 supersedes，版本列表能看出旧→新；③ 笔记（小纸条）支持按 hash 原地改、`memory_forget delete` 真删归档，且整个笔记文件不再进「顺手取回」、默认不进注入（`inject.notes=true` 才开）；④ 新增**空闲自动整理**（零模型）：回合后 30 分钟没动静就整理一次，只碰上次水位之后的新条目，相似度 ≥0.9 才合并，原行先归档、失败就不合并，不调模型；⑤ **工具三档** `basic / chat / work`（另加 `catalog` 列组、`open` 挑开）：`basic` 收起命中「不用前缀」的工具（用过了也不会自动回来），调用记录与模式都落盘、重启自动恢复；⑥ 长条目召回改成**头 100 + 尾 100**，只截前面会把末尾的结论切掉。
 >
@@ -92,7 +92,7 @@
 | **自动摘要 / 事实候选** | 压缩后/会话结束压摘要；事实只提案，`accept` 才写记忆 |
 | **小模型路由** | 摘要/提炼可用独立 provider/model（本地 Ollama 等），失败自动回退主会话模型 |
 | **值班台** | 独立组件（`dsh-puppet-memory/duty`，默认开，可在 profile 的 `cordis.patch.yml` 里关掉）：侧栏一屏看 **B站值班**心跳（配置 / 最近报告 / 最近日志，每 30 秒自动刷新，只读文件、不花模型钱）。2026-12-09 起 QQ 观察器那一列已删；那张「省 token」卡 2026-12-09 也整块撤掉（观察器 2026-11-22 下线，卡没有读者） |
-| **可移植性** | 默认备份到家目录、目录不可写自动回退、`memory_doctor` 一键自检 |
+| **可移植性** | 默认备份到家目录、目录不可写自动回退、`memory_admin action=doctor` 一键自检 |
 
 
 自检、配置解析、核心卡读取、统计、检索全部正常，老数据零改动（`test/upgrade-compat.mjs`，7 项）。
