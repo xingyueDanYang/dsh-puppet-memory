@@ -250,6 +250,12 @@
 |---|---|---|---|---|---|
 | A-155 | DSH 0.3 不再发 `agent/session-start`（改叫 `agent/created`），`ctx.tools.schemas()` 也已移除；前者让 `seenEvents` 初值不设，重启旧会话可能重复写日记（#0-假门牌），后者让工具说明/规则绑定退化 | 〔接口〕 | `agent/session-start`→`agent/created`；`availableToolNames`/`memory_rules` 改用 `ctx.tools.getAll(agent)`（无 agent 退 `getAll()`，再退配置）；`test/note-tools.mjs` 同步 | `node --check index.js`；`node test/note-tools.mjs` 20/20；`node test-all.mjs` 140/141（session-pool-quality 夹具失败，与本次无关）；重启后看 `agent-created` diag、日记游标、`memory_rules` 绑定可见性（重启后 2026-12-14T10:19:57Z diag 见 agent-created；memory_rules 正常，另 4 条绑定规则因工具未启用隐藏，getAll(exec.agent) 生效） | `git revert` 本次提交；profile 副本用源码目录回填 |
 
+## 0.67.1（2026-12-14）：DSH 兼容声明修正
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-157 | 0.67.0 已改用 DSH 0.3 接口（`agent/created`、`ctx.tools.getAll`），但 `engines.dsh` 仍写 `>=0.2.2-0`，市场/宿主会误以为 0.2.x 还能装 | 〔接口〕 | `engines.dsh` 改为 `>=0.3.0-0`（含 0.3.0 预发布，覆盖 0.3.0-rc.2；0.2.x 不再接收）；README/全功能说明/维护清单同步；不改运行代码 | `node test-all.mjs` 140/141（session-pool-quality 既有夹具失败）；`preflight` 24/24（4 项按计划跳过）；发布后 npm/GitHub/Gitee latest 均核 0.67.1 | `git revert` 本版提交；已发 0.67.0 的 npm 版本删不掉，需以 0.67.1 覆盖 |
+
 ## 0.67.0（2026-12-14）：删除「重要的人·名片」，并入关系层 + 工具说明重写 + 标签条目 P1 预览
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
