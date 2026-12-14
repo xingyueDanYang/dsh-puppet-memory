@@ -126,18 +126,18 @@ function 注册开关(ctx) {
   ctx.tools.register({
     name: 工具名,
     description:
-      '工具开关：mode=basic 只收起「从来不用」的一组（B站/视频/音频/图库/表情/图像生成等），常用工具照常；mode=chat 把工具全部收起（只留这个开关本身）；mode=catalog 按组列出收起工具的简要说明；mode=open 放回指定的几个（names=逗号分隔）；mode=work 全部放回；mode=status 看状态。下一轮生效，不用重启。',
+      '工具开关：按组收起/放回工具，下一轮生效，不用重启。basic 收起冷门组（B站/视频/音频/图库/表情/转写/图像生成等），常用工具照常；chat 全收起（只留本开关）；work 全部放回；catalog 列出收起工具；open 按 names 放回（逗号/顿号/空格分隔）；status 看状态。',
     parameters: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
           enum: ['basic', 'chat', 'work', 'catalog', 'open', 'status'],
-          description: 'chat=收起工具；catalog=列出收起工具的说明；open=放回 names 里的工具；work=恢复全部；status=查看状态',
+          description: 'basic 冷门组收起 / chat 全收起 / work 全部放回 / catalog 列出收起工具 / open 按 names 放回 / status 查看状态',
         },
         names: {
           type: 'string',
-          description: 'open 用：要放回的工具名，逗号/顿号/空格分隔',
+          description: 'open 用：要放回的工具名（逗号/顿号/空格分隔）',
         },
       },
       required: ['mode'],
