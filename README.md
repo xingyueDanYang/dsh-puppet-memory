@@ -1,7 +1,9 @@
 # 木偶记忆（Puppet Memory）
 
-> 当前最新发布为 `0.66.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
+> 当前最新发布为 `0.67.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
 
+> ⭐ **0.67.0（2026-12-14，正式版）**：**DSH 0.3 兼容修复 + 工具说明瘦身 + 名片并入关系层 + 标签条目 CLI 预览**。① 兼容 DSH 0.3（agent/created、tools.getAll）；0.3.0-rc.2 重启验证。② 19 个 memory_* 工具描述从 14,220 字压到 11,226 字（-21.1%），参数结构与枚举未变；tools_toggle 说明同步压缩。③ 删除「重要的人·名片」，3 条去重并入关系层，memory_social 只留 person/group/circle。④ 新增标签条目 P1 预览：`tools/timeline.mjs`（add/append/link/query/day/tags/validate）与 v1 schema/测试；未完成部分见发布说明。⑤ 删《给人类的说明书》，《使用手册》并入《全功能说明》。
+>
 > ⭐ **0.66.0（2026-12-13，正式版）**：**工具合并三批（27 → 19）+ 取代记双时间轴 + 检索提速**。① 四个社交工具 `memory_people` / `memory_person` / `memory_group` / `memory_circle` → `memory_social`（`kind=people/person/group/circle`）；② 三个运维工具 `memory_stats` / `memory_control` / `memory_text` → `memory_admin`（`action=status/doctor/enable/disable/summary/summarize/inject/recall/text`）；③ 四个读取工具 `memory_search` / `memory_locate` / `memory_pickup` / `memory_recall` → `memory_read`（`mode=search/locate/pickup/recall`）。旧工具名不保留别名，每个旧 action / mode 的行为、返回文案、写盘格式一字未改。④ 取代记两个时间：`invalidFrom`（旧值哪天起不算数）+ `changeKind`（改口/推迟/取消/翻篇），版本列表直接显示「改口 · 2026-10-04 起失效」。⑤ 搜索索引按文件增量重建，10 万条下改小文件 503ms → 41ms。⑥ 检索打分删掉年龄权重（实测只影响排序）。
 
 > ⭐ **0.65.0（2026-12-11，正式版）**：**同槽冲突先问、取代留档、笔记去噪**。① relation/user/saying 写同 keyword 但值不同时先不写，回「同槽冲突 #hash」并给 改/取代/保留（`conflict=…`）；② 选「取代」时旧条整行进 `deep/superseded.jsonl`，user 层也补记 supersedes，版本列表能看出旧→新；③ 笔记（小纸条）支持按 hash 原地改、`memory_forget delete` 真删归档，且整个笔记文件不再进「顺手取回」、默认不进注入（`inject.notes=true` 才开）；④ 新增**空闲自动整理**（零模型）：回合后 30 分钟没动静就整理一次，只碰上次水位之后的新条目，相似度 ≥0.9 才合并，原行先归档、失败就不合并，不调模型；⑤ **工具三档** `basic / chat / work`（另加 `catalog` 列组、`open` 挑开）：`basic` 收起命中「不用前缀」的工具（用过了也不会自动回来），调用记录与模式都落盘、重启自动恢复；⑥ 长条目召回改成**头 100 + 尾 100**，只截前面会把末尾的结论切掉。
