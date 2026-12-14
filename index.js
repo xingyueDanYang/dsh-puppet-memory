@@ -10,7 +10,7 @@
  *   媒体记忆 assets/    记忆条目引用的图片与音频（按 sha256 命名保存，随备份一起走）
  *
  * 钩子：
- *   agent/session-start   建目录、登记会话
+ *   agent/created          建目录、登记会话
  *   agent/pre-step        每会话注入一次「行为记忆摘要」；内容变化时才重新注入
  *   agent/turn-stopping   把本回合压成日记条目 + 阵列索引（不调用任何模型）；
  *                         若本回合压缩过上下文 → 备份一次
@@ -3386,12 +3386,16 @@ function clampToolsList(raw) {
   }
   return out;
 }
-// 会话可用工具清单：优先插件运行时（ctx.tools.schemas()）；拿不到才用配置兜底。
-// 以后拿到真实清单就换掉 cfg.recall.availableTools 这条路，别伪造清单。
-function availableToolNames(ctx, cfg = {}) {
+// 会话可用工具清单：优先插件运行时（ctx.tools.getAll(agent)）；拿不到才用配置兜底。
+// 2026-12-14（DSH 0.3）：schemas()/definitions() 已移除；getAll(agent) 取该 agent 的工具表，
+// 没有 agent 时退回根注册表 getAll()，再不行才用 cfg.recall.availableTools。
+function availableToolNames(ctx, cfg = {}, agent = null) {
   let names = [];
   try {
-    const list = ctx && ctx.tools && typeof ctx.tools.schemas === "function" ? ctx.tools.schemas() : null;
+    const tools = ctx && ctx.tools;
+    const list = tools && typeof tools.getAll === "function"
+      ? (agent ? tools.getAll(agent) : tools.getAll())
+      : null;
     if (Array.isArray(list)) names = list.map((s) => String((s && s.name) || "").toLowerCase()).filter(Boolean);
   } catch {}
   if (!names.length) {
@@ -12236,10 +12240,10 @@ function apply(ctx) {
     ctx.effect(() => () => { if (pushTimer) { clearInterval(pushTimer); pushTimer = null; } }, "dsh-puppet-memory: 到点推送");
   }
 
-  // ---- session-start ----
-  ctx.on("agent/session-start", ({ agent }) => {
-    safe("session-start", () => {
-      diag("session-start 事件触发");
+  // ---- agent/created（DSH 0.3：会话启动事件；旧名 agent/session-start 已不再发出） ----
+  ctx.on("agent/created", ({ agent }) => {
+    safe("agent-created", () => {
+      diag("agent-created 事件触发");
       const sessionId = ensureSessionRegistered(agent);
       if (!sessionId) return;
       const events = agent.session.snapshotEvents?.() ?? agent.session.events ?? [];
@@ -13044,7 +13048,7 @@ function apply(ctx) {
           // 2026-12-02 修：cfgLive 是上面 try 里的块级变量，这里在 try 外，一直是 ReferenceError，
           // 被 catch 吞掉、只在 diag 留了 510 行「流程提醒生成失败」——流程提醒实际从没生效过。
           const cfgNotes = (() => { try { return loadConfig() || cfg; } catch { return cfg; } })();
-          toolNotesText = buildToolNotesInjection(cfgNotes, availableToolNames(ctx, cfgNotes));
+          toolNotesText = buildToolNotesInjection(cfgNotes, availableToolNames(ctx, cfgNotes, agent));
         } catch (err) {
           diag(`流程提醒生成失败：${err?.message || err}`);
         }
@@ -13675,7 +13679,7 @@ function apply(ctx) {
         },
       },
       output,
-      async execute(args) {
+      async execute(args, exec) {
         try {
           const action = String(args?.action || "list");
           const engine = rulesForSearch();
@@ -13687,7 +13691,11 @@ function apply(ctx) {
           const isActive = (() => {
             let names = null;
             try {
-              names = (ctx.tools?.schemas?.() || []).map((s) => String(s?.name || "").toLowerCase());
+              const tools = ctx.tools;
+              const list = tools && typeof tools.getAll === "function"
+                ? (exec?.agent ? tools.getAll(exec.agent) : tools.getAll())
+                : [];
+              names = (list || []).map((s) => String(s?.name || "").toLowerCase());
             } catch {
               names = null;
             }

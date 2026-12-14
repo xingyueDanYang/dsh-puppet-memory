@@ -68,11 +68,14 @@ ok("⑦ 标废的流程提醒不出现", !text1.includes("已经标废不该出�
 const line = text1.split("\n").find((l) => l.startsWith("· 长")) || "";
 ok("⑧ 每条截到 200 字", line.length <= 202, String(line.length));
 
-// ---- ⑨ 工具清单来源：ctx.tools.schemas 优先，其次配置兜底 ----
-const ctx = { tools: { schemas: () => [{ name: "run_code" }, { name: "Edit" }] } };
-ok("⑨ 从 ctx.tools.schemas 拿到清单（小写归一）", JSON.stringify(availableToolNames(ctx, cfg)) === JSON.stringify(["run_code", "edit"]), JSON.stringify(availableToolNames(ctx, cfg)));
+// ---- ⑨ 工具清单来源：ctx.tools.getAll 优先，其次配置兜底 ----
+const ctx = { tools: { getAll: () => [{ name: "run_code" }, { name: "Edit" }] } };
+ok("⑨ 从 ctx.tools.getAll 拿到清单（小写归一）", JSON.stringify(availableToolNames(ctx, cfg)) === JSON.stringify(["run_code", "edit"]), JSON.stringify(availableToolNames(ctx, cfg)));
 ok("⑨ 拿不到时用配置兜底", JSON.stringify(availableToolNames({}, { recall: { availableTools: ["bash"] } })) === JSON.stringify(["bash"]));
 ok("⑨ 都没有时为空（不伪造）", availableToolNames({}, { recall: {} }).length === 0);
+const agent = { id: "a1" };
+const ctxAgent = { tools: { getAll: (scope) => (scope === agent ? [{ name: "Run_Code" }] : [{ name: "edit" }]) } };
+ok("⑨ 有 agent 时按 agent 取", JSON.stringify(availableToolNames(ctxAgent, cfg, agent)) === JSON.stringify(["run_code"]));
 
 // ---- ⑩ clampToolsList：去重 / 小写 / 上限 6 ----
 ok("⑩ 去重并小写", JSON.stringify(clampToolsList(["Run_Code", "run_code", "Bash"])) === JSON.stringify(["run_code", "bash"]), JSON.stringify(clampToolsList(["Run_Code", "run_code", "Bash"])));

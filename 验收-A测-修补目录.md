@@ -244,3 +244,10 @@
 |---|---|---|---|---|---|
 | A-154 | DSH 0.3.0 删除了 `ctx.tools.definitions()`；工具开关的 `basic` / `chat` 一进就报「ctx.tools.definitions is not a function」，持久 `basic` 恢复也被同一错误静默吞掉，实际一直跑 `work` | 〔接口〕 | `tools-toggle.js` 三处调用 + 一处注释改为 `ctx.tools.getAll()`；`test/tools-toggle-contract.mjs` 的 mock 从 `definitions` 同步改 `getAll` | `node --check tools-toggle.js`；`node test/tools-toggle-contract.mjs` 25/25；重启后 `basic` / `chat` / `work` 三模式实跑（重启部分未实测） | `git revert` 本次修复提交；profile 副本用源码目录回填 |
 
+## 0.66.0 补（2026-12-14，本地修补：DSH 0.3 接口收口）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-155 | DSH 0.3 不再发 `agent/session-start`（改叫 `agent/created`），`ctx.tools.schemas()` 也已移除；前者让 `seenEvents` 初值不设，重启旧会话可能重复写日记（#0-假门牌），后者让工具说明/规则绑定退化 | 〔接口〕 | `agent/session-start`→`agent/created`；`availableToolNames`/`memory_rules` 改用 `ctx.tools.getAll(agent)`（无 agent 退 `getAll()`，再退配置）；`test/note-tools.mjs` 同步 | `node --check index.js`；`node test/note-tools.mjs` 20/20；`node test-all.mjs` 140/141（session-pool-quality 夹具失败，与本次无关）；重启后看 `agent-created` diag、日记游标、`memory_rules` 绑定可见性（重启部分未实测） | `git revert` 本次提交；profile 副本用源码目录回填 |
+
+
