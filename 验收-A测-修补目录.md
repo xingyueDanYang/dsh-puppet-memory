@@ -250,4 +250,11 @@
 |---|---|---|---|---|---|
 | A-155 | DSH 0.3 不再发 `agent/session-start`（改叫 `agent/created`），`ctx.tools.schemas()` 也已移除；前者让 `seenEvents` 初值不设，重启旧会话可能重复写日记（#0-假门牌），后者让工具说明/规则绑定退化 | 〔接口〕 | `agent/session-start`→`agent/created`；`availableToolNames`/`memory_rules` 改用 `ctx.tools.getAll(agent)`（无 agent 退 `getAll()`，再退配置）；`test/note-tools.mjs` 同步 | `node --check index.js`；`node test/note-tools.mjs` 20/20；`node test-all.mjs` 140/141（session-pool-quality 夹具失败，与本次无关）；重启后看 `agent-created` diag、日记游标、`memory_rules` 绑定可见性（重启后 2026-12-14T10:19:57Z diag 见 agent-created；memory_rules 正常，另 4 条绑定规则因工具未启用隐藏，getAll(exec.agent) 生效） | `git revert` 本次提交；profile 副本用源码目录回填 |
 
+## 未发版（2026-12-14）：删除「重要的人·名片」，并入关系层
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-156 | 关系层已有独立展示窗口，名片多余：`memory_social kind=people` / 名片注入 / `people.js` / `social/people.jsonl` 仍在维护；5 条名片里大肥鱼、Ornn 各重复 2 条 | 〔接口〕〔默认〕 | 去重合并 3 条进 `relations.jsonl`（大肥鱼（二创角色）/ Ornn / 小狐狸）；删除 `kind=people`、people 专属 action/参数、`people.js`、`test/people.mjs`、名片注入、`memory_write` 的名片联动、`package.json` files 里的 `people.js`；文档/CHANGELOG 同步；`test/tool-contract.mjs`、`test/social-acceptance.mjs` 更新 | `node --check index.js`、`social.js`；`node --test test/tool-contract.mjs` 82；`node --test test/social-acceptance.mjs` 55；`node test-all.mjs` 139/140（session-pool-quality 夹具）；relations 150→153；people.jsonl 已备份并删活文件；重启后 `memory_social` 无 people、关系窗口可见 3 条（重启部分未实测） | `git revert` 本次提交；恢复 `people.js`/`test/people.mjs`/`package.json`；用 `D:/dshf/gz/backup/people-before-merge-20261214.jsonl` 覆盖回 `memory/social/people.jsonl`、`relations-before-people-merge-20261214.jsonl` 覆盖回 `behavior/relations.jsonl` |
+
+
 

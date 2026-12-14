@@ -80,6 +80,7 @@ try {
   // 2026-12-06 加 memory_hook（+1）
   // 2026-12-08 加 memory_todo（+1）→ 27
   // 2026-12-12 四个社交工具合并成 memory_social（people/person/group/circle，-3）→ 24
+  // 2026-12-14 移除 people 名片（并入关系层），memory_social 现在只有 person/group/circle
   // 2026-12-12 三个运维工具合并成 memory_admin（stats/control/text，-2）→ 22
   // 2026-12-12 四个读取工具合并成 memory_read（search/locate/pickup/recall，-3）→ 19
   // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超了记在这里，不悄悄改。
@@ -114,8 +115,8 @@ try {
 
   // 关键：memory_rules 的参数能查规则册
   const socialTool = tools.find((t) => t.name === "memory_social");
-  ok("memory_social 的 kind 是四选一", JSON.stringify(socialTool?.parameters?.properties?.kind?.enum) === JSON.stringify(["people", "person", "group", "circle"]));
-  for (const kindName of ["people", "person", "group", "circle"]) {
+  ok("memory_social 的 kind 是三选一", JSON.stringify(socialTool?.parameters?.properties?.kind?.enum) === JSON.stringify(["person", "group", "circle"]));
+  for (const kindName of ["person", "group", "circle"]) {
     ok(`memory_social 支持 kind=${kindName}`, !!socialTool?.parameters?.properties?.kind?.enum?.includes(kindName));
   }
   const rulesTool = tools.find((t) => t.name === "memory_rules");

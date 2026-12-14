@@ -37,7 +37,6 @@ import path from "node:path";
 import zlib from "node:zlib";
 import { createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths } from "./social.js";
 import { lastAssistantTextId, lastUserText } from "./state.js";
-import { createPeopleStore } from "./people.js";
 import { normalizePersonaHint, personaHintLine } from "./persona-hint.js";
 
 // 注入相位（2026-11-21 定，2026-11-22 清理）：会话首轮 / 压缩后首轮 / 每 100 轮 = 全量注入，其余不注入。
@@ -215,7 +214,7 @@ const PATHS = {
   arrayIndexDir: path.join(MEM_DIR, "array", "index"),
   sessionsIndex: path.join(MEM_DIR, "array", "sessions.jsonl"),
   assets: path.join(MEM_DIR, "assets"),
-  // 2026-12-12：v1 手写表漏了 social（v2 的 buildPaths 里有），memory_social 的 people 档案要用
+  // 2026-12-12：v1 手写表漏了 social（v2 的 buildPaths 里有），memory_social 的社交档案要用
   social: path.join(MEM_DIR, "social"),
   // v0.36（B-61）：重要会话原文副本（整份 .zstd 拷贝 + 带 sha256 的索引）。
   // 不进 memory_export、不进发布包——里面是未脱敏的原话。
@@ -11623,27 +11622,11 @@ function acceptFactCandidate(id) {
   }
   const message = writeMemory(args);
   const written = /已写入|已更新/.test(String(message || ""));
-  // 联动②：这条事实如果点名了某个「重要的人」，同时记到他的名下（不替代原层，只多一处落点）
-  let personNote = "";
-  if (written) {
-    try {
-      const people = getPeopleStore();
-      const probe = String(args.text || args.meaning || "") + " " + String(args.keyword || "");
-      const hits = people.match(probe) || [];
-      if (hits.length) {
-        const name = hits[0].person.name;
-        const r = people.addFact(name, String(args.text || args.meaning || "").slice(0, 120));
-        if (r && r.ok) personNote = "；并已记到「" + name + "」名下";
-      }
-    } catch (err) {
-      personNote = "";
-    }
-  }
   rows[at] = { ...c, status: written ? "accepted" : "failed", decidedAt: nowISO(), writeMessage: String(message || "") };
   writeFactCandidates(rows);
   diag(`事实候选${written ? "已采纳" : "采纳失败"}：${c.id} → ${message}`);
   if (!written) return { ok: false, error: message, candidate: rows[at] };
-  return { ok: true, message: String(message || "") + personNote, candidate: rows[at] };
+  return { ok: true, message: String(message || ""), candidate: rows[at] };
 }
 
 function rejectFactCandidate(id) {
@@ -12253,21 +12236,6 @@ function apply(ctx) {
     });
   });
 
-  // v0.45.0「重要的人」：一人一张名片，提及时才注入；90 天不提自动冷宫。
-  let peopleStoreRef = null;
-  // 0.62：名片不再按轮数节流（改成「压缩之间只发一次」，靠 dedupeBlocks 挡重复）；
-  // 这张表留给以后要看「谁在什么时候见过面」时用，别再拿它做注入门槛。
-  const peopleSeen = new Map(); // sessionId -> Map(name -> turn)
-  function getPeopleStore() {
-    if (!peopleStoreRef) {
-      peopleStoreRef = createPeopleStore({
-        file: path.join(PATHS.social, "people.jsonl"),
-        clip,
-        diag,
-      });
-    }
-    return peopleStoreRef;
-  }
   // ---- pre-step：注入行为记忆摘要 ----
   ctx.on(
     "agent/pre-step",
@@ -12459,7 +12427,7 @@ function apply(ctx) {
           // 2026-11-22 丹阳定：①首轮不算（cardsOnly 反正会清掉，白算一遍）；
           // ②「每 8 轮按缺失比例查一层」整段删除（忘了删的旧设计）。
           // 现在补充层两个触发点：第 2 轮、压缩后那一轮（只补人设 + 笔记，不带日记）。
-          // 2026-11-22 丹阳：关系层不进补充层（关系靠标签/熟人名片按需取，不整层灌）。
+          // 2026-11-22 丹阳：关系层不进补充层（关系靠标签/关系检索按需取，不整层灌）。
           let chosen = [];
           if (!cardsOnly && (justCompressed || supPlan.turn === 2)) chosen = ["persona", "notes"];
           supLayerPlan.set(sessionId, supPlan);
@@ -12850,61 +12818,10 @@ function apply(ctx) {
         } catch (err) {
           diag(`社交事件记录失败：${err?.message || err}`);
         }
-        // v0.45.0：他提到某个「重要的人」时，先把大致印象递上来（最多 2 人 / 300 字 / 同一人 5 轮内不重复）
-        let peopleText = "";
-        try {
-          const people = getPeopleStore();
-          if (justStarted) {
-            const swept = people.sweepIdle();
-            if (swept.length) diag("重要的人打入冷宫（久未提及）：" + swept.join("、"));
-          }
-          // 2026-12-08 实测：同一回合的后续步骤里，「最后一条用户消息」可能是我们自己的注入块
-          // （注入是按 user 角色插进去的），那样拿到的文本里根本没有他说的名字——名片就永远不出现。
-          // 这里只认「像人说的」那一条：跳过注入块（以【开头 / 带 <puppet_ / 三卡抬头 / system-reminder）。
-          const humanText = (() => {
-            const msgs = decision.messages || [];
-            for (let i = msgs.length - 1; i >= 0; i--) {
-              const m = msgs[i];
-              if (!m || m.role !== "user") continue;
-              const t = String(
-                typeof m.content === "string"
-                  ? m.content
-                  : Array.isArray(m.content)
-                    ? m.content.map((b) => (b && typeof b.text === "string" ? b.text : "")).join("")
-                    : "",
-              ).trim();
-              if (!t) continue;
-              if (/^【|<puppet_|以下是三张卡|system-reminder/i.test(t)) continue;
-              return t;
-            }
-            return "";
-          })();
-          const peopleSource = humanText || userTextNow || "";
-          const hits = people.match(peopleSource);
-          if (!hits.length) diag(`重要的人：本轮没命中（文本 "${String(peopleSource).slice(0, 24)}"）`);
-          if (hits.length) people.touch(hits.map(({ person }) => person.name)); // 提到过就算见过，避免老友被冷宫
-          if (hits.length) {
-            // 0.62（2026-12-08 丹阳）：名片「压缩之间只发一次」——不再按 5 轮节流。
-            // 内容没变时由 dedupeBlocks 按块内容挡掉；压缩后 sentBlockHashes 清空，才会重发。
-            const due = hits;
-            if (due.length) {
-              // 2026-12-08 丹阳：人名分两种场合——正文里随口提到只给几句介绍；
-              // 只有「其他平台的发言」（场景里认出发言人）才给整张卡。
-              const speaking = Boolean(scene && (scene.speakerId || scene.personId));
-              peopleText = people.render(due, 2, { mode: speaking ? "speaker" : "mention" });
-              diag(
-                `人物名片注入（${speaking ? "发言场合·整卡" : "随口提到·一句"}）：` +
-                  due.slice(0, 2).map((x) => x.person.name).join("、"),
-              );
-            }
-          }
-        } catch (err) {
-          diag("熟人名片注入失败：" + (err && err.message || err));
-        }
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = ""; cueText = "";
-          peopleText = ""; lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = "";
+          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = "";
           diag("首轮只注入三张卡（其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
@@ -13153,7 +13070,6 @@ function apply(ctx) {
             ["daily_recall", dailyRecallMessage],
             ["text", text ? injectionMessage(text) : null],
             ["rel_cue", relCueText ? injectionMessage(relCueText) : null],
-            ["people", peopleText ? injectionMessage(peopleText) : null],
             ["note_tools", toolNotesMessage],
             ["social", socialMessage],
           ]))],
@@ -14665,67 +14581,6 @@ function apply(ctx) {
         }
     };
 
-    // v0.45.0：重要的人（20 个名额、名片 + 更宽事实预算、冷宫机制）
-    // v0.66.0：memory_people 并入 memory_social（kind=people），这里只留实现，由 memory_social 分发。
-    const executePeople = async (args) => {
-      const p = getPeopleStore();
-      const action = String(args && args.action || "list").trim();
-      const name = String(args && args.name || "").trim();
-      if (action === "list") {
-        const rows = p.all();
-        if (!rows.length) return "还没有重要的人。用 memory_social kind=people action=add name=… card=… 建一个。";
-        const act = rows.filter((r) => r.status !== "shelved");
-        const cold = rows.filter((r) => r.status === "shelved");
-        const line = (r) =>
-          "· " + r.name + (r.level === "close" ? "〔熟人〕" : "〔认识〕") + (r.relation ? "（" + r.relation + "）" : "") + (r.card ? " — " + r.card : "") + "｜事实 " + ((r.facts || []).length) + " 条";
-        const head = "活跃 " + act.length + "/20";
-        const tail = cold.length ? ["冷宫 " + cold.length].concat(cold.map(line)) : [];
-        return [head].concat(act.map(line), tail).join("\n");
-      }
-      if (action === "add") {
-        if (!name) return "缺 name。";
-        const aliases = String(args && args.aliases || "").split(/[,，、]/).map((x) => x.trim()).filter(Boolean);
-        const res = p.upsert({
-          name,
-          card: args && args.card,
-          relation: args && args.relation,
-          aliases,
-          level: args && args.level,
-        });
-        if (!res.ok) return "没建成：" + res.error;
-        // 联动③：关系层里如果已经有这人，留一条指针（只加一次，不重复）
-        let linkNote = "";
-        try {
-          const keys = [name].concat(aliases);
-          const rels = readJsonl(PATHS.relations);
-          const hit = rels.find((r) => {
-            const hay = String(r.keyword || "") + String(r.meaning || "");
-            return keys.some((k) => k && hay.includes(k));
-          });
-          if (hit) {
-            const pointer = "另见关系条目：「" + String(hit.keyword || "").slice(0, 20) + "」";
-            const facts = res.person.facts || [];
-            if (!facts.some((f) => String(f).includes("另见关系条目"))) {
-              p.addFact(name, pointer);
-              linkNote = "；关系层有对应条目，已留指针";
-            }
-          }
-        } catch (err) {
-          linkNote = "";
-        }
-        return (res.created ? "已建立" : "已更新") + "重要的人：" + res.person.name + "（活跃名额 " + p.active().length + "/20）" + linkNote;
-      }
-      if (action === "fact") {
-        const res = p.addFact(name, args && args.text);
-        return res.ok ? "已记到「" + name + "」名下（事实 " + ((res.person.facts || []).length) + " 条）" : "没记成：" + res.error;
-      }
-      if (action === "shelve" || action === "restore") {
-        const res = action === "shelve" ? p.shelve(name) : p.restore(name);
-        return res.ok ? "已" + (action === "shelve" ? "打入冷宫" : "恢复") + "：" + name : "没成：" + res.error;
-      }
-      return "不认识的 action：" + action + "（list / add / fact / shelve / restore）";
-    };
-
     // mode=pickup 的实现（0.66.0 从 memory_pickup 抽出来）
     const executeMemoryPickup = async (args) => {
         try {
@@ -15207,7 +15062,7 @@ function apply(ctx) {
       },
     });
 
-    registerSocialTools(register, output, social, { people: executePeople, circle: executeCircle });
+    registerSocialTools(register, output, social, { circle: executeCircle });
   }
 
   // 设置页「记忆备份」面板的数据通道：优先用现成 webServer，拿不到就等它挂上来。

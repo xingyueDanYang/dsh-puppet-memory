@@ -1135,38 +1135,35 @@ export function createSocialRunners(output, social) {
   return { person: personTool.execute, group: groupTool.execute, personTool, groupTool };
 }
 
-// v0.66.0：四个社交工具合并成一个入口（memory_social），按 kind 分发。
+// v0.66.0：社交工具合并成一个入口（memory_social），按 kind 分发；2026-12-14 移除 people 名片。
 // 旧实现一字未改：person（含 identity-*）与 group（含 visibility-*）的 runner 来自 createSocialRunners；
-// people 与 circle 的实现在 index.js（依赖那边的 PATHS / 配置），由主插件通过 extra 传进来。
+// circle 的实现在 index.js（依赖那边的 PATHS / 配置），由主插件通过 extra 传进来。
 export function registerSocialTools(register, output, social, extra = {}) {
   const runners = createSocialRunners(output, social);
-  const runPeople = typeof extra.people === "function" ? extra.people : null;
   const runCircle = typeof extra.circle === "function" ? extra.circle : null;
 
   register({
     name: "memory_social",
     description:
-      "社交记忆总入口（v0.66.0 由 memory_people / memory_person / memory_group / memory_circle 合并）：kind 选对象——people=重要的人（名片+事实，list/add/fact/shelve/restore，亲疏 close/know，90 天没提冷宫）；person=多人记忆里的人（add/list/get/update/alias/event/resolve，身份归一用 identity-* 前缀，合并绝不自动）；group=群档案与记忆分区（add/list/get/update/event/self，可见性用 visibility-*，分区筛选用 visible）；circle=圈子印象（add/update/list/remove）。action 默认 list；旧工具名已不再注册，实现里提示的旧名按 memory_social + 对应 kind 理解。",
+      "社交记忆总入口（由 memory_person / memory_group / memory_circle 合并；原名片功能已移除，人物信息走关系层）：kind 选对象——person=多人记忆里的人（add/list/get/update/alias/event/resolve，身份归一用 identity-* 前缀，合并绝不自动）；group=群档案与记忆分区（add/list/get/update/event/self，可见性用 visibility-*，分区筛选用 visible）；circle=圈子印象（add/update/list/remove）。action 默认 list；旧工具名已不再注册。",
     parameters: {
       type: "object",
       properties: {
-        kind: { type: "string", enum: ["people", "person", "group", "circle"], description: "必填：要操作哪一类社交记忆（people / person / group / circle）；visibility-* 动作下旧写法仍可用 kind 当分区筛选，新写法用 visible" },
+        kind: { type: "string", enum: ["person", "group", "circle"], description: "必填：要操作哪一类社交记忆（person / group / circle）；visibility-* 动作下旧写法仍可用 kind 当分区筛选，新写法用 visible" },
         action: {
           type: "string",
           enum: [
             "list", "add", "get", "update", "alias", "event", "resolve",
-            "fact", "shelve", "restore", "self", "remove",
+            "self", "remove",
             "identity-list", "identity-scan", "identity-merge", "identity-split", "identity-reject",
             "visibility-list", "visibility-set", "visibility-add", "visibility-delete",
           ],
-          description: "动作，默认 list；按 kind 取用（people: list/add/fact/shelve/restore；person: add/list/get/update/alias/event/resolve + identity-*；group: add/list/get/update/event/self + visibility-*；circle: add/update/list/remove）",
+          description: "动作，默认 list；按 kind 取用（person: add/list/get/update/alias/event/resolve + identity-*；group: add/list/get/update/event/self + visibility-*；circle: add/update/list/remove）",
         },
-        name: { type: "string", description: "人名（people）/ 群名（group）/ 圈子名（circle）" },
+        name: { type: "string", description: "群名（group）/ 圈子名（circle）" },
         nickname: { type: "string", description: "person：昵称（add/update/identity-scan/split 用）" },
-        aliases: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "别名：people/circle 用逗号分隔字符串；person/group 用数组" },
-        card: { type: "string", description: "people：名片，≤120 字：称呼 · 关系 · 干什么的 · 一句性格 · 忌口/雷区" },
-        relation: { type: "string", description: "people：关系，≤20 字，如 大学室友" },
-        level: { oneOf: [{ type: "string", enum: ["close", "know"] }, { type: "number" }], description: "people：亲疏 close=熟人 / know=认识（默认）；person：熟悉度 0 公开 / 1 熟人 / 2 主人" },
+        aliases: { oneOf: [{ type: "string" }, { type: "array", items: { type: "string" } }], description: "别名：circle 用逗号分隔字符串；person/group 用数组" },
+        level: { type: "number", description: "person：熟悉度 0 公开 / 1 熟人 / 2 主人" },
         id: { type: "string", description: "person id / 群号 / 圈子 id / 事实 id（按 kind 与 action）" },
         platformIds: { type: "object", description: "person：稳定平台 id，如 {qq:\"12345678\", bilibili:\"12345\"}；键小写" },
         avatarHash: { type: "string", description: "person：头像哈希（没有稳定 id 时用于推断同一人）" },
@@ -1182,7 +1179,7 @@ export function registerSocialTools(register, output, social, extra = {}) {
         culture: { type: "object", description: "group：群风格档案 {tone,medianLen,atRate,emojiRate,activeHours,topics,taboo}" },
         scope: { type: "object", description: "group：visibility 分区 {kind:'self'|'person'|'group'|'shared', personId, groupId}" },
         visible: { type: "string", description: "group：visibility-list 的分区筛选（self / person / group / shared），不给=全部（对应原来的 kind 参数）" },
-        text: { type: "string", description: "people：一条属于他的事实；group：visibility-add 的事实正文" },
+        text: { type: "string", description: "group：visibility-add 的事实正文" },
         source: { type: "string", description: "group：visibility-add 的出处（谁说的/在哪看到的）" },
         shared: { type: "boolean", description: "group：显式标为可跨群公共事实（visibility-add/set）" },
         impression: { type: "string", description: "circle：我的印象（一句话，可随时改）" },
@@ -1204,7 +1201,7 @@ export function registerSocialTools(register, output, social, extra = {}) {
     async execute(args) {
       const a = args || {};
       const action = String(a.action || "");
-      const kinds = ["people", "person", "group", "circle"];
+      const kinds = ["person", "group", "circle"];
       const kind = String(a.kind || "").trim();
       // visibility-* 固定归 group：分区筛选走 visible；旧写法把 kind 直接当筛选（self / shared 等）也继续认。
       if (action.startsWith("visibility-")) {
@@ -1216,11 +1213,7 @@ export function registerSocialTools(register, output, social, extra = {}) {
       let use = kind;
       // 兼容旧调用：identity-* 动作没给 kind 时按 person 处理。
       if (!use && action.startsWith("identity-")) use = "person";
-      if (!kinds.includes(use)) return `kind 必须是 people / person / group / circle 之一（收到：${kind || "空"}）`;
-      if (use === "people") {
-        if (!runPeople) return "people 子工具没接上：memory_social 只接了社交半边（测试环境），people 需要主插件注册。";
-        return runPeople(a);
-      }
+      if (!kinds.includes(use)) return `kind 必须是 person / group / circle 之一（收到：${kind || "空"}）`;
       if (use === "person") return runners.person(a);
       if (use === "group") return runners.group(a);
       if (!runCircle) return "circle 子工具没接上：memory_social 只接了社交半边（测试环境），circle 需要主插件注册。";
