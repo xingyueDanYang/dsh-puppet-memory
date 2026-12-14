@@ -1,0 +1,145 @@
+// 标签条目 / 时间目录 v1 CLI 测试（DSH_MEMORY_DIR 隔离，不碰真实记忆）
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import { spawnSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+
+const here = path.dirname(fileURLToPath(import.meta.url));
+const cli = path.join(here, '..', 'tools', 'timeline.mjs');
+const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-test-'));
+const env = { ...process.env, DSH_MEMORY_DIR: tmp };
+const diaryDir = path.join(tmp, 'behavior', 'diary');
+fs.mkdirSync(diaryDir, { recursive: true });
+const diaryTurns = [
+  { kind: 'turn', ts: '2026-12-12T00:32:00.000Z', where: 's1#0-1', user: '你好' },
+  { kind: 'turn', ts: '2026-12-12T08:54:00.000Z', where: 's1#3-13', user: '做计划' },
+  { kind: 'turn', ts: '2026-12-12T12:00:00.000Z', where: 's1#14-15', user: '另一轮' },
+];
+fs.writeFileSync(path.join(diaryDir, '2026-12.jsonl'), diaryTurns.map((x) => JSON.stringify(x)).join('\n') + '\n');
+
+let pass = 0, fail = 0;
+const ok = (name, cond, extra) => { if (cond) pass++; else { fail++; console.log('  ✗ ' + name + (extra ? ' — ' + extra : '')); } };
+function run(args) {
+  const r = spawnSync(process.execPath, [cli, ...args], { env, encoding: 'utf8' });
+  return { code: r.status, out: String(r.stdout || ''), err: String(r.stderr || '') };
+}
+const J = (o) => JSON.stringify(o);
+const base = (id, extra = {}) => ({
+  id, tsFrom: '2026-12-12T08:54:00.000Z', tsTo: '2026-12-12T10:08:00.000Z',
+  rounds: [{ session: 's1', seqFrom: 3, seqTo: 13, where: 's1#3-13', user: { seq: 3 }, assistant: { seq: 13 } }],
+  treeRefs: [],
+  source: { by: ['用户', '雪风'], authenticity: '未标', attachments: [] },
+  content: { type: '工作', subtype: '做计划' },
+  labels: ['工作'],
+  purpose: { defaultInject: true, refs: [] },
+  review: 'confirmed', status: 'closed', title: id + ' 标题', keywords: ['测试'],
+  ...extra,
+});
+
+try {
+  // 1) add：中文别名、默认字段、标签扩展
+  const l1 = base('L1', { labels: ['工作', '知识技术', 'DSH'] });
+  let r = run(['add', '--json', J(l1)]);
+  ok('add L1 成功', r.code === 0, r.err || r.out);
+  r = run(['add', '--json', J(base('D1', {
+    tsFrom: '2026-12-12T00:32:00.000Z', tsTo: '2026-12-12T00:32:00.000Z',
+    rounds: [{ session: 's1', seqFrom: 0, seqTo: 1, where: 's1#0-1' }],
+    content: { type: '日常', subtype: '打招呼' }, labels: ['生活'],
+    purpose: { defaultInject: false, refs: [] },
+  }))]);
+  ok('add D1 成功', r.code === 0, r.err || r.out);
+  r = run(['add', '--json', J(base('L2', {
+    tsFrom: '2026-12-12T14:23:00.000Z', tsTo: '2026-12-12T14:32:00.000Z',
+    rounds: [{ session: 's1', seqFrom: 14, seqTo: 15, where: 's1#14-15' }],
+    source: { by: ['url', 'assistant'], authenticity: '圈子', attachments: [{ type: 'url', value: 'https://example.test/x' }] },
+    content: { type: '知识技术', subtype: '技术' }, labels: ['引用'], title: '外部资料'
+  }))]);
+  ok('add L2 成功', r.code === 0, r.err || r.out);
+  const added = fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8').trim().split('\n').map(JSON.parse);
+  ok('文件中 3 条', added.length === 3);
+  ok('source/by 中文归一', J(added.find((x) => x.id === 'L1').source.by) === J(['user', 'assistant']));
+  ok('authenticity 未标归一为未知', added.find((x) => x.id === 'L1').source.authenticity === '未知');
+  ok('知识技术展开为 知识+技术', J(added.find((x) => x.id === 'L1').labels) === J(['工作', '知识', '技术', 'DSH']));
+  ok('生活归一为 日常', J(added.find((x) => x.id === 'D1').labels) === J(['日常']));
+  ok('默认时间戳写入', typeof added[0].createdAt === 'string' && typeof added[0].updatedAt === 'string');
+
+  // 2) query：默认不带日常，显式方向/类型/标签/别名带；来源过滤
+  const q = (args) => { const rr = run(['query', '--json', ...args]); let out = null; try { out = JSON.parse(rr.out); } catch {} return { ...rr, data: out, ids: out ? out.map((x) => x.id) : [] }; };
+  let qr = q([]);
+  ok('默认 query 2 条（不含日常）', qr.code === 0 && qr.data && qr.ids.length === 2 && !qr.ids.includes('D1'), qr.err || qr.out);
+  qr = q(['--type', '日常']);
+  ok('--type 日常 返回 D1', qr.ids.length === 1 && qr.ids[0] === 'D1', qr.out);
+  qr = q(['--direction', '生活']);
+  ok('--direction 生活 别名返回 D1', qr.ids.length === 1 && qr.ids[0] === 'D1', qr.out);
+  qr = q(['--daily']);
+  ok('--daily 返回 3 条', qr.ids.length === 3, qr.out);
+  qr = q(['--tag', 'DSH']);
+  ok('--tag DSH 返回 L1', qr.ids.length === 1 && qr.ids[0] === 'L1', qr.out);
+  qr = q(['--tag', '知识技术']);
+  ok('--tag 知识技术 别名命中 L1', qr.ids.length === 1 && qr.ids[0] === 'L1', qr.out);
+  qr = q(['--source', 'url']);
+  ok('--source url 返回 L2', qr.ids.length === 1 && qr.ids[0] === 'L2', qr.out);
+  qr = q(['--source', '用户', '--daily']);
+  ok('--source 用户 别名 + daily 命中 D1/L1', qr.ids.length === 2 && qr.ids.includes('D1') && qr.ids.includes('L1'), qr.out);
+
+  // 3) 按天视图：3 轮 diary，已标 2，未分类 1
+  r = run(['query', '--day', '2026-12-12', '--json']);
+  let dv = null; try { dv = JSON.parse(r.out); } catch {}
+  ok('day 视图退出 0 且 JSON 可解析', r.code === 0 && !!dv, r.err || r.out);
+  if (dv) {
+    ok('day diaryTurns=3', dv.diaryTurns === 3);
+    ok('day labeledTurns=3', dv.labeledTurns === 3);
+    ok('day unclassifiedTurns=0', dv.unclassifiedTurns === 0);
+    ok('day 日常计数 1', dv.counts['日常'] && dv.counts['日常'].total === 1);
+    ok('day 工作计数 1', dv.counts['工作'] && dv.counts['工作'].subtypes['做计划'] === 1);
+  }
+
+  // 4) 停用标签：DSH 不参与检索，但原条目仍在；新增带停用标签失败
+  r = run(['tags', 'disable', 'DSH']);
+  ok('tags disable 成功', r.code === 0, r.err || r.out);
+  qr = q(['--tag', 'DSH']);
+  ok('停用后 --tag DSH 0 条', qr.ids.length === 0, qr.out);
+  const before = fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8');
+  r = run(['add', '--json', J(base('L3', { labels: ['DSH'] }))]);
+  ok('停用标签不能 add', r.code !== 0 && /停用/.test(r.err), r.err || r.out);
+  ok('失败 add 未改文件', fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8') === before);
+  r = run(['tags', 'enable', 'DSH']);
+  ok('tags enable 成功', r.code === 0, r.err || r.out);
+  qr = q(['--tag', 'DSH']);
+  ok('恢复后 --tag DSH 返回 L1', qr.ids.length === 1 && qr.ids[0] === 'L1', qr.out);
+
+  // 5) append 合并 rounds/source/labels/refs；link 挂 treeRefs；validate 通过
+  r = run(['append', '--id', 'L1', '--json', J({
+    rounds: [{ session: 's1', seqFrom: 14, seqTo: 15, where: 's1#14-15' }],
+    labels: ['学习'],
+    source: { by: ['url'], authenticity: '官方', attachments: [{ type: 'url', value: 'https://example.test/y' }] },
+    purpose: { refs: [{ kind: 'url', value: 'https://example.test/y' }] }, tsTo: '2026-12-12T16:00:00.000Z'
+  })]);
+  ok('append 成功', r.code === 0, r.err || r.out);
+  let l1After = JSON.parse(fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8').trim().split('\n').find((x) => JSON.parse(x).id === 'L1'));
+  ok('append rounds 2 条', l1After.rounds.length === 2);
+  ok('append labels 合并', ['工作', '知识', '技术', 'DSH', '学习'].every((x) => l1After.labels.includes(x)));
+  ok('append source.by 合并并保留 url', ['user', 'assistant', 'url'].every((x) => l1After.source.by.includes(x)));
+  ok('append source.attachments 合并', l1After.source.attachments.length === 1);
+  ok('append purpose.refs 合并', l1After.purpose.refs.length === 1);
+  ok('append tsTo 延后', l1After.tsTo === '2026-12-12T16:00:00.000Z');
+  r = run(['link', '--id', 'L2', '--json', J({ treeRefs: [{ kind: 'treeNode', value: 'node-x' }] })]);
+  ok('link 成功', r.code === 0, r.err || r.out);
+  let l2After = JSON.parse(fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8').trim().split('\n').find((x) => JSON.parse(x).id === 'L2'));
+  ok('link treeRefs 增加', l2After.treeRefs.length === 1 && l2After.treeRefs[0].value === 'node-x');
+  r = run(['validate']);
+  ok('validate 通过', r.code === 0, r.err || r.out);
+
+  // 6) 坏条目拒绝（summary 字段、未知方向、未分类无 pending）
+  r = run(['add', '--json', J(base('BAD1', { summary: '不允许' }))]);
+  ok('summary 字段被拒绝', r.code !== 0 && /未知顶层字段/.test(r.err), r.err || r.out);
+  r = run(['add', '--json', J(base('BAD2', { labels: ['不存在'] }))]);
+  ok('未知方向被拒绝', r.code !== 0 && /未知方向标签/.test(r.err), r.err || r.out);
+  r = run(['add', '--json', J(base('BAD3', { content: { type: '未分类' }, review: 'confirmed' }))]);
+  ok('未分类必须 pending', r.code !== 0 && /未分类必须 review=pending/.test(r.err), r.err || r.out);
+} finally {
+  fs.rmSync(tmp, { recursive: true, force: true });
+}
+console.log('timeline CLI：' + pass + ' 项通过' + (fail ? '，' + fail + ' 项失败' : ''));
+if (fail) process.exit(1);

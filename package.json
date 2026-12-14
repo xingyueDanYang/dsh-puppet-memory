@@ -73,7 +73,8 @@
     "docs/注入设计史.md",
     "docs/维护与发版.md",
     "docs/触发钩子对照.md",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "tools/timeline.mjs"
   ],
   "dsh": {
     "bundle": {
