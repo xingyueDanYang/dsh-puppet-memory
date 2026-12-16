@@ -4464,10 +4464,13 @@ function updateCuePrompt(body = {}) {
 function openingAutoRecordView(cfg = null) {
   const c = cfg || loadConfig();
   const op = { ...defaultConfig().opening, ...((c && c.opening) || {}) };
+  const w = { ...defaultConfig().weather, ...((c && c.weather) || {}) };
   return {
     ok: true,
     autoRecord: op.autoRecord !== false,
     enabled: op.enabled !== false,
+    weatherEnabled: w.enabled === true,
+    weatherName: w.name || "",
     count: readOpeningRows().length,
   };
 }
@@ -4484,6 +4487,19 @@ function updateOpeningAutoRecord(body = {}) {
     message: cfg.opening.autoRecord
       ? "自动登记已开：说话里带时间锚的事项会自动进幕表"
       : "自动登记已关：只有 memory_opening add 才写得进来",
+  };
+}
+
+function updateWeatherEnabled(body = {}) {
+  if (!body || body.enabled === undefined) return { ok: false, error: "enabled 必填（true / false）" };
+  const cfg = loadConfig();
+  cfg.weather = { ...defaultConfig().weather, ...(cfg.weather || {}), enabled: Boolean(body.enabled) };
+  saveConfig(cfg);
+  diag(`面板：首轮天气 ${cfg.weather.enabled ? "开" : "关"}`);
+  return {
+    ok: true,
+    enabled: cfg.weather.enabled,
+    message: cfg.weather.enabled ? "首轮天气已开：下一次首轮会带一行今日天气" : "首轮天气已关：不再请求天气",
   };
 }
 
@@ -5075,6 +5091,10 @@ function registerBackupApi(service) {
       }
       if (action === "save-opening") {
         const result = updateOpeningAutoRecord(body);
+        return sendJson(res, result, result.ok ? 200 : 400);
+      }
+      if (action === "save-weather") {
+        const result = updateWeatherEnabled(body);
         return sendJson(res, result, result.ok ? 200 : 400);
       }
       if (action === "backup") {
@@ -12492,6 +12512,7 @@ function apply(ctx) {
         let recallText = "";
         let dueText = "";
         let openingText = "";
+        let openingWeatherText = "";
         let nowText = "";
         let cueText = "";
         let conflictText = "";
@@ -12631,11 +12652,11 @@ function apply(ctx) {
             const festLine = todayFestivalLine(cfgLive);
             if (festLine) openingText = [openingText, festLine].filter(Boolean).join("\n");
           }
-          // 2026-12-16：每日第一次打开时带一行天气（默认关闭，weather.enabled=true 才启用）
-          if (!cardsOnly && !suppressed.has("opening")) {
+          // 2026-12-16：每日首轮就带一行天气（默认关闭，weather.enabled=true 才启用）——为了打招呼时有话题
+          if (!suppressed.has("opening")) {
             try {
-              const weatherText = await buildWeatherInjection(cfgLive);
-              if (weatherText) openingText = [openingText, weatherText].filter(Boolean).join("\n");
+              openingWeatherText = await buildWeatherInjection(cfgLive);
+              if (openingWeatherText) openingText = [openingText, openingWeatherText].filter(Boolean).join("\n");
             } catch (err) {
               diag("天气注入跳过：" + (err?.message || err));
             }
@@ -12869,9 +12890,9 @@ function apply(ctx) {
         }
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
-          circleText = ""; sayingText = ""; dueText = ""; openingText = ""; cueText = "";
+          circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText; cueText = "";
           lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = "";
-          diag("首轮只注入三张卡（其余块从第二轮起）");
+          diag(openingWeatherText ? "首轮注入三张卡 + 天气（其余块从第二轮起）" : "首轮只注入三张卡（其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
         // 2026-11-22：取词器开着时不要在这里早退——它的去重与「这轮又取了一次」只能在这条链上留下痕迹，

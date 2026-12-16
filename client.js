@@ -248,6 +248,7 @@ window.__ModuleLoader__.load({
       // 2026-11-24：幕表自动登记的开关（原来只有 config.opening.autoRecord，面板没入口）
       const [openingAuto, setOpeningAuto] = useState(null)
       const [openingMsg, setOpeningMsg] = useState('')
+      const [weatherMsg, setWeatherMsg] = useState('')
       // v0.55：幕表「今日」（节日/节气）开关，默认开
       const [festival, setFestival] = useState(null)
       const [festivalMsg, setFestivalMsg] = useState('')
@@ -285,6 +286,21 @@ window.__ModuleLoader__.load({
           }
         } catch (err) {
           setOpeningMsg(err && err.message ? err.message : String(err))
+        }
+      }
+
+      const toggleWeather = async (next) => {
+        setWeatherMsg('')
+        try {
+          const res = await callApi('save-weather', { enabled: next })
+          if (res && res.ok === true) {
+            setOpeningAuto((prev) => ({ ...(prev || {}), weatherEnabled: Boolean(res.enabled) }))
+            setWeatherMsg('已生效')
+          } else {
+            setWeatherMsg((res && res.error) || '保存失败')
+          }
+        } catch (err) {
+          setWeatherMsg(err && err.message ? err.message : String(err))
         }
       }
 
@@ -427,6 +443,19 @@ window.__ModuleLoader__.load({
                 h('span', null, festival ? (festival.enabled ? '开' : '关') : '读取失败')),
               festival && festival.today ? h('div', { className: 'pmb-hint' }, festival.today) : null,
               festivalMsg ? h('div', { className: 'pmb-hint' }, festivalMsg) : null),
+          ),
+          h('div', { className: 'pmb-kv' },
+            h('div', { className: 'pmb-k' }, '首轮天气'),
+            h('div', { className: 'pmb-v' },
+              h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
+                h('input', {
+                  type: 'checkbox',
+                  checked: Boolean(openingAuto && openingAuto.weatherEnabled),
+                  disabled: !openingAuto,
+                  onChange: (e) => toggleWeather(e.target.checked),
+                }),
+                h('span', null, openingAuto ? (openingAuto.weatherEnabled ? '开' : '关') : '读取失败')),
+              weatherMsg ? h('div', { className: 'pmb-hint' }, weatherMsg) : null),
           ),
           h('div', { className: 'pmb-hint', style: { marginTop: -2, marginBottom: 6 } },
             '关掉后只有 memory_opening add 才写进来。',

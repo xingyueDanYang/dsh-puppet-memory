@@ -30,7 +30,10 @@ try {
   ok("默认 autoRecord=true", v1.autoRecord === true, String(v1.autoRecord));
   ok("默认 enabled=true", v1.enabled === true, String(v1.enabled));
   ok("count 等于幕表行数", v1.count === readOpeningRows().length, `${v1.count} vs ${readOpeningRows().length}`);
-  ok("view 只有四个键", Object.keys(v1).sort().join(",") === "autoRecord,count,enabled,ok", Object.keys(v1).join(","));
+  ok("view 键为 ok/autoRecord/enabled/weatherEnabled/weatherName/count", Object.keys(v1).sort().join(",") === "autoRecord,count,enabled,ok,weatherEnabled,weatherName", Object.keys(v1).join(","));
+  ok("默认 weatherEnabled=false", v1.weatherEnabled === false, String(v1.weatherEnabled));
+  const vw = openingAutoRecordView({ weather: { enabled: true, name: "余姚" } });
+  ok("weather.enabled 反映到 view", vw.weatherEnabled === true && vw.weatherName === "余姚", JSON.stringify({ enabled: vw.weatherEnabled, name: vw.weatherName }));
 
   // 2) 配置关掉 → view 反映 false
   const v2 = openingAutoRecordView({ opening: { autoRecord: false } });
