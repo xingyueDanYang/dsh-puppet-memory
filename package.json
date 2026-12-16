@@ -26,6 +26,7 @@
     "agreement-judge.js",
     "opening-autorecord.js",
     "relation-extract.js",
+    "weather.js",
     "when.js",
     "tools-toggle.js",
     "toggle/locale/*.json",
