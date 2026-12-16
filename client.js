@@ -445,7 +445,7 @@ window.__ModuleLoader__.load({
               festivalMsg ? h('div', { className: 'pmb-hint' }, festivalMsg) : null),
           ),
           h('div', { className: 'pmb-kv' },
-            h('div', { className: 'pmb-k' }, '首轮天气'),
+            h('div', { className: 'pmb-k' }, '天气提醒'),
             h('div', { className: 'pmb-v' },
               h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
                 h('input', {

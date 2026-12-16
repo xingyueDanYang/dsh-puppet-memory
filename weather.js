@@ -1,8 +1,8 @@
 // weather.js — 开幕表每日第一次提醒里的天气行（2026-12-16 丹阳）
 // 参考 python3603/dsh-weather-panel 的数据源：Open-Meteo 为主，中央气象台为国内兜底。
-// 只做「今天一行」，不建面板；网络失败就不显示，不阻塞主流程。
+// 首轮做「今天一行」；晚上说晚安/明天见时做「明天一行」；不建面板，网络失败就不显示。
 
-export const WEATHER_DEFAULTS = { enabled: false, name: "", lat: null, lon: null, timeoutMs: 4000 };
+export const WEATHER_DEFAULTS = { enabled: false, name: "", lat: null, lon: null, timeoutMs: 4000, goodnight: true };
 
 export const WMO_TEXT = {
   0: "晴", 1: "大部晴朗", 2: "多云", 3: "阴", 45: "雾", 48: "雾凇",
@@ -60,6 +60,34 @@ export function formatWeatherLine({ name, current, daily, source } = {}) {
   return "今日天气" + (label ? "（" + label + "）" : "") + "：" + parts.join("，") + "。";
 }
 
+
+export function formatTomorrowWeatherLine({ name, daily, source } = {}) {
+  const place = String(name || "").trim();
+  const parts = [];
+  const text = daily && (daily.weatherText || weatherTextOf(daily.weatherCode));
+  if (text) parts.push("明天" + text);
+  const lo = numberOrNull(daily && daily.tempMin);
+  const hi = numberOrNull(daily && daily.tempMax);
+  if (lo !== null && hi !== null) parts.push(lo + "~" + hi + "°C");
+  const prob = numberOrNull(daily && daily.precipProb);
+  if (prob !== null) parts.push("降水概率 " + prob + "%");
+  if (!parts.length) return "";
+  const label = [place, source].filter(Boolean).join("，");
+  return "晚安天气" + (label ? "（" + label + "）" : "") + "：" + parts.join("，") + "。";
+}
+
+// 用户当前这句是不是「要睡了/道别」的招呼。只在晚间窗口用它，避免白天随口说「明天见」也触发。
+export function isGoodnightText(text) {
+  const s = String(text || "").trim();
+  if (!s || s.length > 80) return false;
+  return /(晚安|好梦|我睡了|要睡了|去睡了|先睡了|睡觉去了|睡觉去|困了.{0,8}(?:睡|晚安)|明天见|明儿见|明天聊|先下了|下线了|拜拜)/.test(s);
+}
+
+export function isGoodnightTime(nowMs = Date.now()) {
+  const h = new Date(nowMs).getHours();
+  return h >= 18 || h < 6;
+}
+
 async function getJson(url, timeoutMs, fetchImpl) {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), Math.max(1000, Number(timeoutMs) || 4000));
@@ -88,20 +116,25 @@ export async function fetchOpenMeteoWeather(opt, { fetchImpl = fetch } = {}) {
   const params = new URLSearchParams({
     latitude: String(lat), longitude: String(lon),
     current: "temperature_2m,apparent_temperature,weather_code,wind_speed_10m,wind_direction_10m,relative_humidity_2m",
-    daily: "temperature_2m_max,temperature_2m_min,precipitation_probability_max",
-    timezone: "Asia/Shanghai", forecast_days: "1",
+    daily: "weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max",
+    timezone: "Asia/Shanghai", forecast_days: "2",
   });
   const data = await getJson("https://api.open-meteo.com/v1/forecast?" + params.toString(), timeoutMs, fetchImpl);
   const c = data && data.current;
   if (!c) throw new Error("Open-Meteo 返回缺少 current");
   const d = data.daily || {};
+  const v = (key, i) => Array.isArray(d[key]) ? d[key][i] : null;
   const line = formatWeatherLine({
     name, source: "Open-Meteo",
     current: { temperature: c.temperature_2m, apparentTemperature: c.apparent_temperature, weatherCode: c.weather_code, windSpeed: c.wind_speed_10m, windDirection: c.wind_direction_10m, humidity: c.relative_humidity_2m },
-    daily: { tempMax: Array.isArray(d.temperature_2m_max) ? d.temperature_2m_max[0] : null, tempMin: Array.isArray(d.temperature_2m_min) ? d.temperature_2m_min[0] : null, precipProb: Array.isArray(d.precipitation_probability_max) ? d.precipitation_probability_max[0] : null },
+    daily: { tempMax: v("temperature_2m_max", 0), tempMin: v("temperature_2m_min", 0), precipProb: v("precipitation_probability_max", 0) },
   });
   if (!line) throw new Error("Open-Meteo 没有可显示的天气数据");
-  return { ok: true, source: "Open-Meteo", line };
+  const tomorrowLine = formatTomorrowWeatherLine({
+    name, source: "Open-Meteo",
+    daily: { weatherCode: v("weather_code", 1), tempMax: v("temperature_2m_max", 1), tempMin: v("temperature_2m_min", 1), precipProb: v("precipitation_probability_max", 1) },
+  });
+  return { ok: true, source: "Open-Meteo", line, tomorrowLine };
 }
 
 export async function fetchCmaWeather(opt, { fetchImpl = fetch } = {}) {
@@ -117,10 +150,13 @@ export async function fetchCmaWeather(opt, { fetchImpl = fetch } = {}) {
   const view = await getJson("https://weather.cma.cn/api/weather/view?stationid=" + encodeURIComponent(stationId), timeoutMs, fetchImpl);
   const data = view && view.data;
   const now = data && data.now;
-  const day = data && Array.isArray(data.daily) ? data.daily[0] : null;
+  const days = data && Array.isArray(data.daily) ? data.daily : [];
+  const day = days[0] || null;
+  const next = days[1] || null;
   if (!now || numberOrNull(now.temperature) === null) throw new Error("中央气象台返回缺少当前天气");
+  const place = (data.location && data.location.name) || name;
   const line = formatWeatherLine({
-    name: (data.location && data.location.name) || name, source: "中央气象台",
+    name: place, source: "中央气象台",
     current: {
       temperature: numberOrNull(now.temperature), apparentTemperature: numberOrNull(now.feelst),
       weatherText: (day && (day.dayText || day.nightText)) || "",
@@ -130,7 +166,11 @@ export async function fetchCmaWeather(opt, { fetchImpl = fetch } = {}) {
     daily: { tempMax: day ? numberOrNull(day.high) : null, tempMin: day ? numberOrNull(day.low) : null, precipProb: null },
   });
   if (!line) throw new Error("中央气象台没有可显示的天气数据");
-  return { ok: true, source: "中央气象台", line };
+  const tomorrowLine = next ? formatTomorrowWeatherLine({
+    name: place, source: "中央气象台",
+    daily: { weatherText: next.dayText || next.nightText || "", tempMax: numberOrNull(next.high), tempMin: numberOrNull(next.low), precipProb: null },
+  }) : "";
+  return { ok: true, source: "中央气象台", line, tomorrowLine };
 }
 
 export async function buildWeatherLine(opt, { fetchImpl = fetch } = {}) {

@@ -106,7 +106,7 @@ import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS 
 import { renderUserBackgroundBlock } from "./userbg.js";
 import { judgePending as judgePoolPending } from "./session-pool-judge.js";
 import { extractDueItems, isDuplicateRow, shouldAutoRecord } from "./opening-autorecord.js";
-import { WEATHER_DEFAULTS, buildWeatherLine } from "./weather.js";
+import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./weather.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./relation-extract.js";
 import { loadCalendar, resolveAll } from "./when.js";
 import { judgePromiseDue } from "./promise-due.js";
@@ -3224,6 +3224,39 @@ async function buildWeatherInjection(cfg, { nowMs = Date.now(), fetchImpl = fetc
 }
 
 /**
+ * 晚上最后道别（晚安/明天见等）时，再补一行明日天气；每天只补一次。
+ * 同一句只有用户真的说了道别才触发；傍晚 18:00–05:59 之外不触发。
+ */
+async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now(), fetchImpl = fetch } = {}) {
+  const w = { ...WEATHER_DEFAULTS, ...((cfg && cfg.weather) || {}) };
+  if (w.enabled !== true || w.goodnight === false) return "";
+  if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
+  if (!isGoodnightText(text) || !isGoodnightTime(nowMs)) return "";
+  const d = new Date(nowMs);
+  const pad = (n) => String(n).padStart(2, "0");
+  const today = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  const seenPath = path.join(PATHS.stateDir, "weather-goodnight-seen.json");
+  try {
+    const seen = readJson(seenPath, null);
+    if (seen && String(seen.date || "") === today) return "";
+  } catch {}
+  let result = { ok: false, line: "", tomorrowLine: "", source: "", error: "" };
+  try { result = await buildWeatherLine(w, { fetchImpl }); } catch (err) { result = { ok: false, line: "", tomorrowLine: "", source: "", error: String((err && err.message) || err) }; }
+  const line = result.ok ? String(result.tomorrowLine || "") : "";
+  if (!line) {
+    diag("晚安天气跳过：" + (result.error || "没有明日天气预报"));
+    return "";
+  }
+  safe("晚安天气标记", () => writeJson(seenPath, { date: today, at: nowISO() }));
+  try {
+    const morningPath = path.join(PATHS.stateDir, "weather-seen.json");
+    const morning = readJson(morningPath, null);
+    if (!morning || morning.date !== today) writeJson(morningPath, { date: today, at: nowISO() });
+  } catch {}
+  return line;
+}
+
+/**
  * 主动推送的选行（C 方案，2026-11-22）：今天 + 带 time + 已过点 + 今天没推过。
  * 和到点通道共用同一批行，但各自记「提没提过」——push 开着时到点通道让位。
  */
@@ -4499,7 +4532,7 @@ function updateWeatherEnabled(body = {}) {
   return {
     ok: true,
     enabled: cfg.weather.enabled,
-    message: cfg.weather.enabled ? "首轮天气已开：下一次首轮会带一行今日天气" : "首轮天气已关：不再请求天气",
+    message: cfg.weather.enabled ? "天气提醒已开：首轮带今日天气，晚安/明天见时带明日天气" : "天气提醒已关：不再请求天气",
   };
 }
 
@@ -12655,7 +12688,8 @@ function apply(ctx) {
           // 2026-12-16：每日首轮就带一行天气（默认关闭，weather.enabled=true 才启用）——为了打招呼时有话题
           if (!suppressed.has("opening")) {
             try {
-              openingWeatherText = await buildWeatherInjection(cfgLive);
+              const nightWeatherText = await buildGoodnightWeatherInjection(cfgLive, { text: userTextNow });
+              openingWeatherText = nightWeatherText || await buildWeatherInjection(cfgLive);
               if (openingWeatherText) openingText = [openingText, openingWeatherText].filter(Boolean).join("\n");
             } catch (err) {
               diag("天气注入跳过：" + (err?.message || err));
@@ -15210,7 +15244,7 @@ const plugin = {
   apply,
 };
 
-export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 
