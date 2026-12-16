@@ -430,6 +430,9 @@ window.__ModuleLoader__.load({
                 // 2026-11-24：读不到状态时不要假装是「关」——那会误导（当时接口只在 POST 分支，GET 404 就显示成关）
                 h('span', null, openingAuto ? (openingAuto.autoRecord ? '开' : '关') : '读取失败'))),
           ),
+          h('div', { className: 'pmb-hint', style: { marginTop: -2, marginBottom: 6 } },
+            '关掉后只有 memory_opening add 才写进来。',
+            openingMsg ? '　' + openingMsg : ''),
           h('div', { className: 'pmb-kv' },
             h('div', { className: 'pmb-k' }, '节日提醒（幕表）'),
             h('div', { className: 'pmb-v' },
@@ -458,8 +461,7 @@ window.__ModuleLoader__.load({
               weatherMsg ? h('div', { className: 'pmb-hint' }, weatherMsg) : null),
           ),
           h('div', { className: 'pmb-hint', style: { marginTop: -2, marginBottom: 6 } },
-            '关掉后只有 memory_opening add 才写进来。',
-            openingMsg ? '　' + openingMsg : ''),
+            '首轮带今日天气；说晚安、明天见时带明日天气。关掉后不再请求天气。'),
           (data.opening && data.opening.length)
             ? (() => {
                 // 近的排前面：有日期的按日期升序，农历放最后；最多显示 10 条，其余折叠
