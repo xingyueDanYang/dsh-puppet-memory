@@ -16,6 +16,7 @@ const statePath = (name) => path.join(TMP, "state", name);
 ok("晚安/明天见/睡了都算道别", wm.isGoodnightText("晚安，明天见") && wm.isGoodnightText("我睡了") && wm.isGoodnightText("先睡了，拜拜"));
 ok("睡了吗/普通提问不误触发", !wm.isGoodnightText("睡了吗") && !wm.isGoodnightText("今天天气怎么样") && !wm.isGoodnightText("早上好"));
 ok("晚安只在晚间窗口触发", wm.isGoodnightTime(night) && !wm.isGoodnightTime(afternoon));
+ok("日界：04:59 仍算夜晚，05:00 才是新一天", wm.isGoodnightTime(new Date("2026-12-17T04:59:00+08:00").getTime()) && !wm.isGoodnightTime(new Date("2026-12-17T05:00:00+08:00").getTime()));
 let calls = 0;
 const mock = async (url) => {
   calls += 1;
@@ -44,14 +45,17 @@ const afterMidnight = new Date("2026-12-17T00:30:00+08:00").getTime();
 const sameNightAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: afterMidnight, fetchImpl: mock });
 ok("跨零点 00:30 仍是同一晚，不重复道别天气", sameNightAgain === "" && calls === 2, "calls=" + calls);
 const afterMidnightWeather = await mod.buildWeatherInjection(cfg, { nowMs: afterMidnight, fetchImpl: mock });
-ok("跨零点后新一天首轮天气仍在（不被吞）", afterMidnightWeather.includes("今日天气") && afterMidnightWeather.includes("今天 3.9~6.3°C") && calls === 3, afterMidnightWeather + " calls=" + calls);
+ok("00:30 仍是 16 号（5 点日界），不出新一天天气", afterMidnightWeather === "" && calls === 2, afterMidnightWeather + " calls=" + calls);
+const atFive = new Date("2026-12-17T05:00:00+08:00").getTime();
+const newDayWeather = await mod.buildWeatherInjection(cfg, { nowMs: atFive, fetchImpl: mock });
+ok("05:00 才算新的一天，天气重新出现", newDayWeather.includes("今日天气") && newDayWeather.includes("今天 3.9~6.3°C") && calls === 3, newDayWeather + " calls=" + calls);
 mod.commitPendingSideEffects();
 const laterMorning = await mod.buildWeatherInjection(cfg, { nowMs: new Date("2026-12-17T09:00:00+08:00").getTime(), fetchImpl: mock });
 ok("新一天天气只出现一次", laterMorning === "" && calls === 3, "calls=" + calls);
 for (const f of ["weather-seen.json", "weather-goodnight-seen.json"]) fs.rmSync(statePath(f), { force: true });
 const freshMidnight = new Date("2026-12-18T00:30:00+08:00").getTime();
 const freshLine = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: freshMidnight, fetchImpl: mock });
-ok("00:30 独立的晚安取今天，不取错明天", freshLine.includes("今天阴") && freshLine.includes("3.9~6.3°C") && !freshLine.includes("明天"), freshLine);
+ok("00:30 的晚安按 5 点日界取明天（当天白天），不取错后天", freshLine.includes("明天阴") && freshLine.includes("3.9~6.3°C") && !freshLine.includes("今天"), freshLine);
 mod.commitPendingSideEffects();
 ok("凌晨的晚安也记到前一夜 key", JSON.parse(fs.readFileSync(statePath("weather-goodnight-seen.json"), "utf8")).date === "2026-12-17");
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}

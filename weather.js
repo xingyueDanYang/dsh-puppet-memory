@@ -86,7 +86,7 @@ export function isGoodnightText(text) {
 
 export function isGoodnightTime(nowMs = Date.now()) {
   const h = new Date(nowMs).getHours();
-  return h >= 18 || h < 6;
+  return h >= 18 || h < 5;
 }
 
 async function getJson(url, timeoutMs, fetchImpl) {
@@ -136,7 +136,7 @@ export async function fetchOpenMeteoWeather(opt, { fetchImpl = fetch } = {}) {
     daily: { weatherCode: v("weather_code", 1), tempMax: v("temperature_2m_max", 1), tempMin: v("temperature_2m_min", 1), precipProb: v("precipitation_probability_max", 1) },
   });
   const afterMidnightLine = formatTomorrowWeatherLine({
-    name, source: "Open-Meteo", label: "今天",
+    name, source: "Open-Meteo", label: "明天",
     daily: { weatherCode: v("weather_code", 0), tempMax: v("temperature_2m_max", 0), tempMin: v("temperature_2m_min", 0), precipProb: v("precipitation_probability_max", 0) },
   });
   return { ok: true, source: "Open-Meteo", line, tomorrowLine, afterMidnightLine };
@@ -176,7 +176,7 @@ export async function fetchCmaWeather(opt, { fetchImpl = fetch } = {}) {
     daily: { weatherText: next.dayText || next.nightText || "", tempMax: numberOrNull(next.high), tempMin: numberOrNull(next.low), precipProb: null },
   }) : "";
   const afterMidnightLine = day ? formatTomorrowWeatherLine({
-    name: place, source: "中央气象台", label: "今天",
+    name: place, source: "中央气象台", label: "明天",
     daily: { weatherText: day.dayText || day.nightText || "", tempMax: numberOrNull(day.high), tempMin: numberOrNull(day.low), precipProb: null },
   }) : "";
   return { ok: true, source: "中央气象台", line, tomorrowLine, afterMidnightLine };

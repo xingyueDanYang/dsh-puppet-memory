@@ -29,7 +29,7 @@
 
 import { createHash, randomUUID } from "node:crypto";
 // v0.43（B-103）：时间词 → 日期窗口检索（「昨天/前几天」按天翻）
-import { parseDaySpans, buildDayBlock } from "./dayspan.js";
+import { parseDaySpans, buildDayBlock, effectiveDayStart, dayKey } from "./dayspan.js";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import os from "node:os";
@@ -3196,9 +3196,7 @@ async function buildWeatherInjection(cfg, { nowMs = Date.now(), fetchImpl = fetc
   const w = { ...WEATHER_DEFAULTS, ...((cfg && cfg.weather) || {}) };
   if (w.enabled !== true) return "";
   if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
-  const d = new Date(nowMs);
-  const pad = (n) => String(n).padStart(2, "0");
-  const today = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  const today = dayKey(effectiveDayStart(nowMs)); // 沿用木偶记忆的日界：凌晨 5 点前仍算前一天
   const seenPath = path.join(PATHS.stateDir, "weather-seen.json");
   try {
     const seen = readJson(seenPath, null);
@@ -3225,7 +3223,7 @@ async function buildWeatherInjection(cfg, { nowMs = Date.now(), fetchImpl = fetc
 
 /**
  * 晚上最后道别（晚安/明天见等）时，再补一行明日天气；每天只补一次。
- * 同一句只有用户真的说了道别才触发；傍晚 18:00–05:59 之外不触发。
+ * 同一句只有用户真的说了道别才触发；傍晚 18:00–04:59 之外不触发（凌晨 5 点才是新的一天）。
  */
 async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now(), fetchImpl = fetch } = {}) {
   const w = { ...WEATHER_DEFAULTS, ...((cfg && cfg.weather) || {}) };
@@ -3233,16 +3231,12 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
   if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
   if (!isGoodnightText(text) || !isGoodnightTime(nowMs)) return "";
   const d = new Date(nowMs);
-  const pad = (n) => String(n).padStart(2, "0");
-  const today = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
-  const afterMidnight = d.getHours() < 6;
-  const nd = new Date(nowMs);
-  if (afterMidnight) nd.setDate(nd.getDate() - 1);
-  const nightKey = nd.getFullYear() + "-" + pad(nd.getMonth() + 1) + "-" + pad(nd.getDate());
+  const today = dayKey(effectiveDayStart(nowMs)); // 5 点前仍算前一天，也用作这一夜的 key
+  const afterMidnight = d.getHours() < 5;
   const seenPath = path.join(PATHS.stateDir, "weather-goodnight-seen.json");
   try {
     const seen = readJson(seenPath, null);
-    if (seen && String(seen.date || "") === nightKey) return "";
+    if (seen && String(seen.date || "") === today) return "";
   } catch {}
   let result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: "" };
   try { result = await buildWeatherLine(w, { fetchImpl }); } catch (err) { result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: String((err && err.message) || err) }; }
@@ -3251,7 +3245,7 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
     diag("晚安天气跳过：" + (result.error || "没有对应的天气预报"));
     return "";
   }
-  deferSideEffect(() => safe("晚安天气标记", () => writeJson(seenPath, { date: nightKey, at: nowISO() })));
+  deferSideEffect(() => safe("晚安天气标记", () => writeJson(seenPath, { date: today, at: nowISO() })));
   deferSideEffect(() => {
     try {
       const morningPath = path.join(PATHS.stateDir, "weather-seen.json");
