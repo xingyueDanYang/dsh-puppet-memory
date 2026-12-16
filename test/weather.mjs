@@ -11,6 +11,7 @@ let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (extra ? "（" + extra + "）" : "")));
 const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "余姚", lat: 30.05, lon: 121.14944, timeoutMs: 2000 } };
 ok("WMO 码转中文", wm.weatherTextOf(3) === "阴" && wm.weatherTextOf(61) === "小雨");
+ok("空天气码不会误显示晴", wm.weatherTextOf(null) === "" && wm.weatherTextOf("") === "" && wm.weatherTextOf(undefined) === "");
 const fmt = wm.formatWeatherLine({ name: "余姚", source: "Open-Meteo", current: { temperature: 5.5, apparentTemperature: 2.2, weatherCode: 3, windSpeed: 10.7, windDirection: 300, humidity: 82 }, daily: { tempMax: 6.3, tempMin: 3.9, precipProb: 100 } });
 ok("格式含地点/来源/温度/降水", fmt.includes("今日天气（余姚，Open-Meteo）") && fmt.includes("阴") && fmt.includes("5.5°C") && fmt.includes("降水概率 100%") && fmt.includes("西北风 10.7 km/h"), fmt);
 const day1 = new Date("2026-12-16T09:00:00+08:00").getTime();
@@ -24,8 +25,12 @@ const disabled = await mod.buildWeatherInjection({ opening: { enabled: true }, w
 ok("weather.enabled=false 不调用网络", disabled === "" && calls === 0);
 const first = await mod.buildWeatherInjection(cfg, { nowMs: day1, fetchImpl: mockOpen });
 ok("首次注入含天气和来源", first.includes("今日天气（余姚，Open-Meteo）") && first.includes("阴") && first.includes("今天 3.9~6.3°C"), first);
+ok("未提交前不写 weather-seen（等注入门提交）", !fs.existsSync(path.join(TMP, "state", "weather-seen.json")));
+const beforeCommit = await mod.buildWeatherInjection(cfg, { nowMs: day1, fetchImpl: mockOpen });
+ok("未提交前同一天仍返回天气，不提前消费", beforeCommit === first && calls === 1, "calls=" + calls);
+mod.commitPendingSideEffects();
 const second = await mod.buildWeatherInjection(cfg, { nowMs: day1, fetchImpl: mockOpen });
-ok("同一天第二次不重复 / 不再请求", second === "" && calls === 1, "calls=" + calls + " second=" + second);
+ok("提交后同一天第二次不重复 / 不再请求", second === "" && calls === 1, "calls=" + calls + " second=" + second);
 const day2 = new Date("2026-12-17T09:00:00+08:00").getTime();
 let failCalls = 0;
 const mockCmaAfterFail = async (url) => {
@@ -37,6 +42,7 @@ const mockCmaAfterFail = async (url) => {
 };
 const fallback = await mod.buildWeatherInjection(cfg, { nowMs: day2, fetchImpl: mockCmaAfterFail });
 ok("Open-Meteo 失败时降级中央气象台", fallback.includes("中央气象台") && fallback.includes("小雨") && fallback.includes("西北风 4.3 km/h"), fallback);
+mod.commitPendingSideEffects();
 const day3 = new Date("2026-12-18T09:00:00+08:00").getTime();
 let failCount = 0;
 const mockAllFail = async (url) => { failCount += 1; throw new Error("down " + url); };

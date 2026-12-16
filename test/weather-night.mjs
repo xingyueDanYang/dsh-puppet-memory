@@ -1,4 +1,4 @@
-// 晚安天气：离线 mock，不访问真实网络、不写正式记忆
+// 晚安天气 / 跨零点 / 两阶段 seen：离线 mock，不访问真实网络、不写正式记忆
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -12,6 +12,7 @@ const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (
 const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "余姚", lat: 30.05, lon: 121.14944, timeoutMs: 2000 } };
 const night = new Date("2026-12-16T22:00:00+08:00").getTime();
 const afternoon = new Date("2026-12-16T15:00:00+08:00").getTime();
+const statePath = (name) => path.join(TMP, "state", name);
 ok("晚安/明天见/睡了都算道别", wm.isGoodnightText("晚安，明天见") && wm.isGoodnightText("我睡了") && wm.isGoodnightText("先睡了，拜拜"));
 ok("睡了吗/普通提问不误触发", !wm.isGoodnightText("睡了吗") && !wm.isGoodnightText("今天天气怎么样") && !wm.isGoodnightText("早上好"));
 ok("晚安只在晚间窗口触发", wm.isGoodnightTime(night) && !wm.isGoodnightTime(afternoon));
@@ -26,14 +27,33 @@ const mock = async (url) => {
 };
 const day = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安，明天见", nowMs: night, fetchImpl: mock });
 ok("晚安注入明日天气", day.includes("晚安天气（余姚，Open-Meteo）") && day.includes("明天毛毛雨") && day.includes("2.9~8.5°C") && day.includes("降水概率 25%"), day);
+ok("晚安 seen 也要等提交门才写", !fs.existsSync(statePath("weather-goodnight-seen.json")) && !fs.existsSync(statePath("weather-seen.json")));
+const pendingAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "明天见", nowMs: night, fetchImpl: mock });
+ok("未提交前不会提前吃掉这晚", pendingAgain === day, "calls=" + calls);
+mod.commitPendingSideEffects();
+ok("提交后晚安 seen 记本夜", JSON.parse(fs.readFileSync(statePath("weather-goodnight-seen.json"), "utf8")).date === "2026-12-16");
 const dayAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "明天见", nowMs: night, fetchImpl: mock });
-ok("同一晚只补一次", dayAgain === "" && calls === 1, "calls=" + calls + " got=" + dayAgain);
+ok("同一晚只补一次", dayAgain === "" && calls === 2, "calls=" + calls + " got=" + dayAgain);
 const off = await mod.buildGoodnightWeatherInjection({ ...cfg, weather: { ...cfg.weather, goodnight: false } }, { text: "晚安", nowMs: night, fetchImpl: mock });
-ok("weather.goodnight=false 可单独关", off === "" && calls === 1);
+ok("weather.goodnight=false 可单独关", off === "" && calls === 2);
 const daytime = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: afternoon, fetchImpl: mock });
-ok("白天不触发晚安天气", daytime === "" && calls === 1);
+ok("白天不触发晚安天气", daytime === "" && calls === 2);
 const morningSameDay = await mod.buildWeatherInjection(cfg, { nowMs: night, fetchImpl: mock });
-ok("说过晚安后同一天不再重复早间天气", morningSameDay === "" && calls === 1);
+ok("说过晚安后同一天不再重复早间天气", morningSameDay === "" && calls === 2);
+const afterMidnight = new Date("2026-12-17T00:30:00+08:00").getTime();
+const sameNightAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: afterMidnight, fetchImpl: mock });
+ok("跨零点 00:30 仍是同一晚，不重复道别天气", sameNightAgain === "" && calls === 2, "calls=" + calls);
+const afterMidnightWeather = await mod.buildWeatherInjection(cfg, { nowMs: afterMidnight, fetchImpl: mock });
+ok("跨零点后新一天首轮天气仍在（不被吞）", afterMidnightWeather.includes("今日天气") && afterMidnightWeather.includes("今天 3.9~6.3°C") && calls === 3, afterMidnightWeather + " calls=" + calls);
+mod.commitPendingSideEffects();
+const laterMorning = await mod.buildWeatherInjection(cfg, { nowMs: new Date("2026-12-17T09:00:00+08:00").getTime(), fetchImpl: mock });
+ok("新一天天气只出现一次", laterMorning === "" && calls === 3, "calls=" + calls);
+for (const f of ["weather-seen.json", "weather-goodnight-seen.json"]) fs.rmSync(statePath(f), { force: true });
+const freshMidnight = new Date("2026-12-18T00:30:00+08:00").getTime();
+const freshLine = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: freshMidnight, fetchImpl: mock });
+ok("00:30 独立的晚安取今天，不取错明天", freshLine.includes("今天阴") && freshLine.includes("3.9~6.3°C") && !freshLine.includes("明天"), freshLine);
+mod.commitPendingSideEffects();
+ok("凌晨的晚安也记到前一夜 key", JSON.parse(fs.readFileSync(statePath("weather-goodnight-seen.json"), "utf8")).date === "2026-12-17");
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 console.log(fails.length ? "✗ weather-night：" + fails.join("；") : "✓ weather-night：" + pass + " 项全部通过");
 if (fails.length) process.exit(1);

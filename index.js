@@ -3219,7 +3219,7 @@ async function buildWeatherInjection(cfg, { nowMs = Date.now(), fetchImpl = fetc
     if (!line) diag("天气获取失败：" + (result.error || "无结果"));
   }
   if (!line) return "";
-  safe("天气标记", () => writeJson(seenPath, { date: today, at: nowISO() }));
+  deferSideEffect(() => safe("天气标记", () => writeJson(seenPath, { date: today, at: nowISO() })));
   return line;
 }
 
@@ -3235,24 +3235,30 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
   const d = new Date(nowMs);
   const pad = (n) => String(n).padStart(2, "0");
   const today = d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
+  const afterMidnight = d.getHours() < 6;
+  const nd = new Date(nowMs);
+  if (afterMidnight) nd.setDate(nd.getDate() - 1);
+  const nightKey = nd.getFullYear() + "-" + pad(nd.getMonth() + 1) + "-" + pad(nd.getDate());
   const seenPath = path.join(PATHS.stateDir, "weather-goodnight-seen.json");
   try {
     const seen = readJson(seenPath, null);
-    if (seen && String(seen.date || "") === today) return "";
+    if (seen && String(seen.date || "") === nightKey) return "";
   } catch {}
-  let result = { ok: false, line: "", tomorrowLine: "", source: "", error: "" };
-  try { result = await buildWeatherLine(w, { fetchImpl }); } catch (err) { result = { ok: false, line: "", tomorrowLine: "", source: "", error: String((err && err.message) || err) }; }
-  const line = result.ok ? String(result.tomorrowLine || "") : "";
+  let result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: "" };
+  try { result = await buildWeatherLine(w, { fetchImpl }); } catch (err) { result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: String((err && err.message) || err) }; }
+  const line = result.ok ? String((afterMidnight ? result.afterMidnightLine : result.tomorrowLine) || "") : "";
   if (!line) {
-    diag("晚安天气跳过：" + (result.error || "没有明日天气预报"));
+    diag("晚安天气跳过：" + (result.error || "没有对应的天气预报"));
     return "";
   }
-  safe("晚安天气标记", () => writeJson(seenPath, { date: today, at: nowISO() }));
-  try {
-    const morningPath = path.join(PATHS.stateDir, "weather-seen.json");
-    const morning = readJson(morningPath, null);
-    if (!morning || morning.date !== today) writeJson(morningPath, { date: today, at: nowISO() });
-  } catch {}
+  deferSideEffect(() => safe("晚安天气标记", () => writeJson(seenPath, { date: nightKey, at: nowISO() })));
+  deferSideEffect(() => {
+    try {
+      const morningPath = path.join(PATHS.stateDir, "weather-seen.json");
+      const morning = readJson(morningPath, null);
+      if (!morning || morning.date !== today) writeJson(morningPath, { date: today, at: nowISO() });
+    } catch {}
+  });
   return line;
 }
 

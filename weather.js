@@ -14,6 +14,7 @@ export const WMO_TEXT = {
 };
 
 export function weatherTextOf(code) {
+  if (code === null || code === undefined || String(code).trim() === "") return "";
   const n = Number(code);
   return Number.isFinite(n) && WMO_TEXT[Math.trunc(n)] ? WMO_TEXT[Math.trunc(n)] : "";
 }
@@ -61,19 +62,19 @@ export function formatWeatherLine({ name, current, daily, source } = {}) {
 }
 
 
-export function formatTomorrowWeatherLine({ name, daily, source } = {}) {
+export function formatTomorrowWeatherLine({ name, daily, source, label = "明天" } = {}) {
   const place = String(name || "").trim();
   const parts = [];
   const text = daily && (daily.weatherText || weatherTextOf(daily.weatherCode));
-  if (text) parts.push("明天" + text);
+  if (text) parts.push(label + text);
   const lo = numberOrNull(daily && daily.tempMin);
   const hi = numberOrNull(daily && daily.tempMax);
   if (lo !== null && hi !== null) parts.push(lo + "~" + hi + "°C");
   const prob = numberOrNull(daily && daily.precipProb);
   if (prob !== null) parts.push("降水概率 " + prob + "%");
   if (!parts.length) return "";
-  const label = [place, source].filter(Boolean).join("，");
-  return "晚安天气" + (label ? "（" + label + "）" : "") + "：" + parts.join("，") + "。";
+  const placeLabel = [place, source].filter(Boolean).join("，");
+  return "晚安天气" + (placeLabel ? "（" + placeLabel + "）" : "") + "：" + parts.join("，") + "。";
 }
 
 // 用户当前这句是不是「要睡了/道别」的招呼。只在晚间窗口用它，避免白天随口说「明天见」也触发。
@@ -134,7 +135,11 @@ export async function fetchOpenMeteoWeather(opt, { fetchImpl = fetch } = {}) {
     name, source: "Open-Meteo",
     daily: { weatherCode: v("weather_code", 1), tempMax: v("temperature_2m_max", 1), tempMin: v("temperature_2m_min", 1), precipProb: v("precipitation_probability_max", 1) },
   });
-  return { ok: true, source: "Open-Meteo", line, tomorrowLine };
+  const afterMidnightLine = formatTomorrowWeatherLine({
+    name, source: "Open-Meteo", label: "今天",
+    daily: { weatherCode: v("weather_code", 0), tempMax: v("temperature_2m_max", 0), tempMin: v("temperature_2m_min", 0), precipProb: v("precipitation_probability_max", 0) },
+  });
+  return { ok: true, source: "Open-Meteo", line, tomorrowLine, afterMidnightLine };
 }
 
 export async function fetchCmaWeather(opt, { fetchImpl = fetch } = {}) {
@@ -170,7 +175,11 @@ export async function fetchCmaWeather(opt, { fetchImpl = fetch } = {}) {
     name: place, source: "中央气象台",
     daily: { weatherText: next.dayText || next.nightText || "", tempMax: numberOrNull(next.high), tempMin: numberOrNull(next.low), precipProb: null },
   }) : "";
-  return { ok: true, source: "中央气象台", line, tomorrowLine };
+  const afterMidnightLine = day ? formatTomorrowWeatherLine({
+    name: place, source: "中央气象台", label: "今天",
+    daily: { weatherText: day.dayText || day.nightText || "", tempMax: numberOrNull(day.high), tempMin: numberOrNull(day.low), precipProb: null },
+  }) : "";
+  return { ok: true, source: "中央气象台", line, tomorrowLine, afterMidnightLine };
 }
 
 export async function buildWeatherLine(opt, { fetchImpl = fetch } = {}) {
