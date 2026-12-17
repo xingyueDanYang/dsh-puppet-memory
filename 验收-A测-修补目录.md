@@ -262,5 +262,10 @@
 |---|---|---|---|---|---|
 | A-156 | 关系层已有独立展示窗口，名片多余：`memory_social kind=people` / 名片注入 / `people.js` / `social/people.jsonl` 仍在维护；5 条名片里大肥鱼、Ornn 各重复 2 条 | 〔接口〕〔默认〕 | 去重合并 3 条进 `relations.jsonl`（大肥鱼（二创角色）/ Ornn / 小狐狸）；删除 `kind=people`、people 专属 action/参数、`people.js`、`test/people.mjs`、名片注入、`memory_write` 的名片联动、`package.json` files 里的 `people.js`；文档/CHANGELOG 同步；`test/tool-contract.mjs`、`test/social-acceptance.mjs` 更新 | `node --check index.js`、`social.js`；`node --test test/tool-contract.mjs` 82；`node --test test/social-acceptance.mjs` 55；`node test-all.mjs` 139/140（session-pool-quality 夹具）；relations 150→153；people.jsonl 已备份并删活文件；重启后（2026-12-14 19:00 实测）`memory_social` 已无 people：调用 kind=people 返回「kind 必须是 person / group / circle 之一（收到：people）」；person/circle 正常；relations 153 条，含 3 条合并条目；关系窗口读 relations.jsonl | `git revert` 本次提交；恢复 `people.js`/`test/people.mjs`/`package.json`；用 `<本机备份目录>/<备份文件>` 覆盖回 `memory/social/people.jsonl`、`relations-before-people-merge-20261214.jsonl` 覆盖回 `behavior/relations.jsonl` |
 
+## 0.68.0（2026-12-17）：每日天气提醒（首轮 + 晚安）
 
-
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-158 | 开幕表每天第一次提醒没有天气；晚间道别也没有明日天气 | 〔接口〕〔默认〕 | 新增 `weather.js`：每天第一次会话首轮带今日天气；18:00–04:59 道别语补明日天气；`weather.enabled` 默认关，`weather.goodnight` 默认 true；Open-Meteo 主 / 中央气象台兜底；`save-weather` 设置页开关；seen 延到注入提交，日界 5 点；结果/失败有缓存 | `test/weather.mjs` 10 项、`test/weather-night.mjs` 18 项、`test/weather-gate.mjs` 7 项；`node test-all.mjs` 144/144 | `git revert` 0.68.0 的天气提交；默认关时不发请求；旧数据不迁移 |
+| A-159 | 发版前 `脱敏检查.mjs` 报 16 处：测试/说明文档写实了本机城市名、坐标、工作目录绝对路径 | 〔无〕 | 4 个测试与《全功能说明》的真实地名改「示例市」、坐标改 30.0/120.0、绝对路径改 `<你的工作目录>`；不改运行逻辑 | `node 脱敏检查.mjs` 通过（300 个文本文件，0 处）；相关测试与 `node test-all.mjs` 144/144 | 回退这几行；无数据影响 |
+| A-160 | 过时的《例句-大肥鱼说话.md》还在包 `files` 里（待办 #132eaa65） | 〔无〕 | 删除该文件并从 `package.json` 的 `files` 移除 | `git grep '例句-大肥鱼说话'` 无命中；`npm pack --dry-run` 文件列表无它；preflight 白名单无幽灵 | 从上一提交恢复该文件与 files 行 |

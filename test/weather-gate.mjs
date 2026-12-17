@@ -5,7 +5,7 @@ import path from "node:path";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-weather-gate-"));
 process.env.DSH_MEMORY_DIR = TMP;
 for (const d of ["behavior", "behavior/diary", "deep", "deep/workbook", "array", "state"]) fs.mkdirSync(path.join(TMP, d), { recursive: true });
-fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, inject: { mode: "every-step", maxChars: 3000 }, opening: { enabled: true, autoRecord: false }, weather: { enabled: true, name: "余姚", lat: 30.05, lon: 121.14944, timeoutMs: 2000 }, backup: { enabled: false } }), "utf8");
+fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, inject: { mode: "every-step", maxChars: 3000 }, opening: { enabled: true, autoRecord: false }, weather: { enabled: true, name: "示例市", lat: 30.0, lon: 120.0, timeoutMs: 2000 }, backup: { enabled: false } }), "utf8");
 const mod = await import(new URL("../index.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (extra ? "（" + extra + "）" : "")));
@@ -24,14 +24,14 @@ const ctx = { on(ev, fn) { if (!handlers.has(ev)) handlers.set(ev, []); handlers
 let applyErr = ""; try { mod.apply(ctx); } catch (err) { applyErr = err?.message || String(err); }
 ok("apply 不抛", !applyErr, applyErr);
 const raw = handlers.get("agent/pre-step")?.[0];
-const agent = { session: { header: { id: "weather-gate-s1", cwd: "D:/dshf/gz", origin: "web" }, snapshotEvents: () => [], events: [] }, ctx: { get: () => null } };
+const agent = { session: { header: { id: "weather-gate-s1", cwd: "<你的工作目录>", origin: "web" }, snapshotEvents: () => [], events: [] }, ctx: { get: () => null } };
 const message = (id, text) => ({ id, role: "user", content: [{ type: "text", text }] });
 const textOf = (d) => (d?.messages || []).map((m) => (Array.isArray(m.content) ? m.content.map((b) => b.text || "").join("") : String(m.content || ""))).join("\n");
 const realNow = Date.now;
 try {
   let now = new Date("2026-12-16T09:00:00+08:00").getTime(); Date.now = () => now;
   const d1 = await raw({ agent }, async () => ({ kind: "enter", messages: [message("g1", "早上好")] }));
-  ok("第 1 天首轮有天气", textOf(d1).includes("今日天气") && textOf(d1).includes("余姚"), textOf(d1).slice(0, 120));
+  ok("第 1 天首轮有天气", textOf(d1).includes("今日天气") && textOf(d1).includes("示例市"), textOf(d1).slice(0, 120));
   ok("第 1 天 seen 已提交", JSON.parse(fs.readFileSync(path.join(TMP, "state", "weather-seen.json"), "utf8")).date === "2026-12-16");
   now = new Date("2026-12-17T08:00:00+08:00").getTime();
   const dEmpty = await raw({ agent }, async () => ({ kind: "enter", messages: [] }));

@@ -9,11 +9,11 @@ const mod = await import(new URL("../index.js", import.meta.url).href);
 const wm = await import(new URL("../weather.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (extra ? "（" + extra + "）" : "")));
-const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "余姚", lat: 30.05, lon: 121.14944, timeoutMs: 2000 } };
+const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "示例市", lat: 30.0, lon: 120.0, timeoutMs: 2000 } };
 ok("WMO 码转中文", wm.weatherTextOf(3) === "阴" && wm.weatherTextOf(61) === "小雨");
 ok("空天气码不会误显示晴", wm.weatherTextOf(null) === "" && wm.weatherTextOf("") === "" && wm.weatherTextOf(undefined) === "");
-const fmt = wm.formatWeatherLine({ name: "余姚", source: "Open-Meteo", current: { temperature: 5.5, apparentTemperature: 2.2, weatherCode: 3, windSpeed: 10.7, windDirection: 300, humidity: 82 }, daily: { tempMax: 6.3, tempMin: 3.9, precipProb: 100 } });
-ok("格式含地点/来源/温度/降水", fmt.includes("今日天气（余姚，Open-Meteo）") && fmt.includes("阴") && fmt.includes("5.5°C") && fmt.includes("降水概率 100%") && fmt.includes("西北风 10.7 km/h"), fmt);
+const fmt = wm.formatWeatherLine({ name: "示例市", source: "Open-Meteo", current: { temperature: 5.5, apparentTemperature: 2.2, weatherCode: 3, windSpeed: 10.7, windDirection: 300, humidity: 82 }, daily: { tempMax: 6.3, tempMin: 3.9, precipProb: 100 } });
+ok("格式含地点/来源/温度/降水", fmt.includes("今日天气（示例市，Open-Meteo）") && fmt.includes("阴") && fmt.includes("5.5°C") && fmt.includes("降水概率 100%") && fmt.includes("西北风 10.7 km/h"), fmt);
 const day1 = new Date("2026-12-16T09:00:00+08:00").getTime();
 let calls = 0;
 const mockOpen = async (url) => {
@@ -24,7 +24,7 @@ const mockOpen = async (url) => {
 const disabled = await mod.buildWeatherInjection({ opening: { enabled: true }, weather: { enabled: false } }, { nowMs: day1, fetchImpl: mockOpen });
 ok("weather.enabled=false 不调用网络", disabled === "" && calls === 0);
 const first = await mod.buildWeatherInjection(cfg, { nowMs: day1, fetchImpl: mockOpen });
-ok("首次注入含天气和来源", first.includes("今日天气（余姚，Open-Meteo）") && first.includes("阴") && first.includes("今天 3.9~6.3°C"), first);
+ok("首次注入含天气和来源", first.includes("今日天气（示例市，Open-Meteo）") && first.includes("阴") && first.includes("今天 3.9~6.3°C"), first);
 ok("未提交前不写 weather-seen（等注入门提交）", !fs.existsSync(path.join(TMP, "state", "weather-seen.json")));
 const beforeCommit = await mod.buildWeatherInjection(cfg, { nowMs: day1, fetchImpl: mockOpen });
 ok("未提交前同一天仍返回天气，不提前消费", beforeCommit === first && calls === 1, "calls=" + calls);
@@ -36,8 +36,8 @@ let failCalls = 0;
 const mockCmaAfterFail = async (url) => {
   failCalls += 1;
   if (String(url).includes("api.open-meteo.com/v1/forecast")) throw new Error("om down");
-  if (String(url).includes("weather.cma.cn/api/autocomplete")) return { ok: true, status: 200, json: async () => ({ data: ["58468|余姚|Yuyao|中国"] }) };
-  if (String(url).includes("weather.cma.cn/api/weather/view")) return { ok: true, status: 200, json: async () => ({ data: { location: { name: "余姚" }, now: { temperature: 4, feelst: 2.3, windSpeed: 1.2, windDirection: "西北风", humidity: 95 }, daily: [{ dayText: "小雨", high: 4, low: 3 }] } }) };
+  if (String(url).includes("weather.cma.cn/api/autocomplete")) return { ok: true, status: 200, json: async () => ({ data: ["00000|示例市|Shili|中国"] }) };
+  if (String(url).includes("weather.cma.cn/api/weather/view")) return { ok: true, status: 200, json: async () => ({ data: { location: { name: "示例市" }, now: { temperature: 4, feelst: 2.3, windSpeed: 1.2, windDirection: "西北风", humidity: 95 }, daily: [{ dayText: "小雨", high: 4, low: 3 }] } }) };
   throw new Error("unexpected URL " + url);
 };
 const fallback = await mod.buildWeatherInjection(cfg, { nowMs: day2, fetchImpl: mockCmaAfterFail });

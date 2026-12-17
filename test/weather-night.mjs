@@ -9,7 +9,7 @@ const mod = await import(new URL("../index.js", import.meta.url).href);
 const wm = await import(new URL("../weather.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (extra ? "（" + extra + "）" : "")));
-const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "余姚", lat: 30.05, lon: 121.14944, timeoutMs: 2000 } };
+const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "示例市", lat: 30.0, lon: 120.0, timeoutMs: 2000 } };
 const night = new Date("2026-12-16T22:00:00+08:00").getTime();
 const afternoon = new Date("2026-12-16T15:00:00+08:00").getTime();
 const statePath = (name) => path.join(TMP, "state", name);
@@ -27,7 +27,7 @@ const mock = async (url) => {
   throw new Error("unexpected URL " + url);
 };
 const day = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安，明天见", nowMs: night, fetchImpl: mock });
-ok("晚安注入明日天气", day.includes("晚安天气（余姚，Open-Meteo）") && day.includes("明天毛毛雨") && day.includes("2.9~8.5°C") && day.includes("降水概率 25%"), day);
+ok("晚安注入明日天气", day.includes("晚安天气（示例市，Open-Meteo）") && day.includes("明天毛毛雨") && day.includes("2.9~8.5°C") && day.includes("降水概率 25%"), day);
 ok("晚安 seen 也要等提交门才写", !fs.existsSync(statePath("weather-goodnight-seen.json")) && !fs.existsSync(statePath("weather-seen.json")));
 const pendingAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "明天见", nowMs: night, fetchImpl: mock });
 ok("未提交前不会提前吃掉这晚", pendingAgain === day, "calls=" + calls);
