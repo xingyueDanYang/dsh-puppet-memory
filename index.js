@@ -12595,7 +12595,7 @@ function apply(ctx) {
   // ---- pre-step：注入行为记忆摘要 ----
   ctx.on(
     "agent/pre-step",
-    async ({ agent, signal, modelSelection }, next) => {
+    async ({ agent, signal, modelSelection, messages: incomingMessages }, next) => {
       const decision = await next();
       if (!decision || decision.kind !== "enter" || signal?.aborted) return decision;
       try {
@@ -12769,7 +12769,8 @@ function apply(ctx) {
           if (vcfg.enabled !== false && !visionTriggerSeen.has(vkey)) {
             visionTriggerSeen.add(vkey);
             const llmForVision = typeof ctx.get === "function" ? ctx.get("llm") : null;
-            visionTriggerText = await buildVisionTriggerText(decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: llmForVision });
+            // claimed 的原始消息在 payload.messages 里；decision.messages 末尾可能多一条 runtime-context。
+            visionTriggerText = await buildVisionTriggerText(incomingMessages || decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: llmForVision });
           }
         } catch (err) {
           diag(`视觉触发失败：${err?.message || err}`);

@@ -282,11 +282,13 @@
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
-| A-162 | 经验卡只有文字 triggers；只发图不带字时找不到该用的经验；纯图消息的 `lastUserText` 还会回落到上一条文字消息 | 〔数据〕〔接口〕〔默认〕 | pre-step 看最后一条用户消息的 image block；先 Windows OCR（`tools/win-ocr.ps1`），字够就去 `searchMemory` 的 experience 层；无字才 `ctx.llm.stream` 一次（40–120 字，160 tokens，15s）描述再搜；命中给候选块，无命中给带 `visual` 的候选/手动提示。经验卡新增 `visual`（≤120 字）；新增 `visionTrigger` 配置（默认开）。修 `lastUserText` 让纯图消息算新发言。只做图片，无视频/图像向量 | `node --check index.js`；`node test/vision-trigger.mjs` 18/18；`node test-all.mjs` 146/146；真实 Windows OCR 经 Node 读到一张中文截图的 395 字（zh-Hans-CN） | `git revert` 本次 0.70.0 提交；config 写 `visionTrigger.enabled:false` 即整层关；旧数据零迁移 |
+| A-162 | 经验卡只有文字 triggers；只发图不带字时找不到该用的经验；纯图消息的 `lastUserText` 还会回落到上一条文字消息 | 〔数据〕〔接口〕〔默认〕 | pre-step 看最后一条用户消息的 image block；先 Windows OCR（`tools/win-ocr.ps1`），字够就去 `searchMemory` 的 experience 层；无字才 `ctx.llm.stream` 一次（40–120 字，160 tokens，15s）描述再搜；命中给候选块，无命中给带 `visual` 的候选/手动提示。经验卡新增 `visual`（≤120 字）；新增 `visionTrigger` 配置（默认开）。修 `lastUserText` 让纯图消息算新发言。只做图片，无视频/图像向量 | `node --check index.js`；`node test/vision-trigger.mjs` 19/19；`node test-all.mjs` 146/146；真实 Windows OCR 经 Node 读到一张中文截图的 395 字（zh-Hans-CN） | `git revert` 本次 0.70.0 提交；config 写 `visionTrigger.enabled:false` 即整层关；旧数据零迁移 |
 
 
 ## 0.70.0 补（2026-12-18，真图验收）：ctx.llm 未注入
 
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
-| A-163 | 用户发来第一张测试截图时，diag 出现 `视觉触发失败：cannot get property "llm" without inject`，预想的视觉触发块没进上下文（其余注入正常） | 〔接口〕 | pre-step 里直接读 `ctx.llm` 触发了 Cordis 的未注入保护。改成 `ctx.get("llm")` 取得可选服务，不改 inject（没有 llm 也不可能发请求）；热载后 doctor 仍报 0.70.0。**待下一条带图新消息验证 pre-step 路径** | `node --check index.js`；`node test/vision-trigger.mjs` 18/18；`node test-all.mjs` 146/146；修后用同一张截图单独调 `buildVisionTriggerText`：OCR 读 41 个有效字、没有命中 → 正确落到【记忆·看图找经验】候选块 | `git revert` 该修复提交；`visionTrigger.enabled:false` 整层关 |
+| A-163 | 用户发来第一张测试截图时，diag 出现 `视觉触发失败：cannot get property "llm" without inject`，预想的视觉触发块没进上下文（其余注入正常） | 〔接口〕 | pre-step 里直接读 `ctx.llm` 触发了 Cordis 的未注入保护。改成 `ctx.get("llm")` 取得可选服务，不改 inject（没有 llm 也不可能发请求）；热载后 doctor 仍报 0.70.0。**待下一条带图新消息验证 pre-step 路径** | `node --check index.js`；`node test/vision-trigger.mjs` 19/19；`node test-all.mjs` 146/146；修后用同一张截图单独调 `buildVisionTriggerText`：OCR 读 41 个有效字、没有命中 → 正确落到【记忆·看图找经验】候选块 | `git revert` 该修复提交；`visionTrigger.enabled:false` 整层关 |
+
+| A-164 | 第二张真图仍没出视觉触发块，但这次没有 llm 报错。查代码：`decision.messages` 末尾被追加了 runtime-context 的 user 消息，`imageAttachmentsOfLastUser` 见到它没有图就立刻返回空，没再往前找；且拿的是 `decision.messages` 不是 payload 的 claimed 原始消息 | 〔接口〕 | `imageAttachmentsOfLastUser` 遇到无图 user 消息改为继续向前找，直到找到带 image block 的消息；pre-step 改为把 payload 的 `messages` 传给视觉触发（没有时回落 decision.messages）。加测试：末尾追加 runtime-context 仍能取到图片；`test/vision-trigger.mjs` 19/19 | `node --check`；`node test/vision-trigger.mjs` 19/19；`node test-all.mjs` 146/146；待下一张真图再验 pre-step | `git revert` 该修复提交；config `visionTrigger.enabled:false` 关层 |

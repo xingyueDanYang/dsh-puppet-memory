@@ -26,6 +26,7 @@ const msg = { id: "msg-image-1", role: "user", source: { kind: "user" }, content
   { type: "text", text: "看下这张图" },
 ] };
 ok("从用户消息取出图片引用", vt.imageAttachmentsOfLastUser([msg]).length === 1 && vt.imageAttachmentsOfLastUser([msg])[0].attachmentId === `sha256:${HEX}`);
+ok("末尾追加的 runtime-context 不会让图片被漏掉", vt.imageAttachmentsOfLastUser([msg, { role: "user", source: { kind: "runtime-context" }, content: [{ type: "text", text: "【记忆·当前状态】..." }] }]).length === 1);
 ok("没有图的普通消息不取", vt.imageAttachmentsOfLastUser([{ role: "user", content: [{ type: "text", text: "没图" }] }]).length === 0);
 ok("OCR 汉字夹空格被抹平", vt.normalizeVisionQuery("翻 译 工 具 7b 模 型") === "翻译工具 7b 模型");
 ok("有效字计数字母数字汉字", vt.meaningfulCharCount("翻 译 ！7b") === 4);

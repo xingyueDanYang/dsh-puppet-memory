@@ -30,7 +30,9 @@ export function imageAttachmentsOfLastUser(messages = []) {
       seen.add(id);
       out.push(b.attachment);
     }
-    return out;
+    if (out.length) return out;
+    // 这条 user 消息没有图（pre-step 末尾会被追加一条 runtime-context 的 user 消息）——继续往前找，
+    // 别把它误当成"最后一条真实用户消息"然后得出「这轮没图」。
   }
   return [];
 }
