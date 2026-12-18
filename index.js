@@ -6868,6 +6868,26 @@ export async function describeImageByModel(modelSelection, attachment, { llm = n
  * 0.70.0 视觉触发入口（纯异步，可由测试传 ocr/describe 假实现）。
  * 返回要拼进本步注入的一段文字；没有图 / 没有经验卡 / 无可用读图结果就返回 "".
  */
+/**
+ * 0.70.0 的保护：507 字 OCR 里只要碰到「12」「18」这种数字词，普通 searchMemory 也会给出命中。
+ * 不接受纯数字的词当作经验命中；要有至少 2 个非纯数字的共有词。
+ */
+function visionQueryOverlapCount(query, entry) {
+  try {
+    const qs = new Set(searchTokensOf(foldText(String(query || ""))));
+    const es = new Set(searchTokensOf(foldText(String(entry?.text || ""))));
+    let n = 0;
+    for (const t of qs) {
+      if (!es.has(t)) continue;
+      if (t.length < 2 || /^\d+$/.test(t)) continue;
+      n += 1;
+    }
+    return n;
+  } catch {
+    return 2; // 分词坏了不假装；让后面的原搜索规则接回。
+  }
+}
+
 export async function buildVisionTriggerText(messages, opts = {}) {
   const vc = visionTriggerConfigOf(opts.cfg);
   if (vc.enabled === false) return "";
@@ -6904,8 +6924,11 @@ export async function buildVisionTriggerText(messages, opts = {}) {
     }
     if (!query) { attempts.push({ i, how: "no-text" }); continue; }
     attempts.push({ i, how, chars: meaningfulCharCount(query) });
-    const res = String(searchMemory(query, { layer: "experience", limit: Math.max(1, Number(vc.maxHits) || 2) }) || "");
-    if (/#[0-9a-f]{8,}/.test(res)) hits.push({ i, how, res });
+    const res = String(searchMemory(query, { layer: "experience", limit: Math.max(1, Number(vc.maxHits) || 2), charFallback: false }) || "");
+    // 光靠 searchMemory 的 minScore 分不开：无关长截图可能拿「12 / 18」两个数字词撞上经验。这里要求 >=2 个非纯数字共有词。
+    const gotHashes = new Set([...res.matchAll(/#([0-9a-f]{16})/g)].map((m) => m[1]));
+    const sound = active.some((e) => gotHashes.has(String(e.hash || "")) && visionQueryOverlapCount(query, e) >= 2);
+    if (sound) hits.push({ i, how, res });
   }
   try {
     appendJsonl(path.join(PATHS.stateDir, "vision-trigger-log.jsonl"), { ts: nowISO(), session: String(opts.sessionId || ""), images: refs.length, attempts, hits: hits.map((h) => h.how) });
@@ -7048,7 +7071,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       const s = loadConfig().search || {};
       const rawLimit = Number(s.charFallbackLimit);
       const limit = Number.isFinite(rawLimit) ? Math.max(0, Math.min(8, rawLimit)) : 4;
-      return { on: s.charFallback === true && limit > 0, limit };
+      return { on: s.charFallback === true && limit > 0 && opts.charFallback !== false, limit };
     } catch {
       return { on: false, limit: 4 };
     }

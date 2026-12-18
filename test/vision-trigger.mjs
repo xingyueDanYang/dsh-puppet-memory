@@ -50,6 +50,8 @@ let out = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "s1", o
 ok("OCR 文本自动命中经验卡", out.includes("【记忆·图触发（自动检索）】") && out.includes(hash), out.slice(0, 200));
 ok("OCR 命中时不走画面描述", descCalls === 0, String(descCalls));
 
+let outBad = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "s1", ocr: async () => ({ ok: true, text: "昨天的截图 12 18 仅日期数字的重合也算命中吗", language: "zh-Hans-CN" }), describe: async () => ({ ok: true, text: "一只橘猫趴在窗台上睡觉" }) });
+ok("只有数字词重合不算命中", outBad.includes("【记忆·看图找经验】") && !outBad.includes("【记忆·图触发（自动检索）】"), outBad.slice(0, 160));
 let out2 = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "s1", ocr: async () => ({ ok: true, text: "", language: "zh-Hans-CN" }), describe: async () => ({ ok: true, text: "一张聊天截图，有人说用 Qwen 7B 本地模型翻译了一整本书" }) });
 ok("无字图用画面描述后命中", out2.includes("画面描述") && out2.includes(hash), out2.slice(0, 200));
 
