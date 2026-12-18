@@ -12768,7 +12768,8 @@ function apply(ctx) {
           const vkey = sessionId + "\u0000" + String(lastUserText(decision.messages || []).key || "");
           if (vcfg.enabled !== false && !visionTriggerSeen.has(vkey)) {
             visionTriggerSeen.add(vkey);
-            visionTriggerText = await buildVisionTriggerText(decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: ctx.llm });
+            const llmForVision = typeof ctx.get === "function" ? ctx.get("llm") : null;
+            visionTriggerText = await buildVisionTriggerText(decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: llmForVision });
           }
         } catch (err) {
           diag(`视觉触发失败：${err?.message || err}`);
