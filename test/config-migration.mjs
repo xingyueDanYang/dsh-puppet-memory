@@ -18,6 +18,21 @@ ok("显式设过的不动", c.diary.fullText === false && Number(c.diary.maxChar
 writeCfg({ enabled: true, diary: { fullText: true, maxChars: 0 } });
 c = mod.loadConfig();
 ok("0 不截断保留", c.diary.fullText === true && Number(c.diary.maxChars) === 0);
+
+// 0.71.2：0.71.1 的自我卡 400→3000 也要给旧配置一次性迁移
+writeCfg({ enabled: true });
+c = mod.loadConfig();
+ok("新装默认 self 3000", Number(c.self.inject.maxChars) === 3000, JSON.stringify(c.self.inject));
+writeCfg({ enabled: true, self: { inject: { maxChars: 400 } } });
+c = mod.loadConfig();
+ok("旧默认 400 迁到 3000", Number(c.self.inject.maxChars) === 3000, JSON.stringify(c.self.inject));
+ok("self 迁移标记", c.self.inject.maxCharsMigrated === true);
+writeCfg({ enabled: true, self: { inject: { maxChars: 400, maxCharsMigrated: true } } });
+c = mod.loadConfig();
+ok("迁过以后用户再设 400 不动", Number(c.self.inject.maxChars) === 400, JSON.stringify(c.self.inject));
+writeCfg({ enabled: true, self: { inject: { maxChars: 1200 } } });
+c = mod.loadConfig();
+ok("用户显式设的 1200 不动", Number(c.self.inject.maxChars) === 1200, JSON.stringify(c.self.inject));
 console.log((fails.length ? "✗ " : "✓ ") + `config-migration: ${pass} 通过，${fails.length} 失败`);
 for (const f of fails) console.log("  ✗ " + f);
 if (fails.length) process.exit(1);

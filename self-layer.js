@@ -23,7 +23,7 @@ export const SELF_KINDS = ["style", "habit", "fact", "lesson", "state", "other",
 
 export const selfDefaults = {
   enabled: true,
-  inject: { enabled: true, maxChars: 400 },
+  inject: { enabled: true, maxChars: 3000 },
   audit: { enabled: true, everyN: 4, fixPerTurn: 2 },
 };
 
@@ -268,14 +268,22 @@ export function createSelfLayer({ memDir, log = () => {} }) {
     const rows = entries().filter((e) => !e.voided && (!wantKinds || wantKinds.has(e.kind)));
     if (!rows.length) return "";
     rows.sort((a, b) => (b.importance - a.importance) || String(b.updated).localeCompare(String(a.updated)));
+    const limit = Math.max(80, Number(maxChars) || 3000);
+    const lines = rows.map((e) => `- 〔${e.kind}〕${e.text}`);
     const out = [];
     let used = 0;
-    const limit = Math.max(80, Number(maxChars) || 3000);
-    for (const e of rows) {
-      const line = `- 〔${e.kind}〕${e.text}`;
-      if (used + line.length + 1 > limit) break;
+    for (const line of lines) {
+      const add = line.length + (out.length ? 1 : 0);
+      // 2026-12-18：单条超长不能 break 掉整张卡——跳过它，后面放得下的条照常显示。
+      if (used + add > limit) continue;
       out.push(line);
-      used += line.length + 1;
+      used += add;
+    }
+    // 所有条目都长过预算时：至少把第一条截到预算内，别只剩「另有 N 条」。
+    if (!out.length) {
+      const cut = lines[0].slice(0, Math.max(1, limit - 1)).trimEnd() + "…";
+      out.push(cut);
+      used = cut.length;
     }
     const hidden = rows.length - out.length;
     return out.join("\n") + (hidden > 0 ? `\n（另有 ${hidden} 条，用 memory_self action=list 看）` : "");

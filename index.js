@@ -1284,6 +1284,12 @@ function loadConfig() {
   merged.self = { ...defaultConfig().self, ...(cfg.self || {}) };
   merged.self.inject = { ...defaultConfig().self.inject, ...((cfg.self && cfg.self.inject) || {}) };
   merged.self.audit = { ...defaultConfig().self.audit, ...((cfg.self && cfg.self.audit) || {}) };
+  // 2026-12-18（0.71.2）：0.71.1 把自我卡显示默认 400→3000，但旧 config 里落盘的 400 会盖掉新默认。
+  // 照 diary 的一次性迁移：只迁“旧默认 400”，迁过以后用户自己再设 400 就不再动。
+  if (cfg.self && cfg.self.inject && Number(cfg.self.inject.maxChars) === 400 && cfg.self.inject.maxCharsMigrated !== true) {
+    merged.self.inject.maxChars = 3000;
+    merged.self.inject.maxCharsMigrated = true;
+  }
   merged.backup = { ...defaultConfig().backup, ...(cfg.backup || {}) };
   merged.backup.cloud = { ...defaultConfig().backup.cloud, ...((cfg.backup && cfg.backup.cloud) || {}) };
   merged.backup.work = { ...defaultConfig().backup.work, ...((cfg.backup && cfg.backup.work) || {}) };
@@ -13468,6 +13474,7 @@ function apply(ctx) {
         const dailyRecallMessage = dailyRecallText ? injectionMessage(dailyRecallText) : null;
         // v0.41（B-101）自我层：独立预算，不跟核心卡抢；审计按节奏走（有排队先补，没排队等够 N 段再查）
         let selfText = "";
+        let selfWanted = false; // 2026-12-18：用户背景跟“这轮该不该发自我卡”走，不跟“有没有经历内容”走
         try {
           const sc = cfg.self || {};
           const injectOn = sc.enabled !== false && !(sc.inject && sc.inject.enabled === false);
@@ -13501,6 +13508,7 @@ function apply(ctx) {
               sameTurnDone: selfSameTurn,
               changed: selfChanged,
             });
+            selfWanted = wantSelf;
             selfText = wantSelf ? selfFull : "";
             if (wantSelf) {
               // 2026-12-05 丹阳：人设全文只作参照，连指针也不注入——注入里没有的内容就不会被提起。
@@ -13519,7 +13527,8 @@ function apply(ctx) {
         // 展示段 ≤1000 字进上下文，全文段留在文件里按需翻（别整篇灌）。
         let userBgText = "";
         try {
-          if (selfText) userBgText = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
+          // 0.71.2 修：没有 experience 时 selfText 为空，但用户背景该照发（触发看 selfWanted，不看内容）。
+          if (selfWanted) userBgText = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
         } catch (err) {
           diag(`用户背景注入失败：${err?.message || err}`);
         }

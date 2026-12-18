@@ -121,6 +121,17 @@ try {
   const bad = eng3.repairOne(eng3.audit().issues[0]?.id || "x");
   ok("镜像没有时如实报修不了", bad.ok === false, JSON.stringify(bad));
 
+
+  // ---- 0.71.2：超长 experience 不能把整张卡饿空 ----
+  const TMPL = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-selflong-"));
+  for (const d of ["behavior", "behavior/archive", "state"]) fs.mkdirSync(path.join(TMPL, d), { recursive: true });
+  const engL = createSelfLayer({ memDir: TMPL });
+  engL.write({ kind: "experience", text: "很长".repeat(2000), importance: 3 });
+  const injLong = engL.injectText(300, { kinds: ["experience"] });
+  ok("一条超长 experience 截到预算内、不空白", injLong.startsWith("- 〔experience〕") && injLong.endsWith("…") && injLong.length <= 300, String(injLong.length));
+  engL.write({ kind: "experience", text: "短经历：今天也干了活", importance: 2 });
+  const injLongNext = engL.injectText(300, { kinds: ["experience"] });
+  ok("超长条目被跳过，后面短条仍能显示", injLongNext.includes("短经历：今天也干了活") && injLongNext.includes("另有 1 条"), injLongNext.slice(0, 200));
   // ---- 种类表 ----
   ok("kind 表包含七类（state + experience）", SELF_KINDS.length === 7 && SELF_KINDS.includes("style") && SELF_KINDS.includes("habit") && SELF_KINDS.includes("state") && SELF_KINDS.includes("experience"));
 } catch (err) {
