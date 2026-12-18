@@ -187,6 +187,8 @@ const PATHS = {
   diaryDir: path.join(MEM_DIR, "behavior", "diary"),
   deep: path.join(MEM_DIR, "deep"),
   sayings: path.join(MEM_DIR, "deep", "sayings.jsonl"),
+  // 0.69.0：经验卡（情境→判断→依据→边界），单独一层，走 memory_read/memory_write，不新开工具。
+  experiences: path.join(MEM_DIR, "deep", "experiences.jsonl"),
   // v0.40（B-99）：开幕表——特殊日子（生日/纪念日），每天第一次打开读一次
   opening: path.join(MEM_DIR, "deep", "opening-table.jsonl"),
   openingLunarMap: path.join(MEM_DIR, "deep", "opening-lunar-map.json"),
@@ -2433,6 +2435,16 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     for (const e of tailJsonl(PATHS.user, 200)) {
       if (!e || e.voided) continue;
       pushHit("user", e.keyword, e);
+    }
+    // 0.69.0：经验卡凭 triggers 在相关话头自动冒出来（只给判断的要点，全文用 hash 走 memory_read）。
+    for (const e of tailJsonl(PATHS.experiences, 200)) {
+      if (!e || e.voided) continue;
+      const keys = (Array.isArray(e.triggers) ? e.triggers : []).map((x) => String(x || "").trim()).filter((x) => x.length >= 2);
+      let hitKey = "";
+      for (const k of keys) {
+        if (keyStemsOf(k).some((s) => text.includes(s.toLowerCase()))) { hitKey = k; break; }
+      }
+      if (hitKey) pushHit("experience", hitKey, e, { forceStrong: true });
     }
     // 2026-12-11 丹阳：整个笔记文件不进「顺手取回」——笔记一般要看全文，
     // 强弱提示只给半截反而还得自己再翻一遍。笔记仍可 memory_read 取。
@@ -5683,15 +5695,17 @@ function searchTargets(layer) {
   // 2026-12-06（R3 修复）：记录册也在 deep 下，但原来不在检索目标里——它的 hash 取不回来。
   // 2026-12-06：钩子注册表也在 deep 下——memory_read 才能按 kind=hook 找到它。
   const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, PATHS.records, PATHS.hooks, ...dirJsonl(PATHS.treeDir)];
+  const experienceFiles = [PATHS.experiences];
   const array = [...arrayIndexFiles(), PATHS.sessionsIndex];
   if (layer === "behavior") return behavior;
   // 2026-11-20：diary 层只给真日记；对话流水（turn）在扫描循环里被 diaryOnly 排掉
   if (layer === "diary") return [...dirJsonl(PATHS.diaryDir)];
   if (layer === "deep") return deep;
+  if (layer === "experience") return experienceFiles;
   if (layer === "array") return array;
   if (layer === "user") return [PATHS.user];
   if (layer === "memo") return [PATHS.memo];
-  return [...behavior, ...deep, ...array, PATHS.user, PATHS.memo];
+  return [...behavior, ...deep, ...experienceFiles, ...array, PATHS.user, PATHS.memo];
 }
 
 // 列出自动摘要条目（v0.16 面板用）。按时间倒序，正文截断到 400 字，避免面板一次塞太多。
@@ -6139,6 +6153,11 @@ function searchTokensOf(text) {
 function searchableTextOf(entry, line) {
   if (!entry) return String(line || ""); // persona.md 这类非 JSON 行
   const parts = [entry.keyword, entry.meaning, entry.text, entry.note, entry.brief, entry.user, entry.assistant, entry.summary];
+  // 0.69.0：经验卡的判断与依据也要能被检索，不只查那段拼好的 text。
+  if (entry.kind === "experience") {
+    parts.push(entry.situation, entry.judgment, entry.basis, entry.boundary);
+    if (Array.isArray(entry.triggers)) parts.push(entry.triggers.join(" "));
+  }
   if (Array.isArray(entry.tags)) parts.push(entry.tags.join(" "));
   return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 800);
 }
@@ -6596,7 +6615,7 @@ function conflictLayer() {
   return conflictSingleton;
 }
 
-const SEARCH_LAYERS = ["behavior", "diary", "deep", "array", "user", "memo", "raw"];
+const SEARCH_LAYERS = ["behavior", "diary", "deep", "experience", "array", "user", "memo", "raw"];
 const SEARCH_STATUS = ["done", "failed", "heard"];
 
 /** ISO 时间 → 本机时区的 YYYY-MM-DD（显示失效日期用；直接切 ISO 会在 +08 上少一天） */
@@ -9020,6 +9039,14 @@ function buildStats() {
     /* 水位统计失败不影响其它统计 */
   }
 
+  try {
+    const exp = readJsonl(PATHS.experiences).filter((r) => r && r.kind === "experience");
+    const confirmed = exp.filter((r) => r.maturity === "confirmed").length;
+    fileStats.push(`经验卡：${exp.length} 张（已验证 ${confirmed} / 候选 ${exp.length - confirmed}）`);
+  } catch {
+    /* 经验卡统计失败不影响其它统计 */
+  }
+
   const cfg = loadConfig();
   const state = loadState();
   return [
@@ -10489,6 +10516,101 @@ function writeMemoryCore(args) {
     if (untilISO) entry.until = untilISO;
     return entry;
   };
+
+  if (layer === "experience") {
+    const cleanLine = (v) => String(v ?? "").replace(/\s+/g, " ").trim();
+    const charLen = (s) => [...s].length;
+    const rows = readJsonl(PATHS.experiences);
+    const hashIn = String(args.hash || "").trim().toLowerCase();
+    let at = -1;
+    if (hashIn) {
+      if (hashIn.length < 8) return "改经验卡要给至少 8 位 hash。";
+      const hits = rows.map((row, index) => ({ row, index })).filter((x) => String(x.row?.hash || "").toLowerCase().startsWith(hashIn));
+      if (hits.length !== 1) return hits.length ? `hash 太短，匹配到 ${hits.length} 张经验卡，请多给几位。` : `没找到经验卡 #${hashIn}。`;
+      at = hits[0].index;
+    }
+    const old = at >= 0 ? rows[at] : {};
+    const pick = (key) => cleanLine(args[key] === undefined ? old[key] : args[key]);
+    const situation = pick("situation");
+    const judgment = pick("judgment");
+    const basis = pick("basis");
+    const boundary = pick("boundary");
+    if (!situation || !judgment) return "experience 需要 situation（什么情境下适用）和 judgment（下次怎么判断/怎么做）。";
+    const limits = { situation: 80, judgment: 140, basis: 200, boundary: 100 };
+    const values = { situation, judgment, basis, boundary };
+    for (const key of Object.keys(limits)) {
+      if (charLen(values[key]) > limits[key]) {
+        return `experience 的 ${key} 太长（${charLen(values[key])} / ${limits[key]} 字）。留短句，细节写进 basis 并用 #hash 指回原文。`;
+      }
+    }
+    const rawTriggers = args.triggers === undefined ? old.triggers : args.triggers;
+    const triggerList = Array.isArray(rawTriggers) ? rawTriggers : String(rawTriggers || "").split(/[，,、;；\n]+/);
+    const triggers = [];
+    for (const item of triggerList) {
+      const v = cleanLine(item);
+      if (!v) continue;
+      if (charLen(v) > 24) return `experience 的 triggers 每个最多 24 字：「${v}」太长。`;
+      if (!triggers.includes(v)) triggers.push(v);
+    }
+    if (triggers.length > 6) return "experience 的 triggers 最多 6 个。";
+    const matMap = { candidate: "candidate", "候选": "candidate", confirmed: "confirmed", "确认": "confirmed", "已验证": "confirmed" };
+    const matRaw = args.maturity === undefined ? cleanLine(old.maturity || "candidate") : cleanLine(args.maturity);
+    const maturity = matMap[matRaw] || matMap[matRaw.toLowerCase()];
+    if (!maturity) return "maturity 只能是 candidate（候选）或 confirmed（已验证）。";
+    const { tags, note: tagsNote } = checkedTags(args.tags === undefined ? old.tags : args.tags);
+    const rawSup = args.supersedes === undefined ? old.supersedes : args.supersedes;
+    const supList = Array.isArray(rawSup) ? rawSup : String(rawSup || "").split(/[,，\s]+/).filter(Boolean);
+    const supersedes = [];
+    for (const token of supList) {
+      const t = String(token || "").trim().toLowerCase();
+      if (!t) continue;
+      if (t.length < 8) return `supersedes 里的 ${t} 太短，至少 8 位 hash。`;
+      const hits = rows.filter((r) => String(r?.hash || "").toLowerCase().startsWith(t));
+      if (hits.length !== 1) return hits.length ? `supersedes 的 hash 太短，匹配到 ${hits.length} 张经验卡。` : `supersedes 找不到经验卡 #${t}。`;
+      if (at >= 0 && hits[0] === old) continue;
+      if (!supersedes.includes(String(hits[0].hash))) supersedes.push(String(hits[0].hash));
+    }
+    const stateNow = args.state === undefined ? old.state || "" : stateOf(args.state);
+    const proofNow = cleanLine(args.proof === undefined ? old.proof : args.proof);
+    const sourceNow = cleanLine(args.source === undefined ? old.source : args.source);
+    const text = [
+      `经验（${maturity === "confirmed" ? "已验证" : "候选"}）`,
+      `情境：${situation}`,
+      `判断：${judgment}`,
+      ...(basis ? [`依据：${basis}`] : []),
+      ...(boundary ? [`边界：${boundary}`] : []),
+      ...(triggers.length ? [`触发：${triggers.join("；")}`] : []),
+    ].join("｜");
+    if (charLen(text) > 500) return `experience 全文 ${charLen(text)} 字，超过 500 字上限；删短一点，细节写进 basis 里的 #hash。`;
+    const sig = sha1([situation, judgment, basis, boundary, triggers.join("|")].join("|")).slice(0, 16);
+    if (at < 0 && rows.some((r) => String(r?.hash || "") === sig || r?.text === text)) {
+      const hit = rows.find((r) => String(r?.hash || "") === sig || r?.text === text);
+      return `已有同内容经验卡 #${String(hit?.hash || "").slice(0, 16)}，未重复写入。`;
+    }
+    const entry = {
+      kind: "experience",
+      ts: old.ts || ts,
+      hash: old.hash || sig,
+      situation,
+      judgment,
+      ...(basis ? { basis } : {}),
+      ...(boundary ? { boundary } : {}),
+      ...(triggers.length ? { triggers } : {}),
+      maturity,
+      text,
+      brief: judgment,
+    };
+    if (stateNow) entry.state = stateNow;
+    if (proofNow) entry.proof = clip(proofNow, 160);
+    if (sourceNow) entry.source = sourceNow;
+    if (sourceKind) entry.source_kind = sourceKind;
+    if (tags.length) entry.tags = tags;
+    if (supersedes.length) entry.supersedes = supersedes;
+    if (at >= 0) { entry.updatedAt = ts; rows[at] = entry; writeJsonl(PATHS.experiences, rows); }
+    else appendJsonl(PATHS.experiences, entry);
+    const matLabel = maturity === "confirmed" ? "已验证" : "候选";
+    return `${at >= 0 ? "已更新" : "已写入"}经验卡（${matLabel}）${statePrefixOf(entry)}：${situation} → ${judgment}（hash ${entry.hash}）${tagsNote}。用 memory_read mode=search layer=experience 取。`;
+  }
 
   if (layer === "relation") {
     const keyword = String(args.keyword || "").trim();
@@ -13455,13 +13577,13 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "写长期记忆。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。",
+        "写长期记忆。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法），先候选，验证过才 maturity=confirmed。",
       parameters: {
         type: "object",
         properties: {
-          layer: { type: "string", enum: ["relation", "user", "memo", "note", "saying", "persona", "diary"], description: "记忆层（除 knowledge 必填；worklog 仍需）：relation 人/关系（每轮注入）/ user 档案 / note 笔记 / memo 便签 / saying 梗口头禅 / persona 人设 / diary 日记" },
+          layer: { type: "string", enum: ["relation", "user", "memo", "note", "saying", "persona", "diary", "experience"], description: "记忆层（除 knowledge 必填；worklog 仍需）：relation 人/关系（每轮注入）/ user 档案 / note 笔记 / memo 便签 / saying 梗口头禅 / persona 人设 / diary 日记 / experience 经验卡（情境→判断→依据→边界）" },
           text: { type: "string", description: "note/diary/persona/user/memo 正文" },
-          hash: { type: "string", description: "改笔记：目标笔记 hash（≥8 位），原地改不新增" },
+          hash: { type: "string", description: "改笔记/经验卡：目标 hash（≥8 位），原地改不新增" },
           conflict: { type: "string", enum: ["改", "取代", "保留"], description: "同 keyword 值不同先拒写并报冲突；确认后重传：改=覆盖不留旧版 / 取代=旧值记入 supersedes 可追溯 / 保留=不动旧值" },
           invalidFrom: { type: "string", description: "取代：旧值从哪天起不算数（YYYY-MM-DD 或带时区 ISO）；不给按登记当天并标 defaulted；相对日期自己换算" },
           changeKind: { type: "string", enum: ["改口", "推迟", "取消", "翻篇"], description: "取代：变更类型（记入 changeKind）" },
@@ -13518,6 +13640,13 @@ function apply(ctx) {
             type: "string",
             description: "到期日 YYYY-MM-DD；过期算「已结束：到期」并提醒一次",
           },
+          situation: { type: "string", description: "experience：什么情境下适用（≤80 字），一句话" },
+          judgment: { type: "string", description: "experience：下次怎么判断 / 做什么（≤140 字）；写判断句，不写流水账" },
+          basis: { type: "string", description: "experience：依据哪次经历/结果（≤200 字）；用 #hash 或 session=… 指回原文" },
+          boundary: { type: "string", description: "experience：什么时候不适用（≤100 字）" },
+          triggers: { type: "array", items: { type: "string" }, description: "experience：以后可能触发的说法（≤6 个，每个≤24 字）" },
+          maturity: { type: "string", enum: ["candidate", "confirmed"], description: "experience：candidate 候选（默认）/ confirmed 经验证" },
+          supersedes: { type: "array", items: { type: "string" }, description: "experience：被新证据推翻的旧经验 hash（8 位起；旧卡将标已结束）" },
           cue: {
             type: "object",
             properties: {
@@ -15057,13 +15186,13 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；locate 按 hash/keyword/ref 定位原文，返回文件:行号+完整 JSONL 行；pickup 原样读回核心卡+自我层+最近日记；recall 读归档会话。",
+        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；locate 按 hash/keyword/ref 定位原文，返回文件:行号+完整 JSONL 行；pickup 原样读回核心卡+自我层+最近日记；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
           mode: { type: "string", enum: ["search", "locate", "pickup", "recall"], description: "必填：search 检索 / locate 定位 / pickup 读回 / recall 归档" },
           query: { type: "string", description: "search：检索词（分词取交集，无果退部分命中）；recall：过滤关键词，可空" },
-          layer: { type: "string", enum: ["behavior", "diary", "deep", "array", "user", "memo", "all"], description: "search：层，默认 all，可逗号多选；diary=仅真日记（不含 turn）；locate：层，默认 all" },
+          layer: { type: "string", enum: ["behavior", "diary", "deep", "experience", "array", "user", "memo", "all"], description: "search：层，默认 all，可逗号多选；diary=仅真日记（不含 turn）；experience=经验卡；locate：层，默认 all" },
           layers: { type: "array", items: { type: "string" }, description: "search：多层数组（可含 raw/records）；与 layer 同给时优先" },
           since: { type: "string", description: "search：此时间之后，YYYY-MM-DD（本机 00:00 起）或带时区 ISO" },
           until: { type: "string", description: "search：此时间之前，YYYY-MM-DD（含 23:59:59）或带时区 ISO" },

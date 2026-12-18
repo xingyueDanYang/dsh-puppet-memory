@@ -269,3 +269,10 @@
 | A-158 | 开幕表每天第一次提醒没有天气；晚间道别也没有明日天气 | 〔接口〕〔默认〕 | 新增 `weather.js`：每天第一次会话首轮带今日天气；18:00–04:59 道别语补明日天气；`weather.enabled` 默认关，`weather.goodnight` 默认 true；Open-Meteo 主 / 中央气象台兜底；`save-weather` 设置页开关；seen 延到注入提交，日界 5 点；结果/失败有缓存 | `test/weather.mjs` 10 项、`test/weather-night.mjs` 18 项、`test/weather-gate.mjs` 7 项；`node test-all.mjs` 144/144 | `git revert` 0.68.0 的天气提交；默认关时不发请求；旧数据不迁移 |
 | A-159 | 发版前 `脱敏检查.mjs` 报 16 处：测试/说明文档写实了本机城市名、坐标、工作目录绝对路径 | 〔无〕 | 4 个测试与《全功能说明》的真实地名改「示例市」、坐标改 30.0/120.0、绝对路径改 `<你的工作目录>`；不改运行逻辑 | `node 脱敏检查.mjs` 通过（300 个文本文件，0 处）；相关测试与 `node test-all.mjs` 144/144 | 回退这几行；无数据影响 |
 | A-160 | 过时的《例句-大肥鱼说话.md》还在包 `files` 里（待办 #132eaa65） | 〔无〕 | 删除该文件并从 `package.json` 的 `files` 移除 | `git grep '例句-大肥鱼说话'` 无命中；`npm pack --dry-run` 文件列表无它；preflight 白名单无幽灵 | 从上一提交恢复该文件与 files 行 |
+
+
+## 0.69.0（2026-12-18）：经验层——把「情境→判断→依据→边界」写成小卡
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-161 | 2026-12-18 丹阳：木偶记忆缺「记忆的积存」，没法把长时间里的意图和选择灵活取用、增加判断力。查到的经验记忆/前瞻记忆路线（Decision Context、ACE、T-Mem 等）只有研究，本机没有对应的读写层 | 〔数据〕〔接口〕〔默认〕 | 新增 `deep/experiences.jsonl`（v2 `facts/experiences.jsonl`），`memory_write layer=experience` 写四格 + triggers/maturity/state/proof/supersedes，`memory_read layer=experience`（及 all / kind=experience）查；按 hash 原地改；旧卡可被 supersede；`buildRecallInjection` 按 triggers 进「顺手取回」；`memory_admin status` 报数量；加 `docs/经验层.md`。不增工具、不改旧数据、不自动提炼、不常驻注入 | `node test/experience.mjs` 31/31（写入/校验/检索/自动取回/改卡/取代/v2 布局）；`node test-all.mjs` 145/145；重启后 `memory_admin action=status` 能看到「经验卡：0 张」 | `git revert` 本次 0.69.0 提交；恢复 profile 副本的改前备份；新层不存在时旧数据照常 |
