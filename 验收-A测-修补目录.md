@@ -276,3 +276,10 @@
 | # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
 |---|---|---|---|---|---|
 | A-161 | 2026-12-18 丹阳：木偶记忆缺「记忆的积存」，没法把长时间里的意图和选择灵活取用、增加判断力。查到的经验记忆/前瞻记忆路线（Decision Context、ACE、T-Mem 等）只有研究，本机没有对应的读写层 | 〔数据〕〔接口〕〔默认〕 | 新增 `deep/experiences.jsonl`（v2 `facts/experiences.jsonl`），`memory_write layer=experience` 写四格 + triggers/maturity/state/proof/supersedes，`memory_read layer=experience`（及 all / kind=experience）查；按 hash 原地改；旧卡可被 supersede；`buildRecallInjection` 按 triggers 进「顺手取回」；`memory_admin status` 报数量；加 `docs/经验层.md`。不增工具、不改旧数据、不自动提炼、不常驻注入 | `node test/experience.mjs` 31/31（写入/校验/检索/自动取回/改卡/取代/v2 布局）；`node test-all.mjs` 145/145；重启后 `memory_admin action=status` 能看到「经验卡：0 张」 | `git revert` 本次 0.69.0 提交；恢复 profile 副本的改前备份；新层不存在时旧数据照常 |
+
+
+## 0.70.0（2026-12-18）：视觉触发小实验（图片 OCR → 无字才画面描述 → experience 搜索）
+
+| # | 现象 | 影响面 | 修法 | 怎么验 | 回滚 |
+|---|---|---|---|---|---|
+| A-162 | 经验卡只有文字 triggers；只发图不带字时找不到该用的经验；纯图消息的 `lastUserText` 还会回落到上一条文字消息 | 〔数据〕〔接口〕〔默认〕 | pre-step 看最后一条用户消息的 image block；先 Windows OCR（`tools/win-ocr.ps1`），字够就去 `searchMemory` 的 experience 层；无字才 `ctx.llm.stream` 一次（40–120 字，160 tokens，15s）描述再搜；命中给候选块，无命中给带 `visual` 的候选/手动提示。经验卡新增 `visual`（≤120 字）；新增 `visionTrigger` 配置（默认开）。修 `lastUserText` 让纯图消息算新发言。只做图片，无视频/图像向量 | `node --check index.js`；`node test/vision-trigger.mjs` 17/17；`node test-all.mjs` 146/146；真实 Windows OCR 经 Node 读到一张中文截图的 395 字（zh-Hans-CN） | `git revert` 本次 0.70.0 提交；config 写 `visionTrigger.enabled:false` 即整层关；旧数据零迁移 |

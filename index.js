@@ -126,6 +126,7 @@ import { createRules, formatRuleRow, parseRulesMarkdown, rulesDefaults } from ".
 import { createGrants, formatGrantRow, grantOfEntry, grantsDefaults, grantsStats, GRANT_ACTIONS } from "./grants.js";
 import { createSelfLayer, SELF_KINDS, selfDefaults } from "./self-layer.js";
 import { createCloudBackup, defaultCloudDir, listCloudPacks, pruneCloudPacks, verifyCloudBackup } from "./cloudbackup.js";
+import { imageAttachmentsOfLastUser, normalizeVisionQuery, meaningfulCharCount, attachmentObjectPath, ocrImageWithWindows } from "./vision-trigger.js";
 
 const PLUGIN_NAME = "dsh-puppet-memory";
 const DISPLAY_NAME = "木偶记忆";
@@ -1097,6 +1098,9 @@ function defaultConfig() {
     // 2026-12-06：主动带出「未了结」的旧事。enabled 默认开，但只在
     // 「没勾起任何回忆 + 情绪/隔久/寒暄」时才试，且同一条 14 天只提一次。
     openLoop: { enabled: true, cooldownDays: 14, gapDays: 3, scanDays: 90, maxChars: 160 },
+    // 0.70.0（2026-12-18，本地实验）：视觉触发——只有这条新用户消息带图，才尝试用图里的字/画面去找经验卡。
+    // 先走便宜的 Windows OCR；没字才调一次当前模型描述（describe=true），仍不命中就只给一句手动检索提示。
+    visionTrigger: { enabled: true, maxImages: 2, minOcrChars: 8, maxQueryChars: 600, maxHits: 2, describe: true, describeMaxTokens: 160, timeoutMs: 15000, noHitHint: true },
     recall: {
       // 2026-11-22 丹阳定：默认关——按词命中会把泛词（记忆/插件）捞成无关旧条目，实测用处不大；需要时主动查。
       enabled: false,
@@ -1297,6 +1301,7 @@ function loadConfig() {
   merged.openLoop = { ...defaultConfig().openLoop, ...(cfg.openLoop || {}) };
   merged.recall = { ...defaultConfig().recall, ...(cfg.recall || {}) };
   merged.recall.profiles = { ...((defaultConfig().recall || {}).profiles || {}), ...((cfg.recall && cfg.recall.profiles) || {}) };
+  merged.visionTrigger = { ...defaultConfig().visionTrigger, ...(cfg.visionTrigger || {}) };
   merged.due = { ...defaultConfig().due, ...(cfg.due || {}) };
   merged.opening = { ...defaultConfig().opening, ...(cfg.opening || {}) };
   merged.openingSchedule = { enabled: false, ...(cfg.openingSchedule || {}) };
@@ -6155,7 +6160,7 @@ function searchableTextOf(entry, line) {
   const parts = [entry.keyword, entry.meaning, entry.text, entry.note, entry.brief, entry.user, entry.assistant, entry.summary];
   // 0.69.0：经验卡的判断与依据也要能被检索，不只查那段拼好的 text。
   if (entry.kind === "experience") {
-    parts.push(entry.situation, entry.judgment, entry.basis, entry.boundary);
+    parts.push(entry.situation, entry.judgment, entry.basis, entry.boundary, entry.visual);
     if (Array.isArray(entry.triggers)) parts.push(entry.triggers.join(" "));
   }
   if (Array.isArray(entry.tags)) parts.push(entry.tags.join(" "));
@@ -6810,6 +6815,116 @@ function deepRecallRaw(query, limit = 8, windowSize = 3) {
   return "深度回想：「" + query + "」命中 " + hits.length + " 段（最近 3 个月，" + windowSize + " 轮窗口" + looseNote + "）" + String.fromCharCode(10) + linesOut.join(String.fromCharCode(10));
 }
 
+// ---- 0.70.0 视觉触发（小实验）：先用 Windows OCR 读图里的字；没字才调一次当前模型描述；都复用 experience 搜索。 ----
+const visionTriggerSeen = new Set();
+
+function visionTriggerConfigOf(cfg) {
+  return { ...(defaultConfig().visionTrigger || {}), ...((cfg && cfg.visionTrigger) || {}) };
+}
+
+function activeExperienceEntries() {
+  try {
+    const ix = ensureSearchIndex();
+    return ix.docs.filter((d) => d.file === PATHS.experiences && !d.ended && !d.entry?.voided && d.entry?.kind === "experience").map((d) => d.entry);
+  } catch {
+    return readJsonl(PATHS.experiences).filter((r) => r && r.kind === "experience" && !r.voided);
+  }
+}
+
+/** 只对无字图——用当前会话的模型路由做一次极短的图像描述；失败就只算没读到。 */
+export async function describeImageByModel(modelSelection, attachment, { llm = null, signal = undefined, maxTokens = 160, timeoutMs = 15000, sessionId = "" } = {}) {
+  if (!llm || typeof llm.stream !== "function") return { ok: false, text: "", error: "no-llm" };
+  if (!modelSelection || !modelSelection.provider || !modelSelection.model) return { ok: false, text: "", error: "no-model-selection" };
+  const to = typeof AbortSignal?.timeout === "function" ? AbortSignal.timeout(Math.max(1000, Number(timeoutMs) || 15000)) : undefined;
+  const sig = signal && to && typeof AbortSignal.any === "function" ? AbortSignal.any([signal, to]) : (signal || to);
+  let text = "";
+  let failed = "";
+  try {
+    const stream = llm.stream({
+      provider: modelSelection.provider,
+      model: modelSelection.model,
+      system: "你只做一件事：客观描述图片，供记忆检索。不回答问题，不猜身份，不评价。",
+      messages: [{ role: "user", content: [{ type: "image", attachment }, { type: "text", text: "描述这张图。用中文 1–2 句、40–120 字：这是什么类型（照片/截图/插画/表格…）、主体、动作或场景、关键视觉特征；有字可简述。不要猜人物身份，不评价，不输出 Markdown。若你看不到图片，只输出 NO_IMAGE。" }] }],
+      maxTokens: Math.max(32, Number(maxTokens) || 160),
+      temperature: 0.2,
+      ...(sig ? { signal: sig } : {}),
+      purpose: "memory-vision",
+      ...(sessionId ? { sessionId } : {}),
+    });
+    for await (const ch of stream) {
+      if (ch?.type === "text-delta" && typeof ch.text === "string") text += ch.text;
+      if (ch?.type === "finish") { const kind = String(ch.reason?.kind || ""); if (kind === "error" || kind === "aborted") failed = kind; }
+      if ([...text].length > 480) break;
+    }
+  } catch (err) {
+    failed = String(err?.message || err);
+  }
+  text = text.trim();
+  if (!text || /^NO_IMAGE\b/.test(text)) return { ok: false, text: "", error: failed || "empty-description" };
+  return { ok: true, text, error: failed };
+}
+
+/**
+ * 0.70.0 视觉触发入口（纯异步，可由测试传 ocr/describe 假实现）。
+ * 返回要拼进本步注入的一段文字；没有图 / 没有经验卡 / 无可用读图结果就返回 "".
+ */
+export async function buildVisionTriggerText(messages, opts = {}) {
+  const vc = visionTriggerConfigOf(opts.cfg);
+  if (vc.enabled === false) return "";
+  const refs = imageAttachmentsOfLastUser(messages).slice(0, Math.max(1, Number(vc.maxImages) || 2));
+  if (!refs.length) return "";
+  const active = activeExperienceEntries();
+  if (!active.length) return "";
+  const hits = [];
+  const attempts = [];
+  for (let i = 0; i < refs.length; i += 1) {
+    const ref = refs[i];
+    let query = "";
+    let how = "";
+    const file = attachmentObjectPath(ref.attachmentId);
+    if (file && fs.existsSync(file)) {
+      try {
+        const oc = await (typeof opts.ocr === "function" ? opts.ocr : ocrImageWithWindows)(file, { timeoutMs: vc.timeoutMs, signal: opts.signal });
+        if (oc && oc.ok) {
+          const q = normalizeVisionQuery(oc.text, vc.maxQueryChars);
+          if (meaningfulCharCount(q) >= Math.max(1, Number(vc.minOcrChars) || 8)) { query = q; how = "OCR"; }
+        }
+      } catch (err) { diag(`视觉 OCR 失败：${String(err?.message || err).slice(0, 120)}`); }
+    }
+    if (!query && vc.describe !== false) {
+      try {
+        const d = typeof opts.describe === "function"
+          ? await opts.describe(ref)
+          : await describeImageByModel(opts.modelSelection, ref, { llm: opts.llm, signal: opts.signal, maxTokens: vc.describeMaxTokens, timeoutMs: vc.timeoutMs, sessionId: opts.sessionId });
+        if (d && d.ok) {
+          const q = normalizeVisionQuery(d.text, vc.maxQueryChars);
+          if (meaningfulCharCount(q) >= 6) { query = q; how = "画面描述"; }
+        }
+      } catch (err) { diag(`视觉描述失败：${String(err?.message || err).slice(0, 120)}`); }
+    }
+    if (!query) { attempts.push({ i, how: "no-text" }); continue; }
+    attempts.push({ i, how, chars: meaningfulCharCount(query) });
+    const res = String(searchMemory(query, { layer: "experience", limit: Math.max(1, Number(vc.maxHits) || 2) }) || "");
+    if (/#[0-9a-f]{8,}/.test(res)) hits.push({ i, how, res });
+  }
+  try {
+    appendJsonl(path.join(PATHS.stateDir, "vision-trigger-log.jsonl"), { ts: nowISO(), session: String(opts.sessionId || ""), images: refs.length, attempts, hits: hits.map((h) => h.how) });
+  } catch {}
+  if (hits.length) {
+    const lines = ["【记忆·图触发（自动检索）】", "这轮有图。下面是用图里的字或画面找到的经验卡候选（不是定论）；先看图核对，能对上才用，别硬套。"];
+    for (const h of hits.slice(0, 3)) lines.push(`〔第 ${h.i + 1} 张图 · ${h.how}〕`, h.res);
+    return lines.join("\n").slice(0, 2000);
+  }
+  if (vc.noHitHint === false) return "";
+  const visual = active.filter((e) => e.visual).slice(0, 4);
+  const lines = ["【记忆·看图找经验】", "这轮有图，但自动 OCR / 画面描述没有命中经验卡。"];
+  if (visual.length) {
+    lines.push("下面是有「看图条件」的候选，自己对照图片看，适用才用，别硬套：");
+    for (const e of visual) lines.push(`- #${e.hash} ${e.visual} → ${e.judgment}`);
+  }
+  lines.push("拿不准就先写一句你看到的画面，再 memory_read mode=search layer=experience query=<那句里最具体的两个词>。");
+  return lines.join("\n").slice(0, 1200);
+}
 function searchMemory(query, layer, limit, tag, includeVoided = false, minScore = 0, includeEnded = false, extra = {}) {
   // 兼容两种调用：旧的位置参数；新的 options 对象（memory_read 的 search 模式用后者）
   if (layer && typeof layer === "object") {
@@ -10535,9 +10650,10 @@ function writeMemoryCore(args) {
     const judgment = pick("judgment");
     const basis = pick("basis");
     const boundary = pick("boundary");
+    const visual = pick("visual");
     if (!situation || !judgment) return "experience 需要 situation（什么情境下适用）和 judgment（下次怎么判断/怎么做）。";
-    const limits = { situation: 80, judgment: 140, basis: 200, boundary: 100 };
-    const values = { situation, judgment, basis, boundary };
+    const limits = { situation: 80, judgment: 140, basis: 200, boundary: 100, visual: 120 };
+    const values = { situation, judgment, basis, boundary, visual };
     for (const key of Object.keys(limits)) {
       if (charLen(values[key]) > limits[key]) {
         return `experience 的 ${key} 太长（${charLen(values[key])} / ${limits[key]} 字）。留短句，细节写进 basis 并用 #hash 指回原文。`;
@@ -10579,10 +10695,11 @@ function writeMemoryCore(args) {
       `判断：${judgment}`,
       ...(basis ? [`依据：${basis}`] : []),
       ...(boundary ? [`边界：${boundary}`] : []),
+      ...(visual ? [`看图：${visual}`] : []),
       ...(triggers.length ? [`触发：${triggers.join("；")}`] : []),
     ].join("｜");
     if (charLen(text) > 500) return `experience 全文 ${charLen(text)} 字，超过 500 字上限；删短一点，细节写进 basis 里的 #hash。`;
-    const sig = sha1([situation, judgment, basis, boundary, triggers.join("|")].join("|")).slice(0, 16);
+    const sig = sha1([situation, judgment, basis, boundary, visual, triggers.join("|")].join("|")).slice(0, 16);
     if (at < 0 && rows.some((r) => String(r?.hash || "") === sig || r?.text === text)) {
       const hit = rows.find((r) => String(r?.hash || "") === sig || r?.text === text);
       return `已有同内容经验卡 #${String(hit?.hash || "").slice(0, 16)}，未重复写入。`;
@@ -10595,6 +10712,7 @@ function writeMemoryCore(args) {
       judgment,
       ...(basis ? { basis } : {}),
       ...(boundary ? { boundary } : {}),
+      ...(visual ? { visual } : {}),
       ...(triggers.length ? { triggers } : {}),
       maturity,
       text,
@@ -12454,7 +12572,7 @@ function apply(ctx) {
   // ---- pre-step：注入行为记忆摘要 ----
   ctx.on(
     "agent/pre-step",
-    async ({ agent, signal }, next) => {
+    async ({ agent, signal, modelSelection }, next) => {
       const decision = await next();
       if (!decision || decision.kind !== "enter" || signal?.aborted) return decision;
       try {
@@ -12619,6 +12737,19 @@ function apply(ctx) {
         // 哪层缺超 30% 就只补那一层；没缺就啥也不补。
         let text = "";
         const userTextNow = stripInjected(lastUserText(decision.messages || []).text);
+        // 0.70.0（视觉触发，本地实验）：这条新用户消息若有图且还没读过——OCR 有字先走 OCR；
+        // 无字才调一次当前模型写很短的视觉描述；两者都只拿来 search experience 层。
+        let visionTriggerText = "";
+        try {
+          const vcfg = visionTriggerConfigOf(cfg);
+          const vkey = sessionId + "\u0000" + String(lastUserText(decision.messages || []).key || "");
+          if (vcfg.enabled !== false && !visionTriggerSeen.has(vkey)) {
+            visionTriggerSeen.add(vkey);
+            visionTriggerText = await buildVisionTriggerText(decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: ctx.llm });
+          }
+        } catch (err) {
+          diag(`视觉触发失败：${err?.message || err}`);
+        }
         // 2026-12-05：用户发来的附件先落盘到 assets/inbox（修“昨天的图今天就没了”）。
         // 默认开；config.attachments.inbox = false 可关。只留痕，不写记忆条目、不进检索。
         try {
@@ -13057,8 +13188,8 @@ function apply(ctx) {
         // 2026-11-22 丹阳定：**人设印象是唯一的主锚**（压缩几百轮后仍要有效），其余都次要、靠本地文件。
         // 所以这一行每轮都必须发：不能被「这一轮没别的东西可注入」的早退挡掉。
         const personaAnchorOn = String(((cfg && cfg.personaHint) || {}).mode || "off") !== "off";
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}`);
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -13294,6 +13425,7 @@ function apply(ctx) {
             ["circle", circleMessage],
             ["lost_detail", lostDetailMessage],
             ["daily_recall", dailyRecallMessage],
+            ["vision_trigger", visionTriggerText ? injectionMessage(visionTriggerText) : null],
             ["text", text ? injectionMessage(text) : null],
             ["rel_cue", relCueText ? injectionMessage(relCueText) : null],
             ["note_tools", toolNotesMessage],
@@ -13577,7 +13709,7 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "写长期记忆。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法），先候选，验证过才 maturity=confirmed。",
+        "写长期记忆。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法），有看图条件就写 visual（≤120 字）；先候选，验证过才 maturity=confirmed。",
       parameters: {
         type: "object",
         properties: {
@@ -13644,6 +13776,7 @@ function apply(ctx) {
           judgment: { type: "string", description: "experience：下次怎么判断 / 做什么（≤140 字）；写判断句，不写流水账" },
           basis: { type: "string", description: "experience：依据哪次经历/结果（≤200 字）；用 #hash 或 session=… 指回原文" },
           boundary: { type: "string", description: "experience：什么时候不适用（≤100 字）" },
+          visual: { type: "string", description: "experience：看图条件（≤120 字）——图里出现什么画面时该想起这张卡；无字图靠它让模型对照图片判断" },
           triggers: { type: "array", items: { type: "string" }, description: "experience：以后可能触发的说法（≤6 个，每个≤24 字）" },
           maturity: { type: "string", enum: ["candidate", "confirmed"], description: "experience：candidate 候选（默认）/ confirmed 经验证" },
           supersedes: { type: "array", items: { type: "string" }, description: "experience：被新证据推翻的旧经验 hash（8 位起；旧卡将标已结束）" },

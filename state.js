@@ -43,13 +43,16 @@ export function lastUserText(messages = []) {
     // 我们自己注入的消息不算用户发言
     const src = m.source || {};
     if (src.kind && String(src.kind).startsWith("plugin:")) continue;
+    const contentBlocks = Array.isArray(m.content) ? m.content : [];
     const text = typeof m.content === "string"
       ? m.content
-      : Array.isArray(m.content)
-        ? m.content.map((b) => (b && b.type === "text" ? b.text || "" : "")).join("\n")
-        : "";
+      : contentBlocks
+        .map((b) => (b && b.type === "text" ? b.text || "" : "")).join("\n");
+    const hasVisualBlock = contentBlocks.some((b) => b && (b.type === "image" || b.type === "file"));
     const clean = stripFrameworkNoise(text);
-    if (!clean) continue; // 剥完只剩框架噪声，就不算用户发言
+    if (!clean && !hasVisualBlock) continue; // 剥完只剩框架噪声，就不算用户发言
+    // 0.70.0：只发图、不带字的消息也要算一条新的用户发言（否则会回落到上一条文字消息，注入门误判“没变”）。
+    // 它的 text 是空串；图片在 content 的 image 块里，由 vision-trigger 单独取。
     const key = String(m.id || "") || crypto.createHash("sha1").update(`${text}`).digest("hex").slice(0, 12);
     return { text: clean, key };
   }
