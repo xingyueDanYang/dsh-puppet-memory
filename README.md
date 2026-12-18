@@ -2,6 +2,8 @@
 
 > 当前最新发布为 `0.68.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
 >
+> 🧪 **0.71.1（2026-12-18，本地实验，未发布）**：**自我卡做「我的经历」显示位（≤3000 字）**——只显示 `memory_self kind="experience"` 的条目；其它 self 条目照旧存、不显示。`self.inject.maxChars` 默认 400→3000。
+>
 > 🧪 **0.71.0（2026-12-18，本地实验，未发布）**：**输出判断（改道）**——模型先看完、写出正文，再用正文去 `experience` 层搜经验；`llm/stream` 先跑 **shadow**（只记 `state/output-judge-log.jsonl`，不改字），`outputJudge.mode:"apply"` 才会用当前会话模型复核并在 finish 前追加〔经验复核〕块。本机已把 0.70.0 的 `visionTrigger.enabled` 关掉。详情 `docs/输出判断.md`。
 >
 >

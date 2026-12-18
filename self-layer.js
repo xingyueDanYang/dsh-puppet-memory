@@ -19,7 +19,7 @@ import path from "node:path";
 import { layoutNameOf, toPhysicalPath } from "./layout.js";
 
 // v0.48：新增 state —— 状态卡（主线/待办/已发）并入自我层存储，但注入节奏仍按状态卡走
-export const SELF_KINDS = ["style", "habit", "fact", "lesson", "state", "other"];
+export const SELF_KINDS = ["style", "habit", "fact", "lesson", "state", "other", "experience"];
 
 export const selfDefaults = {
   enabled: true,
@@ -263,13 +263,14 @@ export function createSelfLayer({ memDir, log = () => {} }) {
   }
 
   /** 注入文本：按 importance + 新近度排，拼成短行；超预算截断并给出口 */
-  function injectText(maxChars = 400) {
-    const rows = entries().filter((e) => !e.voided);
+  function injectText(maxChars = 3000, opts = {}) {
+    const wantKinds = Array.isArray(opts?.kinds) && opts.kinds.length ? new Set(opts.kinds) : null;
+    const rows = entries().filter((e) => !e.voided && (!wantKinds || wantKinds.has(e.kind)));
     if (!rows.length) return "";
     rows.sort((a, b) => (b.importance - a.importance) || String(b.updated).localeCompare(String(a.updated)));
     const out = [];
     let used = 0;
-    const limit = Math.max(80, Number(maxChars) || 400);
+    const limit = Math.max(80, Number(maxChars) || 3000);
     for (const e of rows) {
       const line = `- 〔${e.kind}〕${e.text}`;
       if (used + line.length + 1 > limit) break;

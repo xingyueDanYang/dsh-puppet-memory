@@ -1259,7 +1259,7 @@ function defaultConfig() {
     // 写入走工具（memory_self），指纹留索引；预算独立，不跟核心卡抢；审计按「每几段一次」的节奏走。
     self: {
       enabled: true,
-      inject: { enabled: true, maxChars: 400 },
+      inject: { enabled: true, maxChars: 3000 },
       audit: { enabled: true, everyN: 4, fixPerTurn: 2 },
     },
     social: socialConfigDefaults(),
@@ -13477,11 +13477,11 @@ function apply(ctx) {
               if (t && (t.audited || (t.repaired && t.repaired.length))) diag(`自我层节奏：${JSON.stringify(t)}`);
             }
             // 2026-11-22：自我层跟三卡同一节奏（旧「每 5 轮按缺口补」已删，见 docs/三卡注入设计史.md）
-            // 2026-11-22 丹阳：自我卡没有字数上限，别人塞多少都可能——注入时给硬顶 600 字（配置只能更小）
-            const selfBudget = Math.min(Number((sc.inject && sc.inject.maxChars) || 400) || 400, 600);
+            // 2026-12-18 丹阳：自我卡做「我的经历」的显示位，3000 字；只显示 kind=experience，其它自我条目照旧存、不显示。
+            const selfBudget = Math.min(Number((sc.inject && sc.inject.maxChars) || 3000) || 3000, 3000);
             // injectText 自己会按条目边界截断并写「另有 N 条」——别再按字符硬切，
             // 否则截在半句上、还会叠出两个「用 memory_self action=list」（2026-11-22 实测踩到）。
-            const selfFull = selfLayer().injectText(selfBudget);
+            const selfFull = selfLayer().injectText(selfBudget, { kinds: ["experience"] });
             const selfHash = sha1(String(selfFull || ""));
             const prevSelf = lastSelfHash.get(sessionId);
             const selfChanged = Boolean(prevSelf) && prevSelf !== selfHash;
@@ -13512,7 +13512,7 @@ function apply(ctx) {
         }
         const selfMessage = selfText
           ? injectionMessage(
-              ["【记忆·自我认知】以下是" + DISPLAY_NAME + "自己挑出来要记住的风格 / 习惯 / 事情（独立预算，不占核心卡）：", selfText].join("\n"),
+              ["【记忆·我的经历】以下是" + DISPLAY_NAME + "从过去攒下来的经历大概（不是硬规则；与事实冲突就查原文）：", selfText].join("\n"),
             )
           : null;
         // 0.62（2026-12-08 丹阳）：用户背景只跟自我卡同一轮露一次——
@@ -14243,13 +14243,13 @@ function apply(ctx) {
 
       name: "memory_self",
       description:
-        "自我层：记我主动记住的 style/habit/fact/lesson，独立 400 字预算，不占核心卡。带镜像+指纹，每几段话自动核对（config.self.audit.everyN/fixPerTurn）。write / list（默认）/ audit 只查不补 / repair 从镜像按 id 修回 / void 标废 / stats。",
+        "自我层：记我主动记住的 style/habit/fact/lesson，独立 3000 字预算，不占核心卡；只有 kind=experience 的经历进显示，其它条目照旧存但不显示。带镜像+指纹，每几段话自动核对（config.self.audit.everyN/fixPerTurn）。write / list（默认）/ audit 只查不补 / repair 从镜像按 id 修回 / void 标废 / stats。",
 
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["write", "list", "audit", "repair", "void", "stats"], description: "默认 list" },
-          kind: { type: "string", enum: SELF_KINDS, description: "write/list：style 风格 / habit 习惯 / fact 事情 / lesson 教训 / other 其它" },
+          kind: { type: "string", enum: SELF_KINDS, description: "write/list：style 风格 / habit 习惯 / fact 事情 / lesson 教训 / other 其它 / experience 经历（只它进自我卡 3000 字显示）" },
           text: { type: "string", description: "write：一句话（写具体的）" },
           importance: { type: "number", description: "write：0–3，默认 1；注入按它排序" },
           id: { type: "string", description: "repair/void：条目 id（前缀即可）" },

@@ -48,6 +48,9 @@ try {
   const injTiny = eng.injectText(120);
   ok("预算小会截断并给出口", injTiny.includes("memory_self action=list"), injTiny.slice(0, 60));
   ok("截断后不超过预算太多", injTiny.length <= 260, String(injTiny.length));
+  eng.write({ kind: "experience", text: "以前我踩过一次主流程没验的坑", importance: 3 });
+  const injExp = eng.injectText(3000, { kinds: ["experience"] });
+  ok("自我卡显示只挑 experience（老条目不显示）", injExp.includes("以前我踩过一次主流程没验的坑") && !injExp.includes("说话先给结论") && !injExp.includes("发版前先跑预检"), injExp.slice(0, 300));
 
   // ---- 对账：干净 ----
   let au = eng.audit();
@@ -119,7 +122,7 @@ try {
   ok("镜像没有时如实报修不了", bad.ok === false, JSON.stringify(bad));
 
   // ---- 种类表 ----
-  ok("kind 表包含六类（v0.47 加 state）", SELF_KINDS.length === 6 && SELF_KINDS.includes("style") && SELF_KINDS.includes("habit") && SELF_KINDS.includes("state"));
+  ok("kind 表包含七类（state + experience）", SELF_KINDS.length === 7 && SELF_KINDS.includes("style") && SELF_KINDS.includes("habit") && SELF_KINDS.includes("state") && SELF_KINDS.includes("experience"));
 } catch (err) {
   fails.push(`异常：${err?.stack || err}`);
 }
