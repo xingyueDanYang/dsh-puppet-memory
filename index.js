@@ -4943,7 +4943,7 @@ const BROWSE_TYPES = {
 };
 
 // 2026-12-19：人物主档。一个人一整个条目：主档 meaning + 挂在它名下的 related（person=主档 keyword）。
-// 0.72.0：人物卡 8 字段。最近提到/最近消息由插件从日记 turn 原文里抽（人名或别名都算）。
+// 0.72.0：人物卡 8 字段。最近提到从日记 turn 原文里抽（人名或别名都算）；0.73.4：最近消息只记和本人的直接互动，不再用日记提代替。
 function personCardTerms(m) {
   const terms = new Set();
   const add = (x) => { const t = String(x || '').trim(); if (t.length >= 2) terms.add(t); };
@@ -5010,7 +5010,11 @@ function personCardProfile(m, linked, mentionCtx = null) {
   const wikiDetail = wikiRows.map((w) => String(w.text || '').trim()).filter(Boolean);
   const related = wikiRows.map((w) => ({ id: w.id || w.hash || '', title: w.subject || '', hash: w.hash || w.id || '', ts: w.ts || '' }));
   const details = [m.detail ? String(m.detail) : '', ...linked.map((x) => String(x.meaning || '').trim()), ...wikiDetail].filter(Boolean);
-  const hist = personMentionHistory(m, 3, mentionCtx);
+  const hist = personMentionHistory(m, 1, mentionCtx);
+  // 0.73.4：最近消息 = 和这个人在聊天软件 / 其他平台上的直接互动（由那边的消息记）。
+  // 日记里说到某人的名字只是「最近提到」(lastMention)，不能当成了聊天消息。
+  // 目前插件没有外部聊天记录的来源 → 不复读日记，空数组（UI 显示 —）。
+  const chatMessages = [];
   return {
     name: String(m.cardName || String(m.keyword || '').split(/[（(]/)[0] || m.keyword || '').trim(),
     relation: rel,
@@ -5018,7 +5022,7 @@ function personCardProfile(m, linked, mentionCtx = null) {
     lastMention: hist[0] || null,
     appearance: String(m.appearance || '').trim(),
     details,
-    recentMessages: hist,
+    recentMessages: chatMessages,
     aliases: Array.isArray(m.aliases) ? m.aliases.slice(0, 12) : [],
     related,
     modified: m.modified || null,

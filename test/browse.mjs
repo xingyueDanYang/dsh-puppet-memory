@@ -30,7 +30,8 @@ try {
   ok("人物卡聚合 person 子条", people.items.find((x) => x.title === "大肥鱼")?.text.includes("小肥鱼是萝莉版") === true && people.items.find((x) => x.title === "大肥鱼")?.relatedCount === 1);
   const fox = people.items.find((x) => x.title === "小狐狸");
   ok("人物卡有 8 字段 profile", Boolean(fox?.profile) && ["name","relation","intro","lastMention","appearance","details","recentMessages","aliases","related","modified"].every((k) => Object.prototype.hasOwnProperty.call(fox.profile, k)), JSON.stringify(fox?.profile && Object.keys(fox.profile)));
-  ok("最近提到从日记原文按别名抽到最新一条", fox?.profile.lastMention?.text.includes("嘎啦嘛") === true && fox?.profile.recentMessages.length === 2, JSON.stringify(fox?.profile.recentMessages));
+  ok("最近提到从日记原文按别名抽到最新一条", fox?.profile.lastMention?.text.includes("嘎啦嘛") === true, JSON.stringify(fox?.profile.lastMention));
+  ok("最近消息不拿日记里的提及充当聊天消息", Array.isArray(fox?.profile.recentMessages) && fox.profile.recentMessages.length === 0, JSON.stringify(fox?.profile.recentMessages));
   ok("详细内容取 person 子条", people.items.find((x) => x.title === "大肥鱼")?.profile.details.includes("小肥鱼是萝莉版") === true);
   const _clientSrc = fs.readFileSync(new URL("../client.js", import.meta.url), "utf8");
   const _titleLine = _clientSrc.split("\n").find((l) => l.includes("className: 'pmb-k'") && l.includes('it.profile.name')) || '';
