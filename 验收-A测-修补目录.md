@@ -330,3 +330,5 @@
 | A-185 | 丹阳：分得清两个雪风；人物里的雪风要关闭触发，不然每天都会提到 | 〔默认〕 | 0.72.2 给「雪风」personCard 标 noCue:true，relationCuePersons 跳过 noCue；仍保留人物卡 | buildRelationCue("雪风大人在吗")=""；小狐狸仍触发；relation-cue7/7 browse27/27 全量150/150；backup snapshot-20261219124553 | 0.72.2 commit |
 
 | A-186 | 丹阳：检查代码和新的内容有没有问题 | 〔默认〕 | 0.72.3：过滤 personCardTerms 描述括注「二创角色」误触发；social person list 50说明改不传=全部；复核 noCue/related/modified/无上限 | relation-cue9/9、browse27/27、全量150/150；browse 无二创角色cue | 0.72.3 commit |
+
+| A-187 | 丹阳：好像人设全文和我的经历在循环注入 | 〔默认〕 | 0.72.4：热载后 plan.turn 由 phaseTurn 续接 + resumedPlan 禁第2轮 self；压缩后一轮全量按设计保留 | diag 12:49/12:51/12:55/13:04 对照；全量150/150；doctor 0.72.4 | 0.72.4 commit |

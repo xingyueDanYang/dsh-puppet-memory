@@ -1,5 +1,8 @@
 # 版本历史
 
+- **0.72.4（2026-12-19，本机实验，未发布）**：**修「人设/我的经历循环注入」**。根因：① `cardPlan.turn` 只在内存，热载后从0开始 → 被当作会话首轮（三卡全量）→ 下一轮被当作第2轮（我的经历）→ `lastRawCardHashes`/`lastSelfHash` 也丢，重置；② 自动压缩 phaseTurn=0→1 会设计性地重发一轮全量。修：热载/重启后 `plan.turn` 从持久 `phaseTurn` 续上（不再从0重数）；`resumedPlan` 时不走「第2轮」self 分支（否则当前 phase=1 热载后下一轮仍会补我的经历）。
+  诊断证据：diag 12:49Z self=1508；12:51Z rules+core+state=1642（phaseTurn20 但 plan.turn1）；12:55Z self 再发；13:04Z 压缩后 phaseTurn1 再全量3787（=设计，每个压缩周期一次）。注：`persona=19` 是每轮都发的 personaHint 一行（100/100+鼓励词），不是完整人设全文；personaRestMessage null。
+  全量150/150。
 - **0.72.3（2026-12-19，本机实验，未发布）**：**0.72.1/0.72.2 复核修的 2 件事**。① `personCardTerms` 的括注拆分把「二创角色」当成了大肥鱼的触发词（说“二创角色”也出关系提示）——过滤描述性括注（二创角色/拟人/作者的角色）；主名和别名仍照旧。② social.js 还留着「person list 默认 50」的旧说明，与实际不传 limit 返回全部不一致 → 改为不传=全部。另核查：雪风 noCue 生效、其他 13 人触发、related 7 条(露米5/千问2)非空、modified7 张、people14 无截断、oldbook172/voided0。relation-cue9/9，browse27/27，全量150/150。
 - **0.72.2（2026-12-19，本机实验，未发布）**：**雪风人物卡关闭触发**。两个雪风：DSH 值班本名（雪风／雪风大人，我）vs 碧蓝航线雪风（台词/设定来源）。给人物「雪风」行标 `noCue:true`，`relationCuePersons` 跳过 noCue：`buildRelationCue("雪风大人在吗")=""`，小狐狸/克劳德仍正常；人物卡仍在（people14），只是不触发。relation-cue 7/7；browse27/27；全量150/150。备份 snapshot-20261219124553。
 - **0.72.1（2026-12-19，本机实验，未发布）**：**人物卡补 9 相关 / 10 修改 + 提速 + 无上限**。①「相关」= profile.related，链接同 subject 的「联系」wiki 档案（id/title/hash/ts）；详情仍并入 details。②「修改」= profile.modified {at,hash}：有上一版 hash 的 7 张主档已从改前备份回填；以后 relation 内容 hash 变了自动记 old hash + ts。③最近提到/最近消息改「guide 候选 → diary 原文确认 → 必要时全量兜底」，guide keywords 大小写不敏感；14 人 197→158ms，guid 一次读。④触发 relationCuePersons 改成只认 personCard:true 的主名+别名（不再拿 tags 子条/meaning 全文），14 张都触发；老 relation-cue 测试更新。⑤ 取消人物数量上限：browsePeopleItems 不再按 limit 截断；memory_social kind=person list 不传 limit=全部。browse27/27，relation-cue6/6，全量150/150。

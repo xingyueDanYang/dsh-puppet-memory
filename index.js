@@ -13059,6 +13059,11 @@ function apply(ctx) {
         const phaseAll = readJson(phaseFile, {}) || {};
         const phPhase = sessionId && phaseAll[sessionId] && typeof phaseAll[sessionId].turn === "number"
           ? phaseAll[sessionId] : { turn: 0 };
+        // 0.72.4 修（丹阳：人设全文/我的经历在循环注入）：cardPlan 只在内存，插件热载后清零——
+        // phaseTurn 仍是 20、plan.turn 却从 0 变 1 → 又被当“会话首轮”发三卡，下一轮又被当“第2轮”发我的经历。
+        // 没有内存计数时从持久 phaseTurn 续上（不是从 0 重数）。
+        const resumedPlan = !cardPlan.has(sessionId) && (Number(phPhase.turn) || 0) > 0; // 热载续接：不再当新会话
+        if (!cardPlan.has(sessionId)) plan.turn = Number(phPhase.turn) || 0;
         const phaseUserKey = (() => { try { return lastUserText(decision.messages || []).key || ""; } catch { return ""; } })();
         const phaseNext = nextPhaseTurn(phPhase, phaseUserKey);
         phPhase.turn = phaseNext.turn;
@@ -13614,7 +13619,7 @@ function apply(ctx) {
             const selfChangedProbe = Boolean(prevSelfProbe) && prevSelfProbe !== selfHashProbe;
             const selfModeProbe = cardInjectMode({ justStarted, justCompressed, fullTurn, changed: selfChangedProbe, sameTurnDone });
             const selfSameTurnProbe = Number(lastSelfTurn.get(sessionId)) === phaseTurn && phaseTurn > 0;
-            const wantSelfProbe = selfInjectDecision({ mode: selfModeProbe, cardsOnly, secondTurn: plan.turn === 2, sameTurnDone: selfSameTurnProbe, changed: selfChangedProbe });
+            const wantSelfProbe = selfInjectDecision({ mode: selfModeProbe, cardsOnly, secondTurn: plan.turn === 2 && !resumedPlan, sameTurnDone: selfSameTurnProbe, changed: selfChangedProbe });
             if (wantSelfProbe) {
               selfProbeText = selfFullProbe;
               selfProbeBg = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
@@ -13799,7 +13804,7 @@ function apply(ctx) {
             const wantSelf = selfInjectDecision({
               mode: selfMode,
               cardsOnly,
-              secondTurn: plan.turn === 2,
+              secondTurn: plan.turn === 2 && !resumedPlan,
               sameTurnDone: selfSameTurn,
               changed: selfChanged,
             });
