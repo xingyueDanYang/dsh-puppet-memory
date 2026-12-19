@@ -308,3 +308,5 @@
 | A-173 | 每天第一次改卡「写昨日大概」靠我记着，会漏（2026-12-19 是手工写的） | 〔默认〕 | 新增 dailyReviewDates(05:00换日)/buildDailyReviewCue：首条新用户消息若昨日无「昨日大概」且同日未提醒 → 【记忆·每日改卡】；state/daily-review.json.lastPromptedDate 同日一次 | test/daily-review-0719 5/5；全量 149/149 | 回滚 0.71.4；删 state/daily-review.json |
 | A-174 | 顺手取回靠 meaning 第一句（常被 ; 截成空话），没显式摘要/别名 | 〔接口〕 | memory_write 加 brief≤120（超长拒；relation/user/experience 落盘，更新不传保留旧 brief）；buildRecall 显式 brief 优先；relation 自动带 keyword+aliases 不重复 | test/inject-recall 20/20；临时 script 验 write brief 落盘、recall 显示 brief+别名、121字被拒 | 回滚 0.71.4 |
 | A-175 | 3000 字自我卡快满时无提示，新经历会被「另有 N 条」挤掉 | 〔默认〕 | selfText ≥2700 时 selfMessage 末尾加「快满了：写新的昨日大概前先整合旧经历」 | test/self-display-0712 6/6 加 2800 字 experience 得提醒；全量 149/149 | 回滚 0.71.4 |
+
+| A-176 | 关系旧账按子代理审：7人物主档重写、龙娘撤personCard转系列介绍、26条stale标废；topic75/unclear4保留当介绍 | 〔数据〕 | 7张人物主卡用审核文本替换（去掉重复/无来源 claims），龙娘改成《龙娘三视图》三只系列并去身份tag，小狐狸去GLM别名，stale26标废；备份 snapshot-20261219104843 | 有效关系117→91，personCard 8→7，links4；browse people=7/relations=91；memory_guide rebuild 951节点 | 用 snapshot-20261219104843 或 relations-before-audit-fix 备份回滚 |
