@@ -13074,6 +13074,12 @@ function apply(ctx) {
         const justStarted = plan.turn === 1 && !resumedPlan; // 0.72.4：热载后 phase=1 但从持久相位续上，不是新会话首轮
         if (sessionId) { phaseAll[sessionId] = phPhase; writeJson(phaseFile, phaseAll); }
         const phaseTurn = Number(phPhase.turn) || 0;
+        // 0.72.6：热载发生在压缩后的 phaseTurn=1 同一轮时，lastCardsTurn/lastSelfTurn 也是内存表、已归零。
+        // 不加这一笔 → fullTurn(1) 又会强发一次（本轮 13:07/13:08 两次真的发生了）。同一用户轮已发过就补记为已发。
+        if (resumedPlan && !isNewUserTurn && phaseTurn > 0) {
+          lastCardsTurn.set(sessionId, phaseTurn);
+          lastSelfTurn.set(sessionId, phaseTurn);
+        }
         // 2026-11-22 丹阳定：**人设全文第二轮注入删了**——实测效果不好（一次塞几千字，之后还是靠印象，
         // 不如不给）。完整人设仍存在 behavior/persona-full.md，要看时读文件；不再自动注入。
         try { diag(`注入入口 phaseTurn=${phaseTurn} isNew=${isNewUserTurn}`); } catch {}

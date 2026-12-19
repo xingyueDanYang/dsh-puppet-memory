@@ -2,6 +2,8 @@
 
 > 当前最新发布为 `0.68.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
 >
+> 🧪 **0.72.6（2026-12-19，本地实验，未发布）**：再补同轮热载的 `lastCardsTurn`/`lastSelfTurn` 续接——phaseTurn=1 的 fullTurn 也不会重发。
+>
 > 🧪 **0.72.5（2026-12-19，本地实验，未发布）**：0.72.4 遗漏——热载在 phaseTurn=1 时 justStarted 仍 true，会重发三卡；现在 `justStarted` 也加 `!resumedPlan`。
 >
 > 🧪 **0.72.4（2026-12-19，本地实验，未发布）**：热载后 `cardPlan.turn` 从持久 phaseTurn 续上，不再重发「首轮三卡 → 第2轮我的经历」；压缩后一轮全量仍是设计。
