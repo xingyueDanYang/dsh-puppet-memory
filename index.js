@@ -4891,12 +4891,38 @@ const BROWSE_TYPES = {
   events: () => readJsonl(PATHS.events).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'events', id: e.hash || e.id, ts: e.ts, title: e.subject || e.topic || '（无主题）', text: e.text || e.what || '', meta: e.source || '', canDelete: true })),
   records: () => latestRecordRows().map((r) => ({ voided: !!r.voided, type: 'records', id: r.hash, ts: r.ts, title: `${r.sub} ｜ ${r.attr}`, text: String(r.value || ''), meta: r.source || '', canDelete: true })),
   notes: () => readJsonl(PATHS.notes).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'notes', id: e.hash, ts: e.ts, title: e.title || e.label || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true })),
-  relations: () => readJsonl(PATHS.relations).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title: e.person || e.title || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true })),
-  sayings: () => readJsonl(PATHS.sayings).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'sayings', id: e.hash, ts: e.ts, title: e.term || e.title || (e.text || '').slice(0, 30), text: e.text || e.meaning || '', meta: e.source || '', canDelete: true })),
+  relations: () => readJsonl(PATHS.relations).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title: e.keyword || e.person || e.title || (e.meaning || e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: [e.source ? '出处：' + e.source : '', Array.isArray(e.aliases) && e.aliases.length ? '别名：' + e.aliases.join('、') : ''].filter(Boolean).join(' · '), canDelete: true })),
+  sayings: () => readJsonl(PATHS.sayings).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'sayings', id: e.hash, ts: e.ts, title: e.keyword || e.term || e.title || (e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: e.source || '', canDelete: true })),
   memo: () => readJsonl(PATHS.memo).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'memo', id: e.hash, ts: e.ts, title: (e.text || '').slice(0, 30), text: e.text || '', meta: '', canDelete: true })),
 };
 
+// 2026-12-19：人物主档。一个人一整个条目：主档 meaning + 挂在它名下的 related（person=主档 keyword）。
+function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '') {
+  const allRows = readJsonl(PATHS.relations).filter((e) => !!e);
+  const needle = String(q || '').trim().toLowerCase();
+  const monthWant = String(month || '').trim();
+  const out = [];
+  const months = {};
+  for (const m of allRows.filter((e) => e.personCard === true)) {
+    if (m.voided && !includeVoided) continue;
+    const linked = allRows.filter((e) => !e.voided && e !== m && e.person === m.keyword);
+    const text = [String(m.meaning || '')].concat(linked.map((e) => `〔${e.keyword}〕${e.meaning || ''}`)).join('\n\n');
+    const aliases = Array.isArray(m.aliases) ? m.aliases.join('、') : '';
+    const meta = [linked.length ? `相关 ${linked.length} 条` : '', aliases ? '别名：' + aliases : '', m.source ? '出处：' + m.source : ''].filter(Boolean).join(' · ');
+    const hay = `${m.keyword || ''} ${text} ${meta}`.toLowerCase();
+    if (needle && !hay.includes(needle)) continue;
+    const ym = String(m.ts || '').slice(0, 7);
+    if (monthWant && ym !== monthWant) continue;
+    if (ym) months[ym] = (months[ym] || 0) + 1;
+    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length });
+  }
+  out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
+  return { ok: true, total: out.length, counts: { people: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: out.filter((x) => x.voided).length };
+}
+
 function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, month = '') {
+  if (type === 'people') return browsePeopleItems(q, limit, includeVoided, month);
   const want = String(type || 'all');
   const onlyVoid = want === 'voided';
   const needle = String(q || '').trim().toLowerCase();
