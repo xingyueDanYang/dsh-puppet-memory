@@ -16,7 +16,7 @@ const now = new Date().toISOString();
 write("config.json", [J({ enabled: true, recall: { enabled: true }, inject: { maxChars: 3000, mode: "first-step" }, backup: { enabled: false } })]);
 write("behavior/persona.md", ["# 人设", "- 称呼：雪风"]);
 write("behavior/relations.jsonl", [
-  J({ kind: "relation", ts: now, keyword: "守夜人", meaning: "小说设定：七条加最终条例", hash: "r0000001" }),
+  J({ kind: "relation", ts: now, keyword: "守夜人", meaning: "这是原文，不该被摘要顶掉。", brief: "守夜的短摘要：七条加最终条例", aliases: ["守夜人别名"], hash: "r0000001" }),
   J({ kind: "relation", ts: now, keyword: "钢盆", meaning: "不锈钢盆是饭碗的梗", hash: "r0000002" }),
   J({ kind: "relation", ts: now, keyword: "青鸟（小说设定）", meaning: "关键词带括号说明也要能命中", hash: "r0000003" }),
   // v0.59：听来的材料要当场标出来（state=heard）
@@ -45,6 +45,8 @@ try {
   ok("块里带标题卡（不带正文）", r1.includes("守夜人") && r1.includes("#r0000001"), r1);
   ok("块里带 hash 便于回查", r1.includes("#r0000001"));
   ok("块里说明要细节去 search", r1.includes("memory_read"));
+  ok("显式 brief 优先于 meaning 第一句", r1.includes("守夜的短摘要：七条加最终条例") && !r1.includes("这是原文，不该被摘要顶掉"), r1);
+  ok("relation 命中自动带别名", r1.includes("守夜人别名"), r1);
 
   // ---- 命中 user keyword ----
   const r2 = buildRecallInjection(cfg, "今天吃白米饭");

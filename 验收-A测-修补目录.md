@@ -303,3 +303,8 @@
 
 | A-170 | 记忆面板「关系」tab 永远「这一类还是空的」——relations 实际字段 keyword/meaning，BROWSE_TYPES.relations 却读旧 person/text | 〔接口〕 | 改 title=keyword、text=meaning，meta 加别名；常言 title 也补 keyword | test/browse 21/21；node 查 browseItems('relations').total=117 | 回滚 0.71.3 提交 |
 | A-171 | 丹阳：关系希望「一个人一整个条目」，不要散成多条 | 〔接口〕〔数据〕 | 新增「人物」tab：personCard:true 主档一人一卡，person 指向主档的 related 合进 text；8 个主档 + 大肥鱼3条/克劳德1条关联；原 relations 仍保留在关系 tab | node 查 people total=8、大肥鱼卡 text 1961 字 relatedCount=3；test/browse 21/21；全量 148/148 | 回滚 0.71.3；relations 备份在 backup/relations-before-person-cards-20261219.jsonl（本机）；快照 snapshot-20261219103012 |
+
+| A-172 | digest 在 self 块前计算、不含 selfText/userBg：只改「我的经历」会被「内容未变」挡回，secondTurn 也不可靠 | 〔默认〕 | 无副作用 self 预览（wantSelf → selfText/userBg）加入 digest 和早退；过门后再写 lastSelfHash/lastSelfTurn | test/self-display-0712 6/6 去掉关系提示兜底、只改 self 仍能下一轮补上；全量 149/149 | 回滚 0.71.4；恢复原 digest |
+| A-173 | 每天第一次改卡「写昨日大概」靠我记着，会漏（2026-12-19 是手工写的） | 〔默认〕 | 新增 dailyReviewDates(05:00换日)/buildDailyReviewCue：首条新用户消息若昨日无「昨日大概」且同日未提醒 → 【记忆·每日改卡】；state/daily-review.json.lastPromptedDate 同日一次 | test/daily-review-0719 5/5；全量 149/149 | 回滚 0.71.4；删 state/daily-review.json |
+| A-174 | 顺手取回靠 meaning 第一句（常被 ; 截成空话），没显式摘要/别名 | 〔接口〕 | memory_write 加 brief≤120（超长拒；relation/user/experience 落盘，更新不传保留旧 brief）；buildRecall 显式 brief 优先；relation 自动带 keyword+aliases 不重复 | test/inject-recall 20/20；临时 script 验 write brief 落盘、recall 显示 brief+别名、121字被拒 | 回滚 0.71.4 |
+| A-175 | 3000 字自我卡快满时无提示，新经历会被「另有 N 条」挤掉 | 〔默认〕 | selfText ≥2700 时 selfMessage 末尾加「快满了：写新的昨日大概前先整合旧经历」 | test/self-display-0712 6/6 加 2800 字 experience 得提醒；全量 149/149 | 回滚 0.71.4 |

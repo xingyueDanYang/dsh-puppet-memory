@@ -2421,6 +2421,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
       brief,
       title: title || brief,
       tags: tagList,
+      aliases: Array.isArray(entry?.aliases) ? entry.aliases.map(String).filter(Boolean).slice(0, 8) : [],
       mark: sourceMarkOf(entry),
       matched,
       strong,
@@ -2570,7 +2571,17 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
   const lineOf = (h) => {
     const why = h.matched && h.matched.length ? `（命中：${h.matched.slice(0, 3).join("、")}）` : "";
     // 2026-11-21：注入内容占了 54.3% 的 token（丹阳的 Token 统计），单条摘要太长就压到 120 字
-    const prose = clip(String(h.brief || "").replace(/\s+/g, " ").trim(), 120);
+    let prose = clip(String(h.brief || "").replace(/\s+/g, " ").trim(), 120);
+    if (h.layer === "relation") {
+      const title = String(h.title || "").trim();
+      const core = title.split(/[（(]/)[0].trim();
+      const aliases = Array.isArray(h.aliases) ? h.aliases.filter(Boolean).map(String) : [];
+      const missTitle = title && core && !prose.includes(core);
+      const missAlias = aliases.filter((a) => a && !prose.includes(a));
+      if (missTitle) prose = title + (missAlias.length ? "（别名：" + missAlias.join("、") + "）" : "") + "｜" + prose;
+      else if (missAlias.length) prose = "（别名：" + missAlias.join("、") + "）" + prose;
+      if (missTitle || missAlias.length) prose = clip(prose, 120);
+    }
     return `· [${h.layer}] ${prose}${h.assume || ""}${h.hash ? ` #${h.hash}` : ""}${why}`;
   };
   const head = shown.length === picked.length
@@ -3470,6 +3481,28 @@ function buildRelationCue(userText) {
   const uniq = [...new Set(hits)].slice(0, 3);
   if (!uniq.length) return "";
   return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_read 查（不整层注入）。";
+}
+
+// 2026-12-19：每天第一轮「改卡」提醒（北京 5 点换日）。不建计划任务、不新增工具。
+export function dailyReviewDates(nowMs = Date.now()) {
+  const start = effectiveDayStart(nowMs);
+  return { today: dayKey(start), yesterday: dayKey(start - 86400000) };
+}
+export function buildDailyReviewCue(nowMs = Date.now()) {
+  try {
+    const { today, yesterday } = dailyReviewDates(nowMs);
+    const stPath = path.join(PATHS.stateDir, "daily-review.json");
+    const st = readJson(stPath, {}) || {};
+    if (String(st.lastPromptedDate || "") === today) return "";
+    const exists = selfLayer().entries().some((e) => e && !e.voided && e.kind === "experience" && String(e.text || "").includes(yesterday + " 昨日大概"));
+    if (exists) return "";
+    deferSideEffect(() => { try { writeJson(stPath, { ...st, lastPromptedDate: today, lastPromptedAt: new Date(nowMs).toISOString() }); } catch {} });
+    return [
+      "【记忆·每日改卡】",
+      "今天是 " + today + "；昨天（" + yesterday + "）的「昨日大概」还没写。",
+      "先翻昨天的工作日志/日记，挑 2-4 件和一条判断，用 memory_self action=write kind=experience 写一条，开头写「" + yesterday + " 昨日大概：…」。第二轮会显示。",
+    ].join("\n");
+  } catch { return ""; }
 }
 
 // 2026-11-25 丹阳：流程提醒类笔记绑定工具（方案 A —— 按会话可用工具触发，不按每轮实际调用）
@@ -10728,6 +10761,10 @@ function writeMemoryCore(args) {
   const sourceKind = SOURCE_KINDS.includes(sourceKindRaw) ? sourceKindRaw : "";
   // v0.35（B-56）：别名，一次解析，各层共用
   const aliases = aliasesOf(args.aliases);
+  // 2026-12-19（0.71.4）：顺手取回用的短摘要。显式给就不靠 meaning 第一句猜；不传保持旧行为。
+  const briefRawArg = args.brief === undefined ? "" : String(args.brief).replace(/\s+/g, " ").trim();
+  if (briefRawArg && [...briefRawArg].length > 120) return `brief 太长（${[...briefRawArg].length} 字），最多 120 字；压短再写。`;
+  const briefArg = briefRawArg;
   // v0.34（B-52）：写入守卫。整段被拒时返回原因，让模型改文案而不是让脏数据进库。
   const guard = writeGuardOf();
   const guardReject = (text, layerName) => {
@@ -10852,7 +10889,7 @@ function writeMemoryCore(args) {
       ...(triggers.length ? { triggers } : {}),
       maturity,
       text,
-      brief: judgment,
+      brief: briefArg || judgment,
     };
     if (stateNow) entry.state = stateNow;
     if (proofNow) entry.proof = clip(proofNow, 160);
@@ -10890,6 +10927,7 @@ function writeMemoryCore(args) {
     if (cue) entry.cue = cue;
     if (tags.length) entry.tags = tags;
     if (userNote) entry.note = userNote;
+    if (briefArg) entry.brief = briefArg;
     const { images, audios, errors } = mediaRefsOf(args);
     if (images.length) entry.images = imageEntries(images);
     if (audios.length) entry.audios = audioEntries(audios);
@@ -10915,6 +10953,7 @@ function writeMemoryCore(args) {
       if (!entry.links && old.links) entry.links = old.links;
       if (!String(args.source || "").trim() && old.source) entry.source = old.source;
       if (!entry.quote && old.quote) entry.quote = old.quote;
+      if (!briefArg && old.brief) entry.brief = old.brief;
       if (!entry.state && old.state) entry.state = old.state;
       if (!entry.proof && old.proof) entry.proof = old.proof;
       if (!untilISO && old.until) entry.until = old.until; // 改写条目时到期时间不会莫名丢
@@ -10962,6 +11001,7 @@ function writeMemoryCore(args) {
     if (quote) entry.quote = quote;
     if (tags.length) entry.tags = tags;
     if (userNote) entry.note = userNote;
+    if (briefArg) entry.brief = briefArg;
     const rows = readJsonl(PATHS.user);
     const at = keyword ? rows.findIndex((r) => r.keyword === keyword) : -1;
     let updated = false;
@@ -10978,6 +11018,7 @@ function writeMemoryCore(args) {
       if (!userNote && old.note) entry.note = old.note;
       if (!String(args.source || "").trim() && old.source) entry.source = old.source;
       if (!entry.quote && old.quote) entry.quote = old.quote;
+      if (!briefArg && old.brief) entry.brief = old.brief;
       if (!entry.state && old.state) entry.state = old.state;
       if (!entry.proof && old.proof) entry.proof = old.proof;
       if (!untilISO && old.until) entry.until = old.until; // 改写条目时到期时间不会莫名丢
@@ -12931,6 +12972,9 @@ function apply(ctx) {
         try {
           if (!cardsOnly && !suppressed.has("relations")) relCueText = buildRelationCue(userTextNow);
         } catch {}
+        // 0.71.4：每天第一次的新用户消息提醒「昨日大概」；issue=lastPromptedDate，且已有昨日的 experience 就不再提醒。
+        let dailyReviewText = "";
+        try { if (isNewUserTurn) dailyReviewText = buildDailyReviewCue(); } catch (err) { diag(`每日改卡提示失败：${err?.message || err}`); }
         try {
           const supPlan = supLayerPlan.get(sessionId) || { turn: 0, check: 0 };
           if (isNewUserTurn) supPlan.turn += 1;
@@ -13352,8 +13396,30 @@ function apply(ctx) {
         // 2026-11-22 丹阳定：**人设印象是唯一的主锚**（压缩几百轮后仍要有效），其余都次要、靠本地文件。
         // 所以这一行每轮都必须发：不能被「这一轮没别的东西可注入」的早退挡掉。
         const personaAnchorOn = String(((cfg && cfg.personaHint) || {}).mode || "off") !== "off";
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}`);
+        // 0.71.4：digest 原来在 self 块之前算、没包含 selfText/userBg；只有「我的经历」变了会被「内容未变」挡回。
+        // 这里只做无副作用的预览（不 tick、不改 lastSelfHash/lastSelfTurn），真正状态仍由下面的 self 块在过门后写。
+        let selfProbeText = "";
+        let selfProbeBg = "";
+        try {
+          const scProbe = cfg.self || {};
+          const injectOnProbe = scProbe.enabled !== false && !(scProbe.inject && scProbe.inject.enabled === false);
+          if (injectOnProbe) {
+            const selfBudgetProbe = Math.min(Number((scProbe.inject && scProbe.inject.maxChars) || 3000) || 3000, 3000);
+            const selfFullProbe = selfLayer().injectText(selfBudgetProbe, { kinds: ["experience"] });
+            const selfHashProbe = sha1(String(selfFullProbe || ""));
+            const prevSelfProbe = lastSelfHash.get(sessionId);
+            const selfChangedProbe = Boolean(prevSelfProbe) && prevSelfProbe !== selfHashProbe;
+            const selfModeProbe = cardInjectMode({ justStarted, justCompressed, fullTurn, changed: selfChangedProbe, sameTurnDone });
+            const selfSameTurnProbe = Number(lastSelfTurn.get(sessionId)) === phaseTurn && phaseTurn > 0;
+            const wantSelfProbe = selfInjectDecision({ mode: selfModeProbe, cardsOnly, secondTurn: plan.turn === 2, sameTurnDone: selfSameTurnProbe, changed: selfChangedProbe });
+            if (wantSelfProbe) {
+              selfProbeText = selfFullProbe;
+              selfProbeBg = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
+            }
+          }
+        } catch {}
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -13544,9 +13610,14 @@ function apply(ctx) {
         } catch (err) {
           diag(`自我层注入失败：${err?.message || err}`);
         }
+        // 0.71.4：3000 字快满（≥2700）时在自我卡末尾直接提醒整合，免得明天新写的被「另有 N 条」挤掉。
+        let selfNearFull = "";
+        if (selfText && selfText.length >= 2700) {
+          selfNearFull = "\n（经历已显示 " + selfText.length + " / 3000 字，快满了：写新的「昨日大概」前，先把旧经历并成一段时间线，别让它被挤掉。）";
+        }
         const selfMessage = selfText
           ? injectionMessage(
-              ["【记忆·我的经历】以下是" + DISPLAY_NAME + "从过去攒下来的经历大概（不是硬规则；与事实冲突就查原文）：", selfText].join("\n"),
+              ["【记忆·我的经历】以下是" + DISPLAY_NAME + "从过去攒下来的经历大概（不是硬规则；与事实冲突就查原文）：", selfText + selfNearFull].join("\n"),
             )
           : null;
         // 0.62（2026-12-08 丹阳）：用户背景只跟自我卡同一轮露一次——
@@ -13595,6 +13666,7 @@ function apply(ctx) {
             ["vision_trigger", visionTriggerText ? injectionMessage(visionTriggerText) : null],
             ["text", text ? injectionMessage(text) : null],
             ["rel_cue", relCueText ? injectionMessage(relCueText) : null],
+            ["daily_review", dailyReviewText ? injectionMessage(dailyReviewText) : null],
             ["note_tools", toolNotesMessage],
             ["social", socialMessage],
           ]))],
@@ -13889,6 +13961,7 @@ function apply(ctx) {
           worklog: { type: ["object", "boolean"], description: "工作日志（仍需 layer）：只追加 behavior/worklog/YYYY-MM-DD.md，不写记忆层；true=text 作 what，或 {what, artifact, status:'verified'|'unverified'}" },
           keyword: { type: "string", description: "relation/saying 关键词；user 可选（给了同关键词更新，否则追加）" },
           meaning: { type: "string", description: "relation/saying 解释/含义" },
+          brief: { type: "string", description: "给顺手取回/检索看的短摘要（≤120 字）；不传就退回正文第一句（旧行为）。关系条目还会自动带 keyword 与 aliases。" },
           links: { type: "string", description: "关联关键词或文件，可留空" },
           source: { type: "string", description: "出处「作者@平台ID」或 URL/书名；找不到留空不编造；带 images/audios 自动挂资产" },
           quote: { type: "string", enum: ["verbatim", "paraphrase"], description: "verbatim 原文照抄 / paraphrase 转述" },
