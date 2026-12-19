@@ -326,3 +326,5 @@
 | A-183 | 丹阳：人物卡 8 字段；最近提到/最近消息靠插件从聊天原文抽（方便别人接入聊天软件）；自足文本不依赖插件 | 〔界面〕 | 0.72.0 browseItems(people).profile: name/relation/intro/lastMention/appearance/details/recentMessages/aliases；插件扫 diary turn 按 keyword+aliases 取最近1/3；client pre-wrap 分行，title=通用名，别名不显示；记小狐狸详细内容 丹阳口述未核 | browse 27/27，full 150/150；14人 profile 215ms；detail hash cebaa3d3be5dec25 | 0.72.0 commit |
 
 | A-184 | 丹阳：①重要的人上限取消②加 9相关（链接联系档案）10修改（上次原文hash+时间）③检索慢，用guide索引，触发只主名别名 | 〔界面〕〔默认〕 | 0.72.1: profile.related/modified；guide候选→diary确认；cue仅personCard；browse无limit；social person list默认全部 | guide提速197→158ms；browse27/27 relation-cue6/6 全量150/150；14人全触发 | 0.72.1 commit |
+
+| A-185 | 丹阳：分得清两个雪风；人物里的雪风要关闭触发，不然每天都会提到 | 〔默认〕 | 0.72.2 给「雪风」personCard 标 noCue:true，relationCuePersons 跳过 noCue；仍保留人物卡 | buildRelationCue("雪风大人在吗")=""；小狐狸仍触发；relation-cue7/7 browse27/27 全量150/150；backup snapshot-20261219124553 | 0.72.2 commit |

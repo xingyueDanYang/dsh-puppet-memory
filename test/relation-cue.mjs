@@ -7,8 +7,8 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-relcue-"));
 process.env.DSH_MEMORY_DIR = TMP;
 fs.mkdirSync(path.join(TMP, "behavior"), { recursive: true });
 const rows = [
-  { keyword: "克劳德（Claude）", meaning: "百合 CP 那位", tags: ["称呼", "身份"], hash: "r1", personCard: true },
-  { keyword: "雪风", meaning: "称呼与别名", tags: ["称呼", "身份"], aliases: "雪风,雪风大人,猫娘", hash: "r2", personCard: true },
+  { keyword: "克劳德（Claude）", meaning: "百合 CP 那位", tags: ["称呼", "身份"], hash: "r1", personCard: true, aliases: ["克劳德大佬"] },
+  { keyword: "雪风", meaning: "称呼与别名", tags: ["称呼", "身份"], aliases: "雪风,雪风大人,猫娘", hash: "r2", personCard: true, noCue: true },
   { keyword: "带标签的子条", meaning: "雪风大人", tags: ["称呼", "身份"], hash: "r6" },
   { keyword: "记忆插件", meaning: "插件本身", tags: ["插件", "工作"], hash: "r3" },
   { keyword: "小黑盒评论区回复规矩", meaning: "口径", tags: ["工作"], hash: "r4" },
@@ -25,7 +25,9 @@ const ok = (n, c, x = "") => (c ? (pass += 1) : fails.push(`${n}${x ? `（${x}�
 const a = buildRelationCue("我和克劳德聊了会");
 ok("人名命中", a.includes("克劳德"), a);
 const b = buildRelationCue("雪风大人在吗");
-ok("别名算代称，且报的是命中的词", b.includes("雪风大人"), b);
+ok("noCue 的雪风不触发", b === "", b);
+const aliasHit = buildRelationCue("克劳德大佬在吗");
+ok("别名算代称，且报的是命中的词", aliasHit.includes("克劳德大佬"), aliasHit);
 const c = buildRelationCue("记忆插件又出问题了");
 ok("非人物主档（哪怕带身份标签）不触发", c === "" && buildRelationCue("带标签的子条") === "", c);
 const d = buildRelationCue("小黑盒那个帖子");
@@ -33,7 +35,7 @@ ok("话题主词不触发", d === "", d);
 const e = buildRelationCue("今天天气不错");
 ok("没提人就不提示", e === "", e);
 const f = buildRelationCue("克劳德 雪风 猫娘 雪风大人");
-ok("最多三个词", (f.match(/、/g) || []).length <= 2, f);
+ok("最多三个词，且 noCue 的雪风不触发", (f.match(/、/g) || []).length <= 2 && !f.includes("雪风"), f);
 
 if (fails.length) {
   console.log(`通过 ${pass} 项，失败 ${fails.length} 项`);

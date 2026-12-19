@@ -3457,6 +3457,7 @@ function relationCuePersons() {
   const out = [];
   for (const r of rows) {
     if (!r || r.voided || r.personCard !== true) continue; // 2026-12-19：只认人物主档，不再拿带标签的子条/旧条触发
+    if (r.noCue === true) continue; // 2026-12-19：雪风是本班自称（雪风/雪风大人），不是要触发的关系人物
     const words = personCardTerms(r); // 主名 + 别名；不读 meaning 全文
     if (words.length) out.push({ name: words[0], words });
   }
