@@ -6,8 +6,9 @@ import path from "node:path"
 
 const arg = (k, d) => { const i = process.argv.indexOf(k); return i > 0 ? process.argv[i + 1] : d }
 const repo = arg("--repo", "C:/Data/deepseek-harness/plugins/dsh-puppet-memory")
-const A = path.join(repo, "验收-A测-修补目录.md")
-const B = path.join(repo, "验收-B测-待办.md")
+const LEDGER = path.join(repo, "docs", "验收台账.md")
+const A = LEDGER
+const B = LEDGER
 let problems = 0
 const ok = (m) => console.log("  ✓ " + m)
 const bad = (m) => { problems++; console.log("  ✗ " + m) }

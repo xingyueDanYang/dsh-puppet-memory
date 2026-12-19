@@ -1,6 +1,6 @@
 {
   "name": "dsh-puppet-memory",
-  "version": "0.73.1",
+  "version": "0.73.2",
   "description": "给 DeepSeek Harness 的本地跨会话记忆：把聊天沉淀成可检索的分层记录与三张核心卡，按需注入人设、关系、笔记和近期上下文；条目带出处，数据全在家目录，纯文本、零依赖，附设置面板、备份与自检。",
   "type": "module",
   "main": "index.js",
@@ -60,18 +60,13 @@
     "cordis.patch.yml",
     "locale/*.json",
     "README.md",
-    "抢修卡.md",
     "icon.png",
     "AI-安装指令.md",
-    "前辈经验.md",
-    "全功能说明.md",
-    "验收-A测-修补目录.md",
     "self-promote.js",
     "docs/三卡注入设计史.md",
     "docs/人设注入节奏.md",
     "docs/检索与索引设计史.md",
     "docs/注入设计史.md",
-    "docs/维护与发版.md",
     "docs/触发钩子对照.md",
     "docs/经验层.md",
     "CHANGELOG.md",
@@ -80,7 +75,11 @@
     "docs/视觉触发.md",
     "tools/timeline.mjs",
     "output-judge.js",
-    "docs/输出判断.md"
+    "docs/输出判断.md",
+    "docs/手册.md",
+    "docs/维护与抢修.md",
+    "docs/验收台账.md",
+    "docs/README.md"
   ],
   "dsh": {
     "bundle": {
