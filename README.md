@@ -2,6 +2,10 @@
 
 > 当前最新发布为 `0.68.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
 >
+> 🧪 **0.73.1（2026-12-19，本地实验，未发布）**：补 0.72.6——resumedPlan 存进 plan 才持久，否则热载后 phaseTurn=2 仍会被当“第2轮”重发我的经历。
+>
+> 🧪 **0.73.0（2026-12-19，本地实验，未发布）**：按小狐狸复审——更新保留 personCard/noCue/旧书字段；最近提到改一次倒序全量扫（83ms，不再用 guide top8）；读 Full 字段；who 改我/用户；触发加词边界+大小写。
+>
 > 🧪 **0.72.6（2026-12-19，本地实验，未发布）**：再补同轮热载的 `lastCardsTurn`/`lastSelfTurn` 续接——phaseTurn=1 的 fullTurn 也不会重发。
 >
 > 🧪 **0.72.5（2026-12-19，本地实验，未发布）**：0.72.4 遗漏——热载在 phaseTurn=1 时 justStarted 仍 true，会重发三卡；现在 `justStarted` 也加 `!resumedPlan`。

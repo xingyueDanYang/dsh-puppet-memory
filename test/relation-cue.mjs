@@ -11,6 +11,7 @@ const rows = [
   { keyword: "雪风", meaning: "称呼与别名", tags: ["称呼", "身份"], aliases: "雪风,雪风大人,猫娘", hash: "r2", personCard: true, noCue: true },
   { keyword: "带标签的子条", meaning: "雪风大人", tags: ["称呼", "身份"], hash: "r6" },
   { keyword: "大肥鱼（二创角色）", meaning: "说明", aliases: ["大肥鱼"], hash: "r7", personCard: true },
+  { keyword: "豆包（Seed）", meaning: "测试", aliases: ["Seed"], hash: "r8", personCard: true },
   { keyword: "记忆插件", meaning: "插件本身", tags: ["插件", "工作"], hash: "r3" },
   { keyword: "小黑盒评论区回复规矩", meaning: "口径", tags: ["工作"], hash: "r4" },
   { keyword: "已废的人名", meaning: "不参与", tags: ["称呼"], hash: "r5", voided: { reason: "test" } },
@@ -39,6 +40,8 @@ const f = buildRelationCue("克劳德 雪风 猫娘 雪风大人");
 ok("最多三个词，且 noCue 的雪风不触发", (f.match(/、/g) || []).length <= 2 && !f.includes("雪风"), f);
 ok("描述性括注「二创角色」不当触发词", buildRelationCue("这是一个二创角色") === "", buildRelationCue("这是一个二创角色"));
 ok("主名 大肥鱼 仍触发", buildRelationCue("大肥鱼").includes("大肥鱼"));
+ok("英文别名大小写不敏感", buildRelationCue("seed今天在吗").includes("Seed"), buildRelationCue("seed今天在吗"));
+ok("别名不做子串误触发：Seedance 不触发", buildRelationCue("Seedance 2.0 来了") === "", buildRelationCue("Seedance 2.0 来了"));
 
 if (fails.length) {
   console.log(`通过 ${pass} 项，失败 ${fails.length} 项`);

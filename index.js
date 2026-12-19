@@ -3463,13 +3463,32 @@ function relationCuePersons() {
   }
   return out;
 }
+const CUE_SEGMENTER = (() => { try { return new Intl.Segmenter("zh", { granularity: "word" }); } catch { return null; } })();
+function cueWordBoundaries(text) {
+  const b = new Set([0]);
+  if (CUE_SEGMENTER) { try { for (const x of CUE_SEGMENTER.segment(text)) b.add(x.index + x.segment.length); } catch {} }
+  return b;
+}
+function cueTermHit(lowText, boundary, term) {
+  const q = String(term || "").toLowerCase();
+  if (!q) return false;
+  let at = lowText.indexOf(q);
+  while (at >= 0) {
+    // 只在词边界上认：Seed 不再命中 Seedance，GPT 不再命中 ChatGPT，千千不再命中千千万万。
+    if (boundary.has(at) && boundary.has(at + q.length)) return true;
+    at = lowText.indexOf(q, at + 1);
+  }
+  return false;
+}
 function buildRelationCue(userText) {
   const t = String(userText || "");
   if (t.length < 2) return "";
+  const low = t.toLowerCase();
+  const boundary = cueWordBoundaries(low);
   const hits = [];
   for (const p of relationCuePersons()) {
     // 同一人可能同时命中「雪风」和「雪风大人」——报最长的那个，才像在叫他
-    const w = p.words.slice().sort((x, y) => y.length - x.length).find((x) => t.includes(x));
+    const w = p.words.slice().sort((x, y) => y.length - x.length).find((x) => cueTermHit(low, boundary, x));
     if (w) hits.push(w);
   }
   const uniq = [...new Set(hits)].slice(0, 3);
@@ -4943,60 +4962,39 @@ function personMentionExcerpt(text, terms) {
   const from = Math.max(0, at - 80), to = Math.min(t.length, at + 170);
   return (from > 0 ? '…' : '') + t.slice(from, to).replace(/\s+/g, ' ').trim() + (to < t.length ? '…' : '');
 }
-function buildGuideMentionContext() {
-  const ctx = { guide: [], textCache: new Map(), turnCache: new Map() };
+function buildMentionScanContext() {
+  const turns = [];
   try {
-    ctx.guide = readJsonl(PATHS.guide).filter((g) => g && g.kind === 'turn' && g.hash && g.file);
-    ctx.guide.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+    const files = fs.readdirSync(PATHS.diaryDir).filter((f) => f.endsWith('.jsonl')).sort().reverse();
+    for (const f of files) {
+      let lines = [];
+      try { lines = fs.readFileSync(path.join(PATHS.diaryDir, f), 'utf8').split('\n'); } catch { continue; }
+      for (let i = lines.length - 1; i >= 0; i -= 1) {
+        if (!lines[i]) continue;
+        let e = null; try { e = JSON.parse(lines[i]); } catch { continue; }
+        if (e && e.kind === 'turn') turns.push(e);
+      }
+    }
   } catch {}
-  ctx.getTurn = (g) => {
-    if (ctx.turnCache.has(g.hash)) return ctx.turnCache.get(g.hash);
-    let txt = ctx.textCache.get(g.file);
-    if (txt === undefined) {
-      try { txt = fs.readFileSync(path.isAbsolute(g.file) ? g.file : path.join(MEM_DIR, g.file), 'utf8'); } catch { txt = ''; }
-      ctx.textCache.set(g.file, txt);
-    }
-    let e = null, pos = -1;
-    while (txt && (pos = txt.indexOf(g.hash, pos + 1)) >= 0) {
-      const from = txt.lastIndexOf('\n', pos) + 1;
-      let to = txt.indexOf('\n', pos); if (to < 0) to = txt.length;
-      try { const x = JSON.parse(txt.slice(from, to)); if (x && x.kind === 'turn' && String(x.hash) === String(g.hash)) { e = x; break; } } catch {}
-    }
-    ctx.turnCache.set(g.hash, e); return e;
-  };
-  return ctx;
+  return { turns };
 }
 function personMentionHistory(m, max = 3, ctx = null) {
   const terms = personCardTerms(m);
   if (!terms.length) return [];
-  const hits = []; const seen = new Set();
-  const take = (e, who, raw) => {
-    if (!raw || hits.length >= max) return;
-    const ex = personMentionExcerpt(raw, terms);
-    if (!ex) return;
-    const k = String(e.hash || '') + '|' + who; if (seen.has(k)) return; seen.add(k);
-    hits.push({ ts: e.ts || '', who, text: ex, hash: e.hash || '' });
-  };
-  if (!ctx) ctx = buildGuideMentionContext();
-  for (const g of ctx.guide || []) {
+  const lowerTerms = terms.map((t) => String(t).toLowerCase());
+  if (!ctx) ctx = buildMentionScanContext();
+  const hits = [];
+  for (const e of ctx.turns || []) {
     if (hits.length >= max) break;
-    const ks = Array.isArray(g.keywords) ? g.keywords : [];
-    if (!ks.some((k) => { const lk = String(k).toLowerCase(); return terms.some((t) => { const lt = String(t).toLowerCase(); return lt.includes(lk) || lk.includes(lt); }); })) continue;
-    const e = ctx.getTurn(g); if (!e) continue;
-    take(e, '雪风', e.assistant); take(e, '丹阳', e.user);
-  }
-  if (hits.length < max) {
-    let files = []; try { files = fs.readdirSync(PATHS.diaryDir).filter((f) => f.endsWith('.jsonl')).sort().reverse(); } catch {}
-    for (const f of files) {
-      let txt = ''; try { txt = fs.readFileSync(path.join(PATHS.diaryDir, f), 'utf8'); } catch { continue; }
-      for (const line of txt.split('\n').reverse()) {
-        if (hits.length >= max) break;
-        if (!line.trim()) continue;
-        let e = null; try { e = JSON.parse(line); } catch { continue; }
-        if (!e || e.kind !== 'turn') continue;
-        take(e, '雪风', e.assistant); take(e, '丹阳', e.user);
-      }
+    // 0.73.0：guide 的 top8 keywords 不全、guide 也会没重建，不能当唯一候选源（小狐狸审查 P1-2）。
+    // 改为一次读完全部日记 turn，按时间倒序扫，谁先命中谁最新；browse 一次只建一次 ctx。
+    for (const [who, raw] of [['我', e.assistantFull || e.assistant], ['用户', e.userFull || e.user]]) {
       if (hits.length >= max) break;
+      if (!raw) continue;
+      const low = String(raw).toLowerCase();
+      if (!lowerTerms.some((t) => low.includes(t))) continue;
+      const ex = personMentionExcerpt(raw, terms);
+      if (ex) hits.push({ ts: e.ts || '', who, text: ex, hash: e.hash || '' });
     }
   }
   return hits;
@@ -5045,7 +5043,7 @@ function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '
     const ym = String(m.ts || '').slice(0, 7);
     if (monthWant && ym !== monthWant) continue;
     if (ym) months[ym] = (months[ym] || 0) + 1;
-    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length, profile: personCardProfile(m, linked, mentionCtx || (mentionCtx = buildGuideMentionContext())) });
+    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length, profile: personCardProfile(m, linked, mentionCtx || (mentionCtx = buildMentionScanContext())) });
   }
   out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
   const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
@@ -11144,6 +11142,10 @@ function writeMemoryCore(args) {
           if (conflictMode === "保留") return `未写入：保留 #${String(old.hash || "").slice(0, 8)} 的旧值（${clip(oldVal, 40)}）。`;
         }
       }
+      // 0.73.0（小狐狸 P1-1/P2-2）：relation 更新会把 entry 重建，人物档案/旧书状态字段必须从旧条带回。
+      for (const k of ["personCard", "noCue", "noCueReason", "appearance", "cardName", "detail", "person", "ledger", "oldBook", "oldBookAt", "oldBookUntil"]) {
+        if (old[k] !== undefined && entry[k] === undefined) entry[k] = old[k];
+      }
       entry.useCount = Number(old.useCount || 0);
       if (old.hash && old.hash !== entry.hash) entry.modified = { at: ts, hash: old.hash };
       else if (old.modified && !entry.modified) entry.modified = old.modified;
@@ -13062,8 +13064,13 @@ function apply(ctx) {
         // 0.72.4 修（丹阳：人设全文/我的经历在循环注入）：cardPlan 只在内存，插件热载后清零——
         // phaseTurn 仍是 20、plan.turn 却从 0 变 1 → 又被当“会话首轮”发三卡，下一轮又被当“第2轮”发我的经历。
         // 没有内存计数时从持久 phaseTurn 续上（不是从 0 重数）。
-        const resumedPlan = !cardPlan.has(sessionId) && (Number(phPhase.turn) || 0) > 0; // 热载续接：不再当新会话
-        if (!cardPlan.has(sessionId)) plan.turn = Number(phPhase.turn) || 0;
+        // 0.73.1：resumed 要存进 plan 里。0.72.4 的 const 每轮按 cardPlan.has 重算 → 下一轮 has=true 它又变 false，
+        // phaseTurn=2 时 secondTurn 又把「我的经历」发了一次（这次「小狐狸检查出来的修了吧」那条真的发生了）。
+        if (!cardPlan.has(sessionId)) {
+          plan.turn = Number(phPhase.turn) || 0;
+          plan.resumed = (Number(phPhase.turn) || 0) > 0;
+        }
+        const resumedPlan = plan.resumed === true; // 热载续接：不再当新会话
         const phaseUserKey = (() => { try { return lastUserText(decision.messages || []).key || ""; } catch { return ""; } })();
         const phaseNext = nextPhaseTurn(phPhase, phaseUserKey);
         phPhase.turn = phaseNext.turn;

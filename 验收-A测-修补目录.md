@@ -336,3 +336,7 @@
 | A-188 | 0.72.4 修后热载恰在 phaseTurn=1，prompt 又出现三张卡 | 〔默认〕 | 0.72.5：justStarted = plan.turn===1 && !resumedPlan；resumedPlan 续接不自称首轮 | 热载后 phaseTurn=1，justStarted 现 false；全量150/150 | 0.72.5 commit |
 
 | A-189 | 0.72.5 修后热载在 phaseTurn=1 同轮仍发（13:08:36 turn=1 core=strong） | 〔默认〕 | 0.72.6：resumedPlan+同轮热载时 lastCardsTurn/lastSelfTurn 补记当前 phase，sameTurnDone=true | diag 13:08:36 给出复现；修复逻辑覆盖；全量150/150 | 0.72.6 commit |
+
+| A-190 | 小狐狸复审：按检查结果修 | 〔默认〕 | 0.73.0 P1-1/P1-2/P2-1/P2-2/P2-3 + 词边界/大小写 | test/personcard-0730 7项；relation-cue11；全量151/151；14人83ms | 0.73.0 commit |
+
+| A-191 | 0.72.6 后 phaseTurn=2 的 prompt 又出现我的经历 | 〔默认〕 | 0.73.1：resumed 存进 plan，不再按轮重算 | 0.72.6 的 const 失效；plan.resumed 持久；全量151/151 | 0.73.1 commit |
