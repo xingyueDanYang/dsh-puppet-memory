@@ -10,6 +10,7 @@ const j = (p, rows) => fs.writeFileSync(path.join(TMP, p), rows.map((r) => JSON.
 j("behavior/wiki.jsonl", [{ kind: "wiki", id: "wk-aaa111", ts: "2026-11-26T10:00:00+08:00", subject: "露米", text: "蓝色星原的角色", source: "丹阳" }]);
 j("behavior/notes.jsonl", [{ hash: "n1aaaaaaaa", ts: "2026-11-25T10:00:00+08:00", text: "记忆插件要实用", title: "原则" }]);
 j("behavior/relations.jsonl", [{ hash: "r1aaaaaaaa", ts: "2026-11-24T10:00:00+08:00", keyword: "旧话题", meaning: "主人" }, { hash: "r2bbbbbbbb", ts: "2026-11-26T10:00:00+08:00", keyword: "小狐狸", meaning: "外部 AI 同事，负责代码审查", aliases: ["嘎啦嘛", "GLM"], tags: ["身份"], source: "丹阳", personCard: true }, { hash: "r3cccccccc", ts: "2026-11-26T11:00:00+08:00", keyword: "大肥鱼", meaning: "主档：二创角色", tags: ["身份"], personCard: true }, { hash: "r4dddddddd", ts: "2026-11-26T11:01:00+08:00", keyword: "大肥鱼形象", meaning: "小肥鱼是萝莉版", person: "大肥鱼" }]);
+j("behavior/diary/2026-12.jsonl", [{ kind: "turn", ts: "2026-12-01T10:00:00+08:00", user: "今天问问小狐狸的事", assistant: "好", hash: "d100000000000001" }, { kind: "turn", ts: "2026-12-02T10:00:00+08:00", user: "嘎啦嘛怎样", assistant: "她说行", hash: "d200000000000002" }]);
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { browseItems, browseVoid, browseRestore } = mod;
 let pass = 0; const fails = [];
@@ -27,6 +28,10 @@ try {
   const people = browseItems("people");
   ok("人物页一人一卡", people.total === 2 && people.counts.people === 2 && people.items.some((x) => x.title === "小狐狸") && people.items.some((x) => x.title === "大肥鱼"), JSON.stringify(people.counts));
   ok("人物卡聚合 person 子条", people.items.find((x) => x.title === "大肥鱼")?.text.includes("小肥鱼是萝莉版") === true && people.items.find((x) => x.title === "大肥鱼")?.relatedCount === 1);
+  const fox = people.items.find((x) => x.title === "小狐狸");
+  ok("人物卡有 8 字段 profile", Boolean(fox?.profile) && ["name","relation","intro","lastMention","appearance","details","recentMessages","aliases"].every((k) => Object.prototype.hasOwnProperty.call(fox.profile, k)), JSON.stringify(fox?.profile && Object.keys(fox.profile)));
+  ok("最近提到从日记原文按别名抽到最新一条", fox?.profile.lastMention?.text.includes("嘎啦嘛") === true && fox?.profile.recentMessages.length === 2, JSON.stringify(fox?.profile.recentMessages));
+  ok("详细内容取 person 子条", people.items.find((x) => x.title === "大肥鱼")?.profile.details.includes("小肥鱼是萝莉版") === true);
   const intros = browseItems("intros");
   ok("关系页只列 2 张人物卡，不再混话题", rel.total === 2 && !rel.items.some((x) => x.title === "旧话题"));
   ok("介绍页收着非人物 1 条", intros.total === 1 && intros.items[0].title === "旧话题", JSON.stringify(intros));

@@ -322,3 +322,5 @@
 | A-181 | 丹阳：关系改名人物，认识页改名联系；新加旧书存一部分标废记忆，3个月后不找回自动删 | 〔界面〕〔数据〕 | 0.71.8 改 label；新增 oldbook tab（64条无主人公标废关系）；读/倒计时/到期sweep + 找回清oldBook；已屏蔽排除旧书 | oldbook64/voided108/172；oldbook test8/8；全量150/150；preflight23/24 | 0.71.8 commit；旧书到期前可恢复；overall snapshot-20261219112058 |
 
 | A-182 | 丹阳：旧书也可以用来放那些被删除的内容，一样3个月 | 〔数据〕〔界面〕 | 0.71.9 把余下108条void也标 oldBook → 旧书172；sweep/browse 扩到全层；今后每次 void 自动 oldBook+90天，unvoid 清；已屏蔽按钮撤 | oldbook172/voided0；oldbook测试10/10，全量150/150 | 到期前 snapshot可回；回滚0.71.9 |
+
+| A-183 | 丹阳：人物卡 8 字段；最近提到/最近消息靠插件从聊天原文抽（方便别人接入聊天软件）；自足文本不依赖插件 | 〔界面〕 | 0.72.0 browseItems(people).profile: name/relation/intro/lastMention/appearance/details/recentMessages/aliases；插件扫 diary turn 按 keyword+aliases 取最近1/3；client pre-wrap 分行，title=通用名，别名不显示；记小狐狸详细内容 丹阳口述未核 | browse 27/27，full 150/150；14人 profile 215ms；detail hash cebaa3d3be5dec25 | 0.72.0 commit |

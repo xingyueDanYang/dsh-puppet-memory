@@ -545,6 +545,21 @@ window.__ModuleLoader__.load({
         } catch (err) { setError(err && err.message ? err.message : String(err)) }
         finally { setBusy(false) }
       }
+      const profileTextOf = (it) => {
+        const p = it.profile
+        if (!p) return it.text || ''
+        const recent = (p.recentMessages && p.recentMessages.length)
+          ? p.recentMessages.map((x) => `[${(x.ts || '').slice(0, 10)} ${x.who || ''}] ${x.text || ''}`).join('\n')
+          : '—'
+        return [
+          p.relation ? '关系：' + p.relation : null,
+          p.intro ? '简单介绍：' + p.intro : null,
+          '最近提到：' + (p.lastMention && p.lastMention.text ? p.lastMention.text : '—'),
+          '外形外观：' + (p.appearance || '—'),
+          '详细内容：' + (p.details && p.details.length ? p.details.join('\n') : '—'),
+          '最近消息：' + recent,
+        ].filter(Boolean).join('\n')
+      }
       const counts = (data && data.counts) || {}
       return h('div', { className: 'pmb' },
         h('div', { className: 'pmb-title' }, 'AI 记住的'),
@@ -554,7 +569,7 @@ window.__ModuleLoader__.load({
             key: id,
             className: type === id ? 'pmb-btn pmb-btn-on' : 'pmb-btn',
             onClick: () => setType(id),
-          }, label + (counts[id] ? ` ${counts[id]}` : '')))
+          }, label + (counts[id] ? ` ${counts[id]}` : '')),
         ),
         deep ? h('div', { className: 'pmb-hint' }, '深度回想：多个关键词按空格分开，必须在同一段 2–3 轮对话里同时出现（只匹配原文）。') : null,
         data && data.months && Object.keys(data.months).length ? h('div', { className: 'pmb-actions' },
@@ -577,9 +592,9 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'pmb-list' }, data.items.map((it) => h('div', { key: it.type + ':' + it.id, className: 'pmb-card' },
               h('div', { className: 'pmb-row' },
                 h('div', { style: { flex: 1 } },
-                  h('div', { className: 'pmb-k' }, (it.title || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? (it.oldBook ? '　〔旧书〕' : '　〔已屏蔽〕') : '')),
-                  h('div', { className: 'pmb-hint' }, it.text || ''),
-                  it.meta ? h('div', { className: 'pmb-sub' }, it.meta) : null,
+                  h('div', { className: 'pmb-k' }, (it.profile ? it.profile.name : it.title) || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? (it.oldBook ? '　〔旧书〕' : '　〔已屏蔽〕') : '')),
+                  h('div', { className: 'pmb-hint', style: it.profile ? { whiteSpace: 'pre-wrap' } : undefined }, profileTextOf(it)),
+                  it.profile ? null : (it.meta ? h('div', { className: 'pmb-sub' }, it.meta) : null),
                 ),
                 it.type === 'raw' ? null : it.voided
                   ? h('button', { className: 'pmb-btn', disabled: busy, onClick: () => restore(it) }, it.oldBook ? '找回' : '解除屏蔽')

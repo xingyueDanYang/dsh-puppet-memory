@@ -4930,6 +4930,66 @@ const BROWSE_TYPES = {
 };
 
 // 2026-12-19：人物主档。一个人一整个条目：主档 meaning + 挂在它名下的 related（person=主档 keyword）。
+// 0.72.0：人物卡 8 字段。最近提到/最近消息由插件从日记 turn 原文里抽（人名或别名都算）。
+function personCardTerms(m) {
+  const terms = new Set();
+  const add = (x) => { const t = String(x || '').trim(); if (t.length >= 2) terms.add(t); };
+  add(m.keyword); add(String(m.keyword || '').split(/[（(]/)[0]);
+  for (const a of Array.isArray(m.aliases) ? m.aliases : []) add(a);
+  for (const part of String(m.keyword || '').split(/[（()）\/、·|｜]/)) add(part);
+  return [...terms].sort((a, b) => b.length - a.length).slice(0, 12);
+}
+function personMentionExcerpt(text, terms) {
+  const t = String(text || '');
+  let at = -1;
+  for (const w of terms) { const i = t.indexOf(w); if (i >= 0 && (at < 0 || i < at)) at = i; }
+  if (at < 0) return '';
+  const from = Math.max(0, at - 80), to = Math.min(t.length, at + 170);
+  return (from > 0 ? '…' : '') + t.slice(from, to).replace(/\s+/g, ' ').trim() + (to < t.length ? '…' : '');
+}
+function personMentionHistory(m, max = 3) {
+  const terms = personCardTerms(m);
+  if (!terms.length) return [];
+  let files = [];
+  try { files = fs.readdirSync(PATHS.diaryDir).filter((f) => f.endsWith('.jsonl')).sort().reverse(); } catch { return []; }
+  const hits = [];
+  for (const f of files) {
+    let lines = [];
+    try { lines = fs.readFileSync(path.join(PATHS.diaryDir, f), 'utf8').split('\n'); } catch { continue; }
+    for (let i = lines.length - 1; i >= 0 && hits.length < max; i -= 1) {
+      let e = null; try { e = JSON.parse(lines[i]); } catch { continue; }
+      if (!e || e.kind !== 'turn') continue;
+      for (const [who, raw] of [['雪风', e.assistant], ['丹阳', e.user]]) {
+        if (hits.length >= max) break;
+        const ex = personMentionExcerpt(raw, terms);
+        if (ex) hits.push({ ts: e.ts || '', who, text: ex, hash: e.hash || '' });
+      }
+    }
+    if (hits.length >= max) break;
+  }
+  return hits;
+}
+function personCardProfile(m, linked) {
+  const rel = (String(m.meaning || '').match(/亲疏[：:]\s*[^。；\n]+/) || [''])[0].trim();
+  let wikiDetail = [];
+  try {
+    const core = String(m.keyword || '').split(/[（(]/)[0].trim();
+    wikiDetail = readJsonl(PATHS.wiki).filter((w) => w && !w.voided && (w.subject === m.keyword || w.subject === core)).map((w) => String(w.text || '').trim()).filter(Boolean);
+  } catch {}
+  const details = [m.detail ? String(m.detail) : '', ...linked.map((x) => String(x.meaning || '').trim()), ...wikiDetail].filter(Boolean);
+  const hist = personMentionHistory(m, 3);
+  return {
+    name: String(m.cardName || String(m.keyword || '').split(/[（(]/)[0] || m.keyword || '').trim(),
+    relation: rel,
+    intro: String(m.meaning || '').trim(),
+    lastMention: hist[0] || null,
+    appearance: String(m.appearance || '').trim(),
+    details,
+    recentMessages: hist,
+    aliases: Array.isArray(m.aliases) ? m.aliases.slice(0, 12) : [],
+  };
+}
+
 function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '') {
   const allRows = readJsonl(PATHS.relations).filter((e) => !!e);
   const needle = String(q || '').trim().toLowerCase();
@@ -4947,7 +5007,7 @@ function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '
     const ym = String(m.ts || '').slice(0, 7);
     if (monthWant && ym !== monthWant) continue;
     if (ym) months[ym] = (months[ym] || 0) + 1;
-    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length });
+    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length, profile: personCardProfile(m, linked) });
   }
   out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
   const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
