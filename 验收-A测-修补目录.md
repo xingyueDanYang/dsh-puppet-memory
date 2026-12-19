@@ -312,3 +312,5 @@
 | A-176 | 关系旧账按子代理审：7人物主档重写、龙娘撤personCard转系列介绍、26条stale标废；topic75/unclear4保留当介绍 | 〔数据〕 | 7张人物主卡用审核文本替换（去掉重复/无来源 claims），龙娘改成《龙娘三视图》三只系列并去身份tag，小狐狸去GLM别名，stale26标废；备份 snapshot-20261219104843 | 有效关系117→91，personCard 8→7，links4；browse people=7/relations=91；memory_guide rebuild 951节点 | 用 snapshot-20261219104843 或 relations-before-audit-fix 备份回滚 |
 
 | A-177 | 丹阳：关系里还剩这么多——91 = 7主档 + 4关联子条 + 75 topic + 4 unclear + 龙娘 1；关系 tab 仍显示全量 relations | 〔界面〕 | 0.71.5 关系 tab 改走人物视图=7；新增「介绍」tab（browseIntroItems）收 80 条非人物；全部仍 91；voided=1 的 UI 参数不再让人物/介绍混入已屏蔽 | check-0715: people/relations 7、intros 80、all 694(relations91)，browse 22/22、全量 149/149 | 回滚 0.71.5 commit |
+
+| A-178 | 丹阳：把和自动抽取宠物的相关内容删了，太乱了 | 〔数据〕〔默认〕 | deep/records.jsonl 删 18 条 source=自动抽取（17宠物+1 设定|饮食噪声），24→6手写保留；AUTO_RECORD_ATTR 摘掉宠物规则不再自动抽；宠物关系 pets: 不动 | records 24→6；grep 宠物 in records=0；affected tests 通过；全量 149/149 | snapshot-20261219110259 / backup records-before-delete-autopet；回滚 0.71.6 |

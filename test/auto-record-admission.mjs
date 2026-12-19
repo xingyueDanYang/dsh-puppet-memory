@@ -31,9 +31,9 @@ try {
   rows = fs.readFileSync(path.join(TMP, "deep", "records.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   ok("纯英文技术词不当主词", !rows.some((r) => r.sub === "CP" || r.sub === "memory_write"), JSON.stringify(rows.map((r) => r.sub)));
 
-  autoRecordFromTurn({ user: "高姐今天没来，隔壁的猫又趴在我腿上不走", assistant: "", session: "s1", where: "t3" });
+  autoRecordFromTurn({ user: "高姐今天没来，隔壁的猫爱吃鱼", assistant: "", session: "s1", where: "t3" });
   rows = fs.readFileSync(path.join(TMP, "deep", "records.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  ok("远处属性不硬配给人名", !rows.some((r) => r.sub === "高姐" && r.attr === "宠物"), JSON.stringify(rows.filter((r) => r.sub === "高姐")));
+  ok("远处属性不硬配给人名", !rows.some((r) => r.where === "t3" && r.sub === "高姐" && r.attr === "饮食"), JSON.stringify(rows.filter((r) => r.where === "t3")));
 
   const bad = rows.filter((r) => /[）)]$|跳过|^[（(]/.test(String(r.state || "")));
   ok("属性值不留标点碎片", bad.length === 0, JSON.stringify(bad));

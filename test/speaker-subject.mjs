@@ -34,13 +34,13 @@ try {
   ok("超长截到 24", speakerFromEvents([ev({ kind: "user", speaker: "一二三四五六七八九十一二三四五六七八九十一二三四五六七八" })], {}).length === 24);
 
   // ⑦ 发言人当主词：正文里没有他的名字也能记（「猫又趴我腿上了」）
-  autoRecordFromTurn({ session: "s1", ts: new Date().toISOString(), where: "s1#1-2", user: "猫又趴我腿上了", assistant: "", speaker: "阿杰" });
+  autoRecordFromTurn({ session: "s1", ts: new Date().toISOString(), where: "s1#1-2", user: "爱吃饺子这件事大家都知道", assistant: "", speaker: "阿杰" });
   const hit = rows().find((r) => r && r.sub === "阿杰");
   ok("发言人成为主词", Boolean(hit), JSON.stringify(rows().map((r) => r.sub)));
-  ok("抽到的是宠物这条", Boolean(hit && r_attr(hit) === "宠物"), hit ? r_attr(hit) : "");
+  ok("抽到的是饮食这条", Boolean(hit && r_attr(hit) === "饮食"), hit ? r_attr(hit) : "");
   // ⑧ 没有 speaker 时，正文里没名字就抽不出（旧行为不变）
   const before = rows().length;
-  autoRecordFromTurn({ session: "s1", ts: new Date().toISOString(), where: "s1#3-4", user: "猫又趴我腿上了", assistant: "" });
+  autoRecordFromTurn({ session: "s1", ts: new Date().toISOString(), where: "s1#3-4", user: "爱吃饺子这件事大家都知道", assistant: "" });
   ok("无 speaker 不新增", rows().length === before);
 
   // ⑨ 用户自己加的映射表（临时文件即接口）：state/speaker-map.json
