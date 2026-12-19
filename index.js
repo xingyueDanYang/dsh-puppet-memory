@@ -4932,7 +4932,7 @@ function personCardTerms(m) {
   const aliasList = Array.isArray(m.aliases) ? m.aliases : String(m.aliases || '').split(/[、,，\s]+/);
   for (const a of aliasList) add(a);
   for (const part of String(m.keyword || '').split(/[（()）\/、·|｜]/)) add(part);
-  return [...terms].sort((a, b) => b.length - a.length).slice(0, 12);
+  return [...terms].filter((t) => !/^(二创角色|拟人|作者的角色)$/.test(t)).sort((a, b) => b.length - a.length).slice(0, 12);
 }
 function personMentionExcerpt(text, terms) {
   const t = String(text || '');

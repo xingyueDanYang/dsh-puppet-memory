@@ -328,3 +328,5 @@
 | A-184 | 丹阳：①重要的人上限取消②加 9相关（链接联系档案）10修改（上次原文hash+时间）③检索慢，用guide索引，触发只主名别名 | 〔界面〕〔默认〕 | 0.72.1: profile.related/modified；guide候选→diary确认；cue仅personCard；browse无limit；social person list默认全部 | guide提速197→158ms；browse27/27 relation-cue6/6 全量150/150；14人全触发 | 0.72.1 commit |
 
 | A-185 | 丹阳：分得清两个雪风；人物里的雪风要关闭触发，不然每天都会提到 | 〔默认〕 | 0.72.2 给「雪风」personCard 标 noCue:true，relationCuePersons 跳过 noCue；仍保留人物卡 | buildRelationCue("雪风大人在吗")=""；小狐狸仍触发；relation-cue7/7 browse27/27 全量150/150；backup snapshot-20261219124553 | 0.72.2 commit |
+
+| A-186 | 丹阳：检查代码和新的内容有没有问题 | 〔默认〕 | 0.72.3：过滤 personCardTerms 描述括注「二创角色」误触发；social person list 50说明改不传=全部；复核 noCue/related/modified/无上限 | relation-cue9/9、browse27/27、全量150/150；browse 无二创角色cue | 0.72.3 commit |

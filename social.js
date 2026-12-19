@@ -1194,7 +1194,7 @@ export function registerSocialTools(register, output, social, extra = {}) {
         candidateId: { type: "string", description: "person：identity-merge/reject 候选 id" },
         group: { type: "string", description: "person：identity-split 拆出的群" },
         note: { type: "string", description: "person：identity-* 备注（记进候选）" },
-        limit: { type: "number", description: "person：list 最多条数，默认 50" },
+        limit: { type: "number", description: "person：list 最多条数；不传 = 全部（无人数上限）" },
       },
       required: ["kind"],
     },
