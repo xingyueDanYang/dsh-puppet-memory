@@ -517,7 +517,7 @@ window.__ModuleLoader__.load({
       const [deep, setDeep] = useState(false)
       // 2026-11-28：按月份筛（空 = 全部）
       const [month, setMonth] = useState('')
-      const TYPES = [['all', '全部'], ['people', '人物'], ['wiki', '认识页'], ['records', '记录'], ['events', '事件'], ['notes', '笔记'], ['relations', '关系'], ['sayings', '常言'], ['memo', '便签']]
+      const TYPES = [['all', '全部'], ['people', '关系'], ['wiki', '认识页'], ['records', '记录'], ['events', '事件'], ['notes', '笔记'], ['intros', '介绍'], ['sayings', '常言'], ['memo', '便签']]
       const load = useCallback(async () => {
         setError('')
         try {

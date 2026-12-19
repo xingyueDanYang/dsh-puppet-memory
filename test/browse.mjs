@@ -9,7 +9,7 @@ fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true }
 const j = (p, rows) => fs.writeFileSync(path.join(TMP, p), rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
 j("behavior/wiki.jsonl", [{ kind: "wiki", id: "wk-aaa111", ts: "2026-11-26T10:00:00+08:00", subject: "露米", text: "蓝色星原的角色", source: "丹阳" }]);
 j("behavior/notes.jsonl", [{ hash: "n1aaaaaaaa", ts: "2026-11-25T10:00:00+08:00", text: "记忆插件要实用", title: "原则" }]);
-j("behavior/relations.jsonl", [{ hash: "r1aaaaaaaa", ts: "2026-11-24T10:00:00+08:00", person: "丹阳", text: "主人" }, { hash: "r2bbbbbbbb", ts: "2026-11-26T10:00:00+08:00", keyword: "小狐狸", meaning: "外部 AI 同事，负责代码审查", aliases: ["嘎啦嘛", "GLM"], tags: ["身份"], source: "丹阳", personCard: true }, { hash: "r3cccccccc", ts: "2026-11-26T11:00:00+08:00", keyword: "大肥鱼", meaning: "主档：二创角色", tags: ["身份"], personCard: true }, { hash: "r4dddddddd", ts: "2026-11-26T11:01:00+08:00", keyword: "大肥鱼形象", meaning: "小肥鱼是萝莉版", person: "大肥鱼" }]);
+j("behavior/relations.jsonl", [{ hash: "r1aaaaaaaa", ts: "2026-11-24T10:00:00+08:00", keyword: "旧话题", meaning: "主人" }, { hash: "r2bbbbbbbb", ts: "2026-11-26T10:00:00+08:00", keyword: "小狐狸", meaning: "外部 AI 同事，负责代码审查", aliases: ["嘎啦嘛", "GLM"], tags: ["身份"], source: "丹阳", personCard: true }, { hash: "r3cccccccc", ts: "2026-11-26T11:00:00+08:00", keyword: "大肥鱼", meaning: "主档：二创角色", tags: ["身份"], personCard: true }, { hash: "r4dddddddd", ts: "2026-11-26T11:01:00+08:00", keyword: "大肥鱼形象", meaning: "小肥鱼是萝莉版", person: "大肥鱼" }]);
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { browseItems, browseVoid, browseRestore } = mod;
 let pass = 0; const fails = [];
@@ -26,7 +26,9 @@ try {
   const people = browseItems("people");
   ok("人物页一人一卡", people.total === 2 && people.counts.people === 2 && people.items.some((x) => x.title === "小狐狸") && people.items.some((x) => x.title === "大肥鱼"), JSON.stringify(people.counts));
   ok("人物卡聚合 person 子条", people.items.find((x) => x.title === "大肥鱼")?.text.includes("小肥鱼是萝莉版") === true && people.items.find((x) => x.title === "大肥鱼")?.relatedCount === 1);
-  ok("关系页仍列全部关系条（含人物卡）", rel.total >= 4 && rel.items.some((x) => x.title === "大肥鱼"));
+  const intros = browseItems("intros");
+  ok("关系页只列 2 张人物卡，不再混话题", rel.total === 2 && !rel.items.some((x) => x.title === "旧话题"));
+  ok("介绍页收着非人物 1 条", intros.total === 1 && intros.items[0].title === "旧话题", JSON.stringify(intros));
   const search = browseItems("all", "露米");
   ok("可搜内容", search.items.length === 1 && search.items[0].type === "wiki", JSON.stringify(search.counts));
   const bad = browseVoid("notes", "n1aaaaaaaa", "");

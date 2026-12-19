@@ -4937,7 +4937,7 @@ function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '
   const out = [];
   const months = {};
   for (const m of allRows.filter((e) => e.personCard === true)) {
-    if (m.voided && !includeVoided) continue;
+    if (m.voided) continue; // 0.71.5：普通列表永远不把已屏蔽混进来（includeVoided 是 UI 的统计开关，不是显示开关）
     const linked = allRows.filter((e) => !e.voided && e !== m && e.person === m.keyword);
     const text = [String(m.meaning || '')].concat(linked.map((e) => `〔${e.keyword}〕${e.meaning || ''}`)).join('\n\n');
     const aliases = Array.isArray(m.aliases) ? m.aliases.join('、') : '';
@@ -4951,11 +4951,35 @@ function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '
   }
   out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
   const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
-  return { ok: true, total: out.length, counts: { people: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: out.filter((x) => x.voided).length };
+  return { ok: true, total: out.length, counts: { people: out.length, relations: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: out.filter((x) => x.voided).length };
+}
+
+// 2026-12-19：不是人物的旧关系/约定/话题 → 只当「介绍」看，不进「关系」（关系只显示 7 张人物卡）。
+function browseIntroItems(q = '', limit = 200, includeVoided = false, month = '') {
+  const rows = readJsonl(PATHS.relations).filter((e) => !!e && e.personCard !== true && !e.person);
+  const needle = String(q || '').trim().toLowerCase();
+  const monthWant = String(month || '').trim();
+  const months = {};
+  const out = [];
+  for (const e of rows) {
+    if (e.voided) continue;
+    const title = e.keyword || e.title || (e.meaning || '').slice(0, 30);
+    const text = e.meaning || e.text || '';
+    const meta = [e.source ? '出处：' + e.source : '', Array.isArray(e.aliases) && e.aliases.length ? '别名：' + e.aliases.join('、') : ''].filter(Boolean).join(' · ');
+    if (needle && !(`${title} ${text} ${meta}`.toLowerCase().includes(needle))) continue;
+    const ym = String(e.ts || '').slice(0, 7);
+    if (monthWant && ym !== monthWant) continue;
+    if (ym) months[ym] = (months[ym] || 0) + 1;
+    out.push({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title, text, meta, canDelete: true, intro: true });
+  }
+  out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
+  return { ok: true, total: out.length, counts: { intros: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: out.filter((x) => x.voided).length };
 }
 
 function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, month = '') {
-  if (type === 'people') return browsePeopleItems(q, limit, includeVoided, month);
+  if (type === 'people' || type === 'relations') return browsePeopleItems(q, limit, includeVoided, month);
+  if (type === 'intros') return browseIntroItems(q, limit, includeVoided, month);
   const want = String(type || 'all');
   const onlyVoid = want === 'voided';
   const needle = String(q || '').trim().toLowerCase();

@@ -1,5 +1,6 @@
 # 版本历史
 
+- **0.71.5（2026-12-19，本机实验，未发布）**：**关系 / 介绍拆开**。丹阳问「怎么关系里还剩这么多」：91 = 7 人物主档 + 4 关联子条 + 75 topic + 4 unclear + 龙娘系列 1。0.71.4 虽把 8→7 人物卡，但「关系」tab 仍读 relations 全量。0.71.5：`browseItems("relations")` 改走 `browsePeopleItems`（关系 = 7 张人物卡）；新增 `browseIntroItems` 与「介绍」tab 收非人物 80 条（75 topic + 4 unclear + 龙娘），没删；「全部」仍含 91 relations。顺手修：UI 传 voided=1 时，人物/介绍列表会把已屏蔽条目混进来——现两个 helper 都永远跳过 e.voided。`browse` 22 项；全量 149/149。
 - **0.71.4（2026-12-19，本机实验，未发布）**：**四条优化**。① digest 盲区：pre-step 的 `lastInjected` 指纹在 self 块前算、不含 `selfText/userBg`，只改经历会被「内容未变」挡回；现在先做无副作用的 self 预览（wantSelf/selfText/userBg）纳入 digest 与早退条件，过门后才写 lastSelfHash/lastSelfTurn。② 每日改卡提醒：`dailyReviewDates()` 用 05:00 换日，`buildDailyReviewCue()` 在每天第一次新用户消息且昨天没有「昨日大概」experience 时注入【记忆·每日改卡】；`state/daily-review.json.lastPromptedDate` 同日不重复，提醒有昨日 entry 就免。③ `memory_write` 新增可选 `brief`（≤120 字，超长拒；relation/user/experience 落盘）；`顺手取回` 读显式 brief，relation 自动补 keyword＋aliases（不重复已出现的）。④ 经历显示 ≥2700/3000 字时自我卡末尾提醒「快满了」先整合。新增 `test/daily-review-0719.mjs` 5 项；`self-display-0712` 6 项、`inject-recall` 20 项；全量 149/149。
 - **2026-12-19 关系旧账清理（按子代理只读审核）**：7 张人物主档按审核重写（大肥鱼、小狐狸、Ornn、克劳德、千问、豆包、weijie-5）；「龙娘（作者的角色）」撤下人物卡并更正为《龙娘三视图》系列（GPT 娘、Image 2 娘、Codex 娘三只，不是单独一个人）；小狐狸去掉 GLM 别名。26 条 stale 标废（117→91 条有效），75 条 topic 与 4 条 unclear 保留当介绍。
 
