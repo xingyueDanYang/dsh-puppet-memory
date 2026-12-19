@@ -873,14 +873,15 @@ export function createSocialRunners(output, social) {
         replied: { type: "boolean", description: "event 用：我回了没" },
         result: { type: "string", description: "event 用：结果备注" },
         level: { type: "number", description: "update 用：熟悉度 0 公开 / 1 熟人 / 2 主人" },
-        limit: { type: "number", description: "list 用：最多几条，默认 50" },
+        limit: { type: "number", description: "list 用：最多几条；不传 = 全部（无人数上限）" },
       },
     },
     output,
     execute: guard(async (args) => {
       const action = String(args.action || "list");
       if (action === "list") {
-        const rows = social.listEntities("person").slice(0, Number(args.limit) || 50);
+        const allPersons = social.listEntities("person");
+        const rows = args.limit ? allPersons.slice(0, Number(args.limit)) : allPersons; // 2026-12-19：取消重要的人人数上限，不传 limit = 全部
         if (!rows.length) return "还没有登记任何人。用 memory_social kind=person action=add 加第一个。";
         return rows
           .map((p) => {

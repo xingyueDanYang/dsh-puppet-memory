@@ -558,6 +558,8 @@ window.__ModuleLoader__.load({
           '外形外观：' + (p.appearance || '—'),
           '详细内容：' + (p.details && p.details.length ? p.details.join('\n') : '—'),
           '最近消息：' + recent,
+          '相关：' + ((p.related && p.related.length) ? Array.from(new Set(p.related.map((x) => x.title).filter(Boolean))).join('、') + '（联系 ' + p.related.length + ' 条）' : '—'),
+          '修改：' + (p.modified ? ((p.modified.at || '时间未记') + ' · 原文 #' + (p.modified.hash || 'hash未记')) : '—'),
         ].filter(Boolean).join('\n')
       }
       const counts = (data && data.counts) || {}

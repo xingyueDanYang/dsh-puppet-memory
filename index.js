@@ -3456,16 +3456,9 @@ function relationCuePersons() {
   try { rows = readJsonl(PATHS.relations); } catch { return []; }
   const out = [];
   for (const r of rows) {
-    if (!r || r.voided) continue;
-    const tags = Array.isArray(r.tags) ? r.tags : [];
-    if (!tags.some((t) => PERSON_TAGS.includes(String(t)))) continue;
-    const core = String(r.keyword || "").split(/[（(·、/｜|]/)[0].trim();
-    const words = [];
-    if (core.length >= 2 && core.length <= 4) words.push(core);
-    for (const a of String(r.aliases || "").split(/[、,，/｜|]/).map((x) => x.trim())) {
-      if (a.length >= 2 && a.length <= 4 && !words.includes(a)) words.push(a);
-    }
-    if (words.length) out.push({ name: core || words[0], words });
+    if (!r || r.voided || r.personCard !== true) continue; // 2026-12-19：只认人物主档，不再拿带标签的子条/旧条触发
+    const words = personCardTerms(r); // 主名 + 别名；不读 meaning 全文
+    if (words.length) out.push({ name: words[0], words });
   }
   return out;
 }
@@ -4935,49 +4928,90 @@ function personCardTerms(m) {
   const terms = new Set();
   const add = (x) => { const t = String(x || '').trim(); if (t.length >= 2) terms.add(t); };
   add(m.keyword); add(String(m.keyword || '').split(/[（(]/)[0]);
-  for (const a of Array.isArray(m.aliases) ? m.aliases : []) add(a);
+  const aliasList = Array.isArray(m.aliases) ? m.aliases : String(m.aliases || '').split(/[、,，\s]+/);
+  for (const a of aliasList) add(a);
   for (const part of String(m.keyword || '').split(/[（()）\/、·|｜]/)) add(part);
   return [...terms].sort((a, b) => b.length - a.length).slice(0, 12);
 }
 function personMentionExcerpt(text, terms) {
   const t = String(text || '');
   let at = -1;
-  for (const w of terms) { const i = t.indexOf(w); if (i >= 0 && (at < 0 || i < at)) at = i; }
+  const tl = t.toLowerCase();
+  for (const w of terms) { const i = t.indexOf(w) >= 0 ? t.indexOf(w) : tl.indexOf(String(w).toLowerCase()); if (i >= 0 && (at < 0 || i < at)) at = i; }
   if (at < 0) return '';
   const from = Math.max(0, at - 80), to = Math.min(t.length, at + 170);
   return (from > 0 ? '…' : '') + t.slice(from, to).replace(/\s+/g, ' ').trim() + (to < t.length ? '…' : '');
 }
-function personMentionHistory(m, max = 3) {
+function buildGuideMentionContext() {
+  const ctx = { guide: [], textCache: new Map(), turnCache: new Map() };
+  try {
+    ctx.guide = readJsonl(PATHS.guide).filter((g) => g && g.kind === 'turn' && g.hash && g.file);
+    ctx.guide.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  } catch {}
+  ctx.getTurn = (g) => {
+    if (ctx.turnCache.has(g.hash)) return ctx.turnCache.get(g.hash);
+    let txt = ctx.textCache.get(g.file);
+    if (txt === undefined) {
+      try { txt = fs.readFileSync(path.isAbsolute(g.file) ? g.file : path.join(MEM_DIR, g.file), 'utf8'); } catch { txt = ''; }
+      ctx.textCache.set(g.file, txt);
+    }
+    let e = null, pos = -1;
+    while (txt && (pos = txt.indexOf(g.hash, pos + 1)) >= 0) {
+      const from = txt.lastIndexOf('\n', pos) + 1;
+      let to = txt.indexOf('\n', pos); if (to < 0) to = txt.length;
+      try { const x = JSON.parse(txt.slice(from, to)); if (x && x.kind === 'turn' && String(x.hash) === String(g.hash)) { e = x; break; } } catch {}
+    }
+    ctx.turnCache.set(g.hash, e); return e;
+  };
+  return ctx;
+}
+function personMentionHistory(m, max = 3, ctx = null) {
   const terms = personCardTerms(m);
   if (!terms.length) return [];
-  let files = [];
-  try { files = fs.readdirSync(PATHS.diaryDir).filter((f) => f.endsWith('.jsonl')).sort().reverse(); } catch { return []; }
-  const hits = [];
-  for (const f of files) {
-    let lines = [];
-    try { lines = fs.readFileSync(path.join(PATHS.diaryDir, f), 'utf8').split('\n'); } catch { continue; }
-    for (let i = lines.length - 1; i >= 0 && hits.length < max; i -= 1) {
-      let e = null; try { e = JSON.parse(lines[i]); } catch { continue; }
-      if (!e || e.kind !== 'turn') continue;
-      for (const [who, raw] of [['雪风', e.assistant], ['丹阳', e.user]]) {
-        if (hits.length >= max) break;
-        const ex = personMentionExcerpt(raw, terms);
-        if (ex) hits.push({ ts: e.ts || '', who, text: ex, hash: e.hash || '' });
-      }
-    }
+  const hits = []; const seen = new Set();
+  const take = (e, who, raw) => {
+    if (!raw || hits.length >= max) return;
+    const ex = personMentionExcerpt(raw, terms);
+    if (!ex) return;
+    const k = String(e.hash || '') + '|' + who; if (seen.has(k)) return; seen.add(k);
+    hits.push({ ts: e.ts || '', who, text: ex, hash: e.hash || '' });
+  };
+  if (!ctx) ctx = buildGuideMentionContext();
+  for (const g of ctx.guide || []) {
     if (hits.length >= max) break;
+    const ks = Array.isArray(g.keywords) ? g.keywords : [];
+    if (!ks.some((k) => { const lk = String(k).toLowerCase(); return terms.some((t) => { const lt = String(t).toLowerCase(); return lt.includes(lk) || lk.includes(lt); }); })) continue;
+    const e = ctx.getTurn(g); if (!e) continue;
+    take(e, '雪风', e.assistant); take(e, '丹阳', e.user);
+  }
+  if (hits.length < max) {
+    let files = []; try { files = fs.readdirSync(PATHS.diaryDir).filter((f) => f.endsWith('.jsonl')).sort().reverse(); } catch {}
+    for (const f of files) {
+      let txt = ''; try { txt = fs.readFileSync(path.join(PATHS.diaryDir, f), 'utf8'); } catch { continue; }
+      for (const line of txt.split('\n').reverse()) {
+        if (hits.length >= max) break;
+        if (!line.trim()) continue;
+        let e = null; try { e = JSON.parse(line); } catch { continue; }
+        if (!e || e.kind !== 'turn') continue;
+        take(e, '雪风', e.assistant); take(e, '丹阳', e.user);
+      }
+      if (hits.length >= max) break;
+    }
   }
   return hits;
 }
-function personCardProfile(m, linked) {
+
+function personCardProfile(m, linked, mentionCtx = null) {
   const rel = (String(m.meaning || '').match(/亲疏[：:]\s*[^。；\n]+/) || [''])[0].trim();
-  let wikiDetail = [];
+  let wikiRows = [];
   try {
     const core = String(m.keyword || '').split(/[（(]/)[0].trim();
-    wikiDetail = readJsonl(PATHS.wiki).filter((w) => w && !w.voided && (w.subject === m.keyword || w.subject === core)).map((w) => String(w.text || '').trim()).filter(Boolean);
+    wikiRows = readJsonl(PATHS.wiki).filter((w) => w && !w.voided && (w.subject === m.keyword || w.subject === core));
   } catch {}
+  const wikiDetail = wikiRows.map((w) => String(w.text || '').trim()).filter(Boolean);
+  const related = wikiRows.map((w) => ({ id: w.id || w.hash || '', title: w.subject || '', hash: w.hash || w.id || '', ts: w.ts || '' }));
   const details = [m.detail ? String(m.detail) : '', ...linked.map((x) => String(x.meaning || '').trim()), ...wikiDetail].filter(Boolean);
-  const hist = personMentionHistory(m, 3);
+  const hist = personMentionHistory(m, 3, mentionCtx);
   return {
     name: String(m.cardName || String(m.keyword || '').split(/[（(]/)[0] || m.keyword || '').trim(),
     relation: rel,
@@ -4987,6 +5021,8 @@ function personCardProfile(m, linked) {
     details,
     recentMessages: hist,
     aliases: Array.isArray(m.aliases) ? m.aliases.slice(0, 12) : [],
+    related,
+    modified: m.modified || null,
   };
 }
 
@@ -4996,6 +5032,7 @@ function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '
   const monthWant = String(month || '').trim();
   const out = [];
   const months = {};
+  let mentionCtx = null;
   for (const m of allRows.filter((e) => e.personCard === true)) {
     if (m.voided) continue; // 0.71.5：普通列表永远不把已屏蔽混进来（includeVoided 是 UI 的统计开关，不是显示开关）
     const linked = allRows.filter((e) => !e.voided && e !== m && e.person === m.keyword);
@@ -5007,11 +5044,11 @@ function browsePeopleItems(q = '', limit = 200, includeVoided = false, month = '
     const ym = String(m.ts || '').slice(0, 7);
     if (monthWant && ym !== monthWant) continue;
     if (ym) months[ym] = (months[ym] || 0) + 1;
-    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length, profile: personCardProfile(m, linked) });
+    out.push({ voided: !!m.voided, type: 'relations', id: m.hash, ts: m.ts, title: m.keyword, text, meta, canDelete: true, personCard: true, relatedCount: linked.length, profile: personCardProfile(m, linked, mentionCtx || (mentionCtx = buildGuideMentionContext())) });
   }
   out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
   const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
-  return { ok: true, total: out.length, counts: { people: out.length, relations: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: out.filter((x) => x.voided).length };
+  return { ok: true, total: out.length, counts: { people: out.length, relations: out.length }, months, items: out, voided: [], voidedTotal: out.filter((x) => x.voided).length }; // 2026-12-19：人物卡取消人数上限（不再按 limit 截断）
 }
 
 // 2026-12-19：不是人物的旧关系/约定/话题 → 只当「介绍」看，不进「关系」（关系只显示 7 张人物卡）。
@@ -11107,6 +11144,8 @@ function writeMemoryCore(args) {
         }
       }
       entry.useCount = Number(old.useCount || 0);
+      if (old.hash && old.hash !== entry.hash) entry.modified = { at: ts, hash: old.hash };
+      else if (old.modified && !entry.modified) entry.modified = old.modified;
       entry.cue = mergeCue(entry.cue, old.cue) || undefined;
       if (!entry.cue) delete entry.cue;
       if (!userNote && old.note) entry.note = old.note;

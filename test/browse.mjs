@@ -29,7 +29,7 @@ try {
   ok("人物页一人一卡", people.total === 2 && people.counts.people === 2 && people.items.some((x) => x.title === "小狐狸") && people.items.some((x) => x.title === "大肥鱼"), JSON.stringify(people.counts));
   ok("人物卡聚合 person 子条", people.items.find((x) => x.title === "大肥鱼")?.text.includes("小肥鱼是萝莉版") === true && people.items.find((x) => x.title === "大肥鱼")?.relatedCount === 1);
   const fox = people.items.find((x) => x.title === "小狐狸");
-  ok("人物卡有 8 字段 profile", Boolean(fox?.profile) && ["name","relation","intro","lastMention","appearance","details","recentMessages","aliases"].every((k) => Object.prototype.hasOwnProperty.call(fox.profile, k)), JSON.stringify(fox?.profile && Object.keys(fox.profile)));
+  ok("人物卡有 8 字段 profile", Boolean(fox?.profile) && ["name","relation","intro","lastMention","appearance","details","recentMessages","aliases","related","modified"].every((k) => Object.prototype.hasOwnProperty.call(fox.profile, k)), JSON.stringify(fox?.profile && Object.keys(fox.profile)));
   ok("最近提到从日记原文按别名抽到最新一条", fox?.profile.lastMention?.text.includes("嘎啦嘛") === true && fox?.profile.recentMessages.length === 2, JSON.stringify(fox?.profile.recentMessages));
   ok("详细内容取 person 子条", people.items.find((x) => x.title === "大肥鱼")?.profile.details.includes("小肥鱼是萝莉版") === true);
   const intros = browseItems("intros");
