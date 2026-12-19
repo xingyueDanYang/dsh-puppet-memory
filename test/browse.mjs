@@ -38,12 +38,13 @@ try {
   ok("按 hash 标废", del.ok === true, del.message);
   ok("标废后列表里没有", browseItems("notes").items.length === 0);
   const normal = browseItems("notes", "", 200, true);
-  ok("已屏蔽不进正常列表", normal.items.length === 0 && normal.voidedTotal === 1, JSON.stringify({ items: normal.items.length, voidedTotal: normal.voidedTotal }));
-  const vtab = browseItems("voided");
-  ok("已屏蔽单独一页", vtab.items.length === 1 && vtab.items[0].voided === true && vtab.total === 1, JSON.stringify({ items: vtab.items.length, total: vtab.total }));
+  ok("标废后不进正常列表（旧书另算）", normal.items.length === 0 && normal.voidedTotal === 0, JSON.stringify({ items: normal.items.length, voidedTotal: normal.voidedTotal }));
+  const vtab = browseItems("oldbook");
+  ok("标废进旧书单独一页", vtab.items.length === 1 && vtab.items[0].voided === true && vtab.items[0].oldBook === true && vtab.total === 1, JSON.stringify({ items: vtab.items.length, total: vtab.total }));
+  ok("已屏蔽为空", browseItems("voided").total === 0);
   const back = browseRestore("notes", "n1aaaaaaaa");
   ok("可恢复（双向）", back.ok === true, back.message);
-  ok("恢复后重新出现", browseItems("notes").items.length === 1);
+  ok("恢复后重新出现并离开旧书", browseItems("notes").items.length === 1 && browseItems("oldbook").items.length === 0);
   const dw = browseVoid("wiki", "wk-aaa111", "写错了");
   ok("认识页可标废", dw.ok === true, dw.message);
   ok("认识页标废后那条不出现", browseItems("wiki").items.every((x) => x.title !== "露米"));

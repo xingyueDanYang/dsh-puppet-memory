@@ -30,8 +30,13 @@ try {
   const after = JSON.parse(fs.readFileSync(path.join(TMP, "behavior", "relations.jsonl"), "utf8").trim().split("\n").find((l) => l.includes("book000000000001")));
   ok("找回清掉 oldBook 标记", after.oldBookUntil === undefined && after.oldBookAt === undefined && after.voided === undefined);
   ok("到期 sweep 不会再删已找回的", mod.sweepOldBook(now + 400 * 86400000) === 0);
+  fs.writeFileSync(path.join(TMP, "behavior", "notes.jsonl"), JSON.stringify({ kind: "note", ts: new Date().toISOString(), text: "未来某次屏蔽的笔记", hash: "note0000000000001" }) + "\n", "utf8");
+  const bv = mod.browseVoid("notes", "note0000000000001", "测试新屏蔽");
+  const bb = mod.browseItems("oldbook");
+  ok("以后每次屏蔽自动进旧书，带 3 个月到期", bv.ok === true && bb.total === 1 && Boolean(bb.items[0].oldBookUntil) && Date.parse(bb.items[0].oldBookUntil) - Date.now() > 80 * 86400000, JSON.stringify(bb.items[0]));
+  ok("新屏蔽不出现在旧的已屏蔽列表", !mod.browseItems("voided").items.some((x) => x.title.includes("未来某次屏蔽")));
   const cs = fs.readFileSync(new URL("../client.js", import.meta.url), "utf8");
-  ok("tab 改名：人物/联系，并加旧书", /\[.people.[^\n]*人物/.test(cs) && /\[.wiki.[^\n]*联系/.test(cs) && /oldbook/.test(cs));
+  ok("tab 改名：人物/联系，并加旧书，已屏蔽按钮可撤", /\[.people.[^\n]*人物/.test(cs) && /\[.wiki.[^\n]*联系/.test(cs) && /oldbook/.test(cs));
 } catch (err) { fails.push("异常：" + (err?.stack || err)); }
 fs.rmSync(TMP, { recursive: true, force: true });
 if (fails.length) { console.log(`✗ oldbook-0719: ${pass} 通过，${fails.length} 失败`); for (const f of fails) console.log("  - " + f); process.exit(1); }

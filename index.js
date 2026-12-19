@@ -4920,13 +4920,13 @@ function readRequestBody(req, limit = 64 * 1024) {
 // ---------------------------------------------------------------------------
 // ---- 记忆查看（A，2026-11-27 丹阳）：把「记了什么」摊开给人看，可看、可删 ----
 const BROWSE_TYPES = {
-  wiki: () => readJsonl(PATHS.wiki).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'wiki', id: e.id || e.hash, ts: e.ts, title: e.subject || '（无主体）', text: e.text || '', meta: e.source ? '出处：' + e.source : '', canDelete: true })),
-  events: () => readJsonl(PATHS.events).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'events', id: e.hash || e.id, ts: e.ts, title: e.subject || e.topic || '（无主题）', text: e.text || e.what || '', meta: e.source || '', canDelete: true })),
-  records: () => latestRecordRows().map((r) => ({ voided: !!r.voided, type: 'records', id: r.hash, ts: r.ts, title: `${r.sub} ｜ ${r.attr}`, text: String(r.value || ''), meta: r.source || '', canDelete: true })),
-  notes: () => readJsonl(PATHS.notes).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'notes', id: e.hash, ts: e.ts, title: e.title || e.label || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true })),
+  wiki: () => readJsonl(PATHS.wiki).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'wiki', id: e.id || e.hash, ts: e.ts, title: e.subject || '（无主体）', text: e.text || '', meta: e.source ? '出处：' + e.source : '', canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil } : {}) })),
+  events: () => readJsonl(PATHS.events).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'events', id: e.hash || e.id, ts: e.ts, title: e.subject || e.topic || '（无主题）', text: e.text || e.what || '', meta: e.source || '', canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil } : {}) })),
+  records: () => latestRecordRows().map((r) => ({ voided: !!r.voided, type: 'records', id: r.hash, ts: r.ts, title: `${r.sub} ｜ ${r.attr}`, text: String(r.value || ''), meta: r.source || '', canDelete: true, ...(r.oldBookUntil ? { oldBookUntil: r.oldBookUntil } : {}) })),
+  notes: () => readJsonl(PATHS.notes).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'notes', id: e.hash, ts: e.ts, title: e.title || e.label || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil } : {}) })),
   relations: () => readJsonl(PATHS.relations).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title: e.keyword || e.person || e.title || (e.meaning || e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: [e.source ? '出处：' + e.source : '', Array.isArray(e.aliases) && e.aliases.length ? '别名：' + e.aliases.join('、') : ''].filter(Boolean).join(' · '), canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil, oldBookAt: e.oldBookAt || "" } : {}) })),
-  sayings: () => readJsonl(PATHS.sayings).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'sayings', id: e.hash, ts: e.ts, title: e.keyword || e.term || e.title || (e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: e.source || '', canDelete: true })),
-  memo: () => readJsonl(PATHS.memo).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'memo', id: e.hash, ts: e.ts, title: (e.text || '').slice(0, 30), text: e.text || '', meta: '', canDelete: true })),
+  sayings: () => readJsonl(PATHS.sayings).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'sayings', id: e.hash, ts: e.ts, title: e.keyword || e.term || e.title || (e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: e.source || '', canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil } : {}) })),
+  memo: () => readJsonl(PATHS.memo).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'memo', id: e.hash, ts: e.ts, title: (e.text || '').slice(0, 30), text: e.text || '', meta: '', canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil } : {}) })),
 };
 
 // 2026-12-19：人物主档。一个人一整个条目：主档 meaning + 挂在它名下的 related（person=主档 keyword）。
@@ -4988,20 +4988,25 @@ function countVoidedNotOldBook() {
   return n;
 }
 export function sweepOldBook(nowMs = Date.now()) {
-  try {
-    const rows = readJsonl(PATHS.relations);
-    let n = 0;
-    const kept = [];
-    for (const r of rows) {
-      if (r && r.voided && r.oldBookUntil) {
-        const t = Date.parse(r.oldBookUntil);
-        if (Number.isFinite(t) && t <= nowMs) { n += 1; continue; }
+  let n = 0;
+  for (const file of [PATHS.relations, PATHS.notes, PATHS.sayings, PATHS.wiki, PATHS.events, PATHS.memo, PATHS.records]) {
+    try {
+      if (!fs.existsSync(file)) continue;
+      const rows = readJsonl(file);
+      const kept = [];
+      let hit = 0;
+      for (const r of rows) {
+        if (r && r.voided && r.oldBookUntil) {
+          const t = Date.parse(r.oldBookUntil);
+          if (Number.isFinite(t) && t <= nowMs) { hit += 1; continue; }
+        }
+        kept.push(r);
       }
-      kept.push(r);
-    }
-    if (n) writeJsonl(PATHS.relations, kept);
-    return n;
-  } catch { return 0; }
+      if (hit) writeJsonl(file, kept);
+      n += hit;
+    } catch {}
+  }
+  return n;
 }
 function browseOldBookItems(q = '', limit = 200, month = '') {
   try { sweepOldBook(); } catch {}
@@ -5009,7 +5014,11 @@ function browseOldBookItems(q = '', limit = 200, month = '') {
   const monthWant = String(month || '').trim();
   const months = {};
   const out = [];
-  for (const r of BROWSE_TYPES.relations().filter(isOldBookRow)) {
+  const bookRows = [];
+  for (const nm of Object.keys(BROWSE_TYPES)) {
+    try { for (const r of BROWSE_TYPES[nm]()) if (isOldBookRow(r)) bookRows.push(r); } catch {}
+  }
+  for (const r of bookRows) {
     if (needle && !(`${r.title || ''} ${r.text || ''} ${r.meta || ''}`.toLowerCase().includes(needle))) continue;
     const ym = String(r.ts || '').slice(0, 7);
     if (ym) months[ym] = (months[ym] || 0) + 1;
@@ -5107,6 +5116,9 @@ function browseRestore(type, id) {
     delete rest.voided;
     delete rest.voidReason;
     delete rest.voidAt;
+    delete rest.oldBook;
+    delete rest.oldBookAt;
+    delete rest.oldBookUntil;
     return rest;
   });
   if (!hit) return { ok: false, error: '没找到标废的这条' };
@@ -5132,7 +5144,7 @@ function browseVoid(type, id, reason) {
     const rid = String(r.id || r.hash || '');
     if (!rid || !rid.startsWith(want)) return r;
     if (!hit) hit = r;
-    return { ...r, voided: true, voidReason: clip(why, 120), voidAt: nowISO() };
+    return { ...r, voided: true, voidReason: clip(why, 120), voidAt: nowISO(), ...oldBookStamp() };
   });
   if (!hit) return { ok: false, error: '没找到这条（可能已被标废）' };
   writeJsonl(file, next);
@@ -7689,6 +7701,9 @@ function hardDeleteNote(rawHash) {
   return `已删除笔记 #${String(gone.hash || "").slice(0, 8)}（${String(gone.text || "").length} 字）；已归档到 behavior/archive/，要找回可从那里取。`;
 }
 
+const OLD_BOOK_MS = 90 * 24 * 3600 * 1000;
+function oldBookStamp() { return { oldBook: true, oldBookAt: nowISO(), oldBookUntil: new Date(Date.now() + OLD_BOOK_MS).toISOString() }; }
+
 function voidMemory(args) {
   const action = String(args?.action || "void");
   const reason = String(args?.reason || "").trim();
@@ -7733,6 +7748,7 @@ function voidMemory(args) {
         delete entry.oldBookUntil;
       } else {
         entry.voided = { at: nowISO(), reason: clip(reason, 200) };
+      Object.assign(entry, oldBookStamp());
         // 2026-11-20：替换链——旧条不删，但记清「被谁取代」，检索/定位时能一路追到新条
         const supBy = String(args?.by || "").trim().toLowerCase();
         if (supBy) entry.voided.supersededBy = supBy;
@@ -7757,6 +7773,7 @@ function voidMemory(args) {
       delete entry.oldBookUntil;
     } else {
       entry.voided = { at: nowISO(), reason: clip(reason, 200) };
+      Object.assign(entry, oldBookStamp());
     }
     guideTouched += 1;
   });
@@ -9839,7 +9856,7 @@ function voidRecord(target, reason = "") {
     const matchHash = !keyWant && r.hash && String(r.hash).startsWith(want);
     if (!matchKey && !matchHash) return r;
     if (!hit) hit = r;
-    return { ...r, voided: true, voidReason: clip(String(reason || "未说明"), 120), voidAt: nowISO() };
+    return { ...r, voided: true, voidReason: clip(String(reason || "未说明"), 120), voidAt: nowISO(), ...oldBookStamp() };
   });
   if (!hit) return `记录册里没有「${want}」。`;
   writeJsonl(PATHS.records, next);
@@ -10296,7 +10313,7 @@ function unvoidRecord(target) {
     const matchHash = !keyWant && r.hash && String(r.hash).startsWith(want);
     if (!matchKey && !matchHash) return r;
     if (!hit) hit = r;
-    const { voided, voidReason, voidAt, ...rest } = r;
+    const { voided, voidReason, voidAt, oldBook, oldBookAt, oldBookUntil, ...rest } = r;
     return rest;
   });
   if (!hit) return `记录册里没有「${want}」。`;

@@ -320,3 +320,5 @@
 | A-180 | 丹阳：认识页无关内容太多，有主人公就建档案，没有就删（量太多→子代理） | 〔数据〕 | 两子代理分 44+43 全量分类：64 无主人公标废；20 归 7 新档案（雪风8/露米5/丹阳2/Grok2/MOSS1/DeepSeek Harness拟人1/GPT娘1）；3 挂现有；关系 7→14、认识页 87→7、intros 0 | browse: relations14、wiki7、intros0、all relations32；guide rebuild 957节点；两份结果 JSON 校验 87/87 | snapshot-20261219112058；relations-before-protagonist-triage + wiki-before... |
 
 | A-181 | 丹阳：关系改名人物，认识页改名联系；新加旧书存一部分标废记忆，3个月后不找回自动删 | 〔界面〕〔数据〕 | 0.71.8 改 label；新增 oldbook tab（64条无主人公标废关系）；读/倒计时/到期sweep + 找回清oldBook；已屏蔽排除旧书 | oldbook64/voided108/172；oldbook test8/8；全量150/150；preflight23/24 | 0.71.8 commit；旧书到期前可恢复；overall snapshot-20261219112058 |
+
+| A-182 | 丹阳：旧书也可以用来放那些被删除的内容，一样3个月 | 〔数据〕〔界面〕 | 0.71.9 把余下108条void也标 oldBook → 旧书172；sweep/browse 扩到全层；今后每次 void 自动 oldBook+90天，unvoid 清；已屏蔽按钮撤 | oldbook172/voided0；oldbook测试10/10，全量150/150 | 到期前 snapshot可回；回滚0.71.9 |

@@ -528,12 +528,12 @@ window.__ModuleLoader__.load({
       }, [type, q, deep, month])
       useEffect(() => { load() }, [load])
       const remove = async (item) => {
-        const why = typeof window !== 'undefined' && window.prompt ? window.prompt('为什么屏蔽这条？（可随时解除；原文不删）') : ''
+        const why = typeof window !== 'undefined' && window.prompt ? window.prompt('为什么屏蔽这条？（放进旧书，3 个月内可找回；到期自动删除）') : ''
         if (!why) return
         setBusy(true); setMsg('')
         try {
           const res = await callApi('browse-void', { type: item.type, id: item.id, reason: why })
-          if (res && res.ok === true) { setMsg('已屏蔽（原文还在，可解除）'); await load() } else setError((res && res.error) || '屏蔽失败')
+          if (res && res.ok === true) { setMsg('已放入旧书（3 个月内可找回）'); await load() } else setError((res && res.error) || '屏蔽失败')
         } catch (err) { setError(err && err.message ? err.message : String(err)) }
         finally { setBusy(false) }
       }
@@ -548,18 +548,13 @@ window.__ModuleLoader__.load({
       const counts = (data && data.counts) || {}
       return h('div', { className: 'pmb' },
         h('div', { className: 'pmb-title' }, 'AI 记住的'),
-        h('div', { className: 'pmb-hint' }, type === 'oldbook' ? '旧书：一部分标废的旧记忆，最多留 3 个月。点「找回」放回去；到期不找回就自动删除。' : '这些是雪风记住的东西。对我是记忆，对你是清单——每条都能看，也能屏蔽；屏蔽随时可以解除，原文不删。'),
+        h('div', { className: 'pmb-hint' }, type === 'oldbook' ? '旧书：一部分标废的旧记忆，最多留 3 个月。点「找回」放回去；到期不找回就自动删除。' : '这些是雪风记住的东西。对我是记忆，对你是清单——每条都能看，也能屏蔽；屏蔽会放进旧书，3 个月内可找回。'),
         h('div', { className: 'pmb-actions' },
           TYPES.map(([id, label]) => h('button', {
             key: id,
             className: type === id ? 'pmb-btn pmb-btn-on' : 'pmb-btn',
             onClick: () => setType(id),
-          }, label + (counts[id] ? ` ${counts[id]}` : ''))),
-          h('button', {
-            key: 'voided',
-            className: type === 'voided' ? 'pmb-btn pmb-btn-on' : 'pmb-btn',
-            onClick: () => setType('voided'),
-          }, '已屏蔽' + (data && data.voidedTotal ? ` ${data.voidedTotal}` : '')),
+          }, label + (counts[id] ? ` ${counts[id]}` : '')))
         ),
         deep ? h('div', { className: 'pmb-hint' }, '深度回想：多个关键词按空格分开，必须在同一段 2–3 轮对话里同时出现（只匹配原文）。') : null,
         data && data.months && Object.keys(data.months).length ? h('div', { className: 'pmb-actions' },
@@ -591,7 +586,7 @@ window.__ModuleLoader__.load({
                   : h('button', { className: 'pmb-btn', disabled: busy, onClick: () => remove(it) }, '屏蔽'),
               ),
             ))),
-        h('div', { className: 'pmb-sub' }, type === 'oldbook' ? '旧书最多留 3 个月；到期未找回就自动删除。' : '屏蔽只加一个标记：检索与注入不再带它，文件里那一行不动。'),
+        h('div', { className: 'pmb-sub' }, type === 'oldbook' ? '旧书最多留 3 个月；到期未找回就自动删除。' : '屏蔽会放进旧书：3 个月内可找回，到期自动删除。'),
       )
     }
 
