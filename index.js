@@ -5016,6 +5016,17 @@ function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, m
       out.push(r);
     }
   }
+  // 2026-12-19 丹阳：去掉重复的「介绍」tab，只留「关系」+「认识页」两个；非人物 80 条并入认识页。
+  if (want === 'wiki') {
+    try {
+      const ins = browseIntroItems(q, 1000, includeVoided, month);
+      for (const r of ins.items) {
+        out.push({ ...r, type: 'wiki', subtype: 'intro' });
+        const ym = String(r.ts || '').slice(0, 7);
+        if (ym) months[ym] = (months[ym] || 0) + 1;
+      }
+    } catch {}
+  }
   out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
   const counts = {};
   for (const r of out) counts[r.type] = (counts[r.type] || 0) + 1;

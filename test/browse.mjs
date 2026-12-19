@@ -19,7 +19,8 @@ try {
   ok("列得出条目", all.ok === true && all.total >= 3, String(all.total));
   ok("分别记账", (all.counts.wiki || 0) === 1 && (all.counts.notes || 0) === 1, JSON.stringify(all.counts));
   const wiki = browseItems("wiki");
-  ok("可按类筛", wiki.items.length === 1 && wiki.items[0].title === "露米", JSON.stringify(wiki.items[0]));
+  ok("认识页 = wiki + 介绍合并", wiki.total === 2 && wiki.items.some((x) => x.title === "露米") && wiki.items.some((x) => x.title === "旧话题"), JSON.stringify(wiki.items.map((x) => x.title)));
+  ok("合并后计数按认识页", wiki.counts.wiki === 2 && wiki.counts.intros === undefined, JSON.stringify(wiki.counts));
   const rel = browseItems("relations");
   ok("关系条用 keyword/meaning 显示", rel.items.some((x) => x.title === "小狐狸" && x.text.includes("代码审查")), JSON.stringify(rel.items.slice(0, 2)));
   ok("关系条带别名 meta", rel.items.some((x) => x.title === "小狐狸" && x.meta.includes("嘎啦嘛")));
@@ -45,7 +46,7 @@ try {
   ok("恢复后重新出现", browseItems("notes").items.length === 1);
   const dw = browseVoid("wiki", "wk-aaa111", "写错了");
   ok("认识页可标废", dw.ok === true, dw.message);
-  ok("认识页标废后不出现", browseItems("wiki").items.length === 0);
+  ok("认识页标废后那条不出现", browseItems("wiki").items.every((x) => x.title !== "露米"));
   const nov = browseItems("all", "", 200, false, "2026-11");
   ok("按月筛选只留该月", nov.items.every((x) => String(x.ts || "").startsWith("2026-11")), JSON.stringify(nov.items.map((x) => x.ts)));
   const oct = browseItems("all", "", 200, false, "2026-10");
