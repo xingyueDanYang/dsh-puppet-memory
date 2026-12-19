@@ -594,7 +594,7 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'pmb-list' }, data.items.map((it) => h('div', { key: it.type + ':' + it.id, className: 'pmb-card' },
               h('div', { className: 'pmb-row' },
                 h('div', { style: { flex: 1 } },
-                  h('div', { className: 'pmb-k' }, (it.profile ? it.profile.name : it.title) || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? (it.oldBook ? '　〔旧书〕' : '　〔已屏蔽〕') : '')),
+                  h('div', { className: 'pmb-k' }, ((it.profile ? it.profile.name : it.title) || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? (it.oldBook ? '　〔旧书〕' : '　〔已屏蔽〕') : ''))),
                   h('div', { className: 'pmb-hint', style: it.profile ? { whiteSpace: 'pre-wrap' } : undefined }, profileTextOf(it)),
                   it.profile ? null : (it.meta ? h('div', { className: 'pmb-sub' }, it.meta) : null),
                 ),

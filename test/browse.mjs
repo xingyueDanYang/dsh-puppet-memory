@@ -32,6 +32,9 @@ try {
   ok("人物卡有 8 字段 profile", Boolean(fox?.profile) && ["name","relation","intro","lastMention","appearance","details","recentMessages","aliases","related","modified"].every((k) => Object.prototype.hasOwnProperty.call(fox.profile, k)), JSON.stringify(fox?.profile && Object.keys(fox.profile)));
   ok("最近提到从日记原文按别名抽到最新一条", fox?.profile.lastMention?.text.includes("嘎啦嘛") === true && fox?.profile.recentMessages.length === 2, JSON.stringify(fox?.profile.recentMessages));
   ok("详细内容取 person 子条", people.items.find((x) => x.title === "大肥鱼")?.profile.details.includes("小肥鱼是萝莉版") === true);
+  const _clientSrc = fs.readFileSync(new URL("../client.js", import.meta.url), "utf8");
+  const _titleLine = _clientSrc.split("\n").find((l) => l.includes("className: 'pmb-k'") && l.includes('it.profile.name')) || '';
+  ok("人物卡标题把名字和日期拼进同一个 h() 文本节点", _titleLine.includes("}, ((it.profile") && _titleLine.trimEnd().endsWith("))),"), _titleLine.slice(-120));
   const intros = browseItems("intros");
   ok("关系页只列 2 张人物卡，不再混话题", rel.total === 2 && !rel.items.some((x) => x.title === "旧话题"));
   ok("介绍页收着非人物 1 条", intros.total === 1 && intros.items[0].title === "旧话题", JSON.stringify(intros));
