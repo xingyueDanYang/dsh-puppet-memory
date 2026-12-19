@@ -1,5 +1,6 @@
 # 版本历史
 
+- **0.72.5（2026-12-19，本机实验，未发布）**：**补 0.72.4 漏的一半**。0.72.4 只给 `secondTurn` 加了 resumedPlan 门，但热载恰在 phaseTurn=1 时：`plan.turn` 续成1 → `justStarted` 仍为 true → 又把「首轮三卡」发了一次（本轮真的发生/看到）。0.72.5 把 `justStarted` 也改成 `plan.turn===1 && !resumedPlan`。全量150/150。
 - **0.72.4（2026-12-19，本机实验，未发布）**：**修「人设/我的经历循环注入」**。根因：① `cardPlan.turn` 只在内存，热载后从0开始 → 被当作会话首轮（三卡全量）→ 下一轮被当作第2轮（我的经历）→ `lastRawCardHashes`/`lastSelfHash` 也丢，重置；② 自动压缩 phaseTurn=0→1 会设计性地重发一轮全量。修：热载/重启后 `plan.turn` 从持久 `phaseTurn` 续上（不再从0重数）；`resumedPlan` 时不走「第2轮」self 分支（否则当前 phase=1 热载后下一轮仍会补我的经历）。
   诊断证据：diag 12:49Z self=1508；12:51Z rules+core+state=1642（phaseTurn20 但 plan.turn1）；12:55Z self 再发；13:04Z 压缩后 phaseTurn1 再全量3787（=设计，每个压缩周期一次）。注：`persona=19` 是每轮都发的 personaHint 一行（100/100+鼓励词），不是完整人设全文；personaRestMessage null。
   全量150/150。

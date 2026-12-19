@@ -13071,7 +13071,7 @@ function apply(ctx) {
         const isNewUserTurn = phaseNext.isNew;
         if (isNewUserTurn) plan.turn += 1;
         // v1.9.1：**新会话第一轮也要强补充**——否则只给弱提示，模型要等到第 5 轮才看得见核心卡
-        const justStarted = plan.turn === 1;
+        const justStarted = plan.turn === 1 && !resumedPlan; // 0.72.4：热载后 phase=1 但从持久相位续上，不是新会话首轮
         if (sessionId) { phaseAll[sessionId] = phPhase; writeJson(phaseFile, phaseAll); }
         const phaseTurn = Number(phPhase.turn) || 0;
         // 2026-11-22 丹阳定：**人设全文第二轮注入删了**——实测效果不好（一次塞几千字，之后还是靠印象，

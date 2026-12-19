@@ -332,3 +332,5 @@
 | A-186 | 丹阳：检查代码和新的内容有没有问题 | 〔默认〕 | 0.72.3：过滤 personCardTerms 描述括注「二创角色」误触发；social person list 50说明改不传=全部；复核 noCue/related/modified/无上限 | relation-cue9/9、browse27/27、全量150/150；browse 无二创角色cue | 0.72.3 commit |
 
 | A-187 | 丹阳：好像人设全文和我的经历在循环注入 | 〔默认〕 | 0.72.4：热载后 plan.turn 由 phaseTurn 续接 + resumedPlan 禁第2轮 self；压缩后一轮全量按设计保留 | diag 12:49/12:51/12:55/13:04 对照；全量150/150；doctor 0.72.4 | 0.72.4 commit |
+
+| A-188 | 0.72.4 修后热载恰在 phaseTurn=1，prompt 又出现三张卡 | 〔默认〕 | 0.72.5：justStarted = plan.turn===1 && !resumedPlan；resumedPlan 续接不自称首轮 | 热载后 phaseTurn=1，justStarted 现 false；全量150/150 | 0.72.5 commit |
