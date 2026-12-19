@@ -517,7 +517,7 @@ window.__ModuleLoader__.load({
       const [deep, setDeep] = useState(false)
       // 2026-11-28：按月份筛（空 = 全部）
       const [month, setMonth] = useState('')
-      const TYPES = [['all', '全部'], ['people', '关系'], ['wiki', '认识页'], ['records', '记录'], ['events', '事件'], ['notes', '笔记'], ['sayings', '常言'], ['memo', '便签']]
+      const TYPES = [['all', '全部'], ['people', '人物'], ['wiki', '联系'], ['records', '记录'], ['events', '事件'], ['notes', '笔记'], ['sayings', '常言'], ['memo', '便签'], ['oldbook', '旧书']]
       const load = useCallback(async () => {
         setError('')
         try {
@@ -541,14 +541,14 @@ window.__ModuleLoader__.load({
         setBusy(true); setMsg('')
         try {
           const res = await callApi('browse-restore', { type: item.type, id: item.id })
-          if (res && res.ok === true) { setMsg('已解除屏蔽'); await load() } else setError((res && res.error) || '解除失败')
+          if (res && res.ok === true) { setMsg(item.oldBook ? '已找回' : '已解除屏蔽'); await load() } else setError((res && res.error) || '解除失败')
         } catch (err) { setError(err && err.message ? err.message : String(err)) }
         finally { setBusy(false) }
       }
       const counts = (data && data.counts) || {}
       return h('div', { className: 'pmb' },
         h('div', { className: 'pmb-title' }, 'AI 记住的'),
-        h('div', { className: 'pmb-hint' }, '这些是雪风记住的东西。对我是记忆，对你是清单——每条都能看，也能屏蔽；屏蔽随时可以解除，原文不删。'),
+        h('div', { className: 'pmb-hint' }, type === 'oldbook' ? '旧书：一部分标废的旧记忆，最多留 3 个月。点「找回」放回去；到期不找回就自动删除。' : '这些是雪风记住的东西。对我是记忆，对你是清单——每条都能看，也能屏蔽；屏蔽随时可以解除，原文不删。'),
         h('div', { className: 'pmb-actions' },
           TYPES.map(([id, label]) => h('button', {
             key: id,
@@ -582,16 +582,16 @@ window.__ModuleLoader__.load({
           : h('div', { className: 'pmb-list' }, data.items.map((it) => h('div', { key: it.type + ':' + it.id, className: 'pmb-card' },
               h('div', { className: 'pmb-row' },
                 h('div', { style: { flex: 1 } },
-                  h('div', { className: 'pmb-k' }, (it.title || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? '　〔已屏蔽〕' : '')),
+                  h('div', { className: 'pmb-k' }, (it.title || '（无标题）') + '　' + (it.ts || '').slice(0, 10) + (it.voided ? (it.oldBook ? '　〔旧书〕' : '　〔已屏蔽〕') : '')),
                   h('div', { className: 'pmb-hint' }, it.text || ''),
                   it.meta ? h('div', { className: 'pmb-sub' }, it.meta) : null,
                 ),
                 it.type === 'raw' ? null : it.voided
-                  ? h('button', { className: 'pmb-btn', disabled: busy, onClick: () => restore(it) }, '解除屏蔽')
+                  ? h('button', { className: 'pmb-btn', disabled: busy, onClick: () => restore(it) }, it.oldBook ? '找回' : '解除屏蔽')
                   : h('button', { className: 'pmb-btn', disabled: busy, onClick: () => remove(it) }, '屏蔽'),
               ),
             ))),
-        h('div', { className: 'pmb-sub' }, '屏蔽只加一个标记：检索与注入不再带它，文件里那一行不动。'),
+        h('div', { className: 'pmb-sub' }, type === 'oldbook' ? '旧书最多留 3 个月；到期未找回就自动删除。' : '屏蔽只加一个标记：检索与注入不再带它，文件里那一行不动。'),
       )
     }
 

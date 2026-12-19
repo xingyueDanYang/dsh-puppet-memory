@@ -4924,7 +4924,7 @@ const BROWSE_TYPES = {
   events: () => readJsonl(PATHS.events).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'events', id: e.hash || e.id, ts: e.ts, title: e.subject || e.topic || '（无主题）', text: e.text || e.what || '', meta: e.source || '', canDelete: true })),
   records: () => latestRecordRows().map((r) => ({ voided: !!r.voided, type: 'records', id: r.hash, ts: r.ts, title: `${r.sub} ｜ ${r.attr}`, text: String(r.value || ''), meta: r.source || '', canDelete: true })),
   notes: () => readJsonl(PATHS.notes).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'notes', id: e.hash, ts: e.ts, title: e.title || e.label || (e.text || '').slice(0, 30), text: e.text || '', meta: e.source || '', canDelete: true })),
-  relations: () => readJsonl(PATHS.relations).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title: e.keyword || e.person || e.title || (e.meaning || e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: [e.source ? '出处：' + e.source : '', Array.isArray(e.aliases) && e.aliases.length ? '别名：' + e.aliases.join('、') : ''].filter(Boolean).join(' · '), canDelete: true })),
+  relations: () => readJsonl(PATHS.relations).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'relations', id: e.hash, ts: e.ts, title: e.keyword || e.person || e.title || (e.meaning || e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: [e.source ? '出处：' + e.source : '', Array.isArray(e.aliases) && e.aliases.length ? '别名：' + e.aliases.join('、') : ''].filter(Boolean).join(' · '), canDelete: true, ...(e.oldBookUntil ? { oldBookUntil: e.oldBookUntil, oldBookAt: e.oldBookAt || "" } : {}) })),
   sayings: () => readJsonl(PATHS.sayings).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'sayings', id: e.hash, ts: e.ts, title: e.keyword || e.term || e.title || (e.text || '').slice(0, 30), text: e.meaning || e.text || '', meta: e.source || '', canDelete: true })),
   memo: () => readJsonl(PATHS.memo).filter((e) => !!e).map((e) => ({ voided: !!e.voided, type: 'memo', id: e.hash, ts: e.ts, title: (e.text || '').slice(0, 30), text: e.text || '', meta: '', canDelete: true })),
 };
@@ -4977,9 +4977,54 @@ function browseIntroItems(q = '', limit = 200, includeVoided = false, month = ''
   return { ok: true, total: out.length, counts: { intros: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: out.filter((x) => x.voided).length };
 }
 
+// 2026-12-19：旧书——一部分标废的记忆暂存 3 个月；到期仍未找回就自动删除（关系文件里的行）。
+function isOldBookRow(r) { return !!(r && r.voided && r.oldBookUntil); }
+function countVoidedNotOldBook() {
+  let n = 0;
+  for (const nm of Object.keys(BROWSE_TYPES)) {
+    let rows = []; try { rows = BROWSE_TYPES[nm](); } catch { rows = []; }
+    for (const r of rows) if (r && r.voided && !isOldBookRow(r)) n += 1;
+  }
+  return n;
+}
+export function sweepOldBook(nowMs = Date.now()) {
+  try {
+    const rows = readJsonl(PATHS.relations);
+    let n = 0;
+    const kept = [];
+    for (const r of rows) {
+      if (r && r.voided && r.oldBookUntil) {
+        const t = Date.parse(r.oldBookUntil);
+        if (Number.isFinite(t) && t <= nowMs) { n += 1; continue; }
+      }
+      kept.push(r);
+    }
+    if (n) writeJsonl(PATHS.relations, kept);
+    return n;
+  } catch { return 0; }
+}
+function browseOldBookItems(q = '', limit = 200, month = '') {
+  try { sweepOldBook(); } catch {}
+  const needle = String(q || '').trim().toLowerCase();
+  const monthWant = String(month || '').trim();
+  const months = {};
+  const out = [];
+  for (const r of BROWSE_TYPES.relations().filter(isOldBookRow)) {
+    if (needle && !(`${r.title || ''} ${r.text || ''} ${r.meta || ''}`.toLowerCase().includes(needle))) continue;
+    const ym = String(r.ts || '').slice(0, 7);
+    if (ym) months[ym] = (months[ym] || 0) + 1;
+    if (monthWant && ym !== monthWant) continue;
+    out.push({ ...r, meta: [r.meta, '旧书：到期 ' + String(r.oldBookUntil).slice(0, 10)].filter(Boolean).join(' · '), oldBook: true });
+  }
+  out.sort((a, b) => String(b.ts || '').localeCompare(String(a.ts || '')));
+  const cap = Math.max(1, Math.min(1000, Number(limit) || 200));
+  return { ok: true, total: out.length, counts: { oldbook: out.length }, months, items: out.slice(0, cap), voided: [], voidedTotal: countVoidedNotOldBook() };
+}
+
 function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, month = '') {
   if (type === 'people' || type === 'relations') return browsePeopleItems(q, limit, includeVoided, month);
   if (type === 'intros') return browseIntroItems(q, limit, includeVoided, month);
+  if (type === 'oldbook') return browseOldBookItems(q, limit, month);
   const want = String(type || 'all');
   const onlyVoid = want === 'voided';
   const needle = String(q || '').trim().toLowerCase();
@@ -4995,6 +5040,7 @@ function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, m
       try { rows = BROWSE_TYPES[nm](); } catch { rows = []; }
       for (const r of rows) {
         if (!r || !r.voided) continue;
+        if (isOldBookRow(r)) continue;
         if (r.text != null && /^\s*$/.test(r.text) && /^\s*$/.test(String(r.title || ''))) continue;
         if (needle && !(`${r.title || ''} ${r.text || ''} ${r.meta || ''}`.toLowerCase().includes(needle))) continue;
         n += 1;
@@ -5010,7 +5056,7 @@ function browseItems(type = 'all', q = '', limit = 200, includeVoided = false, m
       if (r && r.text != null && /^\s*$/.test(r.text) && /^\s*$/.test(String(r.title || ''))) continue;
       if (needle && !(`${r.title || ''} ${r.text || ''} ${r.meta || ''}`.toLowerCase().includes(needle))) continue;
       const ym = String(r.ts || '').slice(0, 7);
-      if (r && r.voided) { voids.push(r); if (ym) voidMonths[ym] = (voidMonths[ym] || 0) + 1; continue; }
+      if (r && r.voided) { if (isOldBookRow(r)) continue; voids.push(r); if (ym) voidMonths[ym] = (voidMonths[ym] || 0) + 1; continue; }
       if (ym) months[ym] = (months[ym] || 0) + 1;
       if (monthWant && ym !== monthWant) continue;
       out.push(r);
@@ -7683,6 +7729,8 @@ function voidMemory(args) {
       if (action === "unvoid") {
         if (!entry.voided) return;
         delete entry.voided;
+        delete entry.oldBookAt;
+        delete entry.oldBookUntil;
       } else {
         entry.voided = { at: nowISO(), reason: clip(reason, 200) };
         // 2026-11-20：替换链——旧条不删，但记清「被谁取代」，检索/定位时能一路追到新条
@@ -7705,6 +7753,8 @@ function voidMemory(args) {
     if (action === "unvoid") {
       if (!entry.voided) return;
       delete entry.voided;
+      delete entry.oldBookAt;
+      delete entry.oldBookUntil;
     } else {
       entry.voided = { at: nowISO(), reason: clip(reason, 200) };
     }
@@ -12828,6 +12878,7 @@ function apply(ctx) {
         trackCompression(sessionId, decision.messages);
         const cfg = loadConfig();
         if (!isEnabledForSession(cfg, sessionId)) return decision;
+        try { const oldBookGone = sweepOldBook(); if (oldBookGone) diag(`旧书到期自动删除：${oldBookGone} 条`); } catch {}
         const injectMode = String(cfg.inject?.mode || "every-step");
         const firstStepDone = injectMode === "first-step" && injectedOnce.has(sessionId);
         // v0.22 核心记忆：每步「缺就补」。mode=first-step 只管完整摘要，不管这张常驻卡

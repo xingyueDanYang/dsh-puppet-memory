@@ -1,5 +1,6 @@
 # 版本历史
 
+- **0.71.8（2026-12-19，本机实验，未发布）**：① tab 改名：关系→**人物**、认识页→**联系**（只改 label/id 不变）。② 新「**旧书**」tab：把 64 条无主人公清理出来的标废关系（原 void reason=认识页主人公分类）放进旧书，`oldBookUntil` 到期 2027-03-19（90天）。`browseItems("oldbook")` 只列 `voided && oldBookUntil`；普通「已屏蔽」排除旧书，计数 172→已屏蔽108 + 旧书64。③ 到期自动删：`sweepOldBook()` 在 pre-step 与打开旧书时跑，删除已过期且仍 void 的旧书行。④ 「找回」= 原 browseRestore；unvoid 时清 oldBookAt/oldBookUntil，防再删。新 `test/oldbook-0719.mjs` 8 项；全量 150/150。
 - **2026-12-19 认识页按主人公清理（数据，0.71.7 之后）**：两个子代理把 87 条认识页（80 条关系 intro + 7 条 wiki）全部分类。64 条无主人公 → 标废（relation）；3 条挂现有主档（大肥鱼 1、千问2 wiki）；20 条归入 7 个新人物档案：雪风 8、露米 5、丹阳 2、Grok 2、MOSS 1、DeepSeek Harness 拟人 1、GPT娘 1。新建 5 个主档、Grok/GPT娘升主档。结果：关系 14 张人物卡，认识页 7 条 wiki（露米5+千问2），介绍 intros 0，relations 32 有效。备份 snapshot-20261219112058。
 - **0.71.7（2026-12-19，本机实验，未发布）**：**只留两个入口——关系 / 认识页**。0.71.5 的「介绍」tab 删掉（TYPES 里移除 intros），其 80 条非人物（75 topic + 4 unclear + 龙娘）并入「认识页」：`browseItems("wiki")` 现在把 `wiki.jsonl` 7 条+ intro 80 条合成同一个列表，共 87；intro 行 `subtype:"intro"`，counts.wiki=87。关系仍=7 张人物卡；`all` 不变。browse 23 项；全量 149/149。
 - **0.71.6（2026-12-19，本机实验，未发布）**：**删掉自动抽取的宠物记录**。丹阳说太乱：`deep/records.jsonl` 24→6，删光 18 条 `source=自动抽取`（17 条 `attr=宠物`，1 条 `设定|饮食` 噪声），6 条手写记录保留。并把 `AUTO_RECORD_ATTR` 的「宠物」规则摘掉（以后不再自动抽宠；手写 `pets:` 宠物关系不动）。测试里用宠物当例子的两处改走「饮食」。全量 149/149。
