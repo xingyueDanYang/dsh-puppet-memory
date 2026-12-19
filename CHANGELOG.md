@@ -1,5 +1,6 @@
 # 版本历史
 
+- **2026-12-19 认识页按主人公清理（数据，0.71.7 之后）**：两个子代理把 87 条认识页（80 条关系 intro + 7 条 wiki）全部分类。64 条无主人公 → 标废（relation）；3 条挂现有主档（大肥鱼 1、千问2 wiki）；20 条归入 7 个新人物档案：雪风 8、露米 5、丹阳 2、Grok 2、MOSS 1、DeepSeek Harness 拟人 1、GPT娘 1。新建 5 个主档、Grok/GPT娘升主档。结果：关系 14 张人物卡，认识页 7 条 wiki（露米5+千问2），介绍 intros 0，relations 32 有效。备份 snapshot-20261219112058。
 - **0.71.7（2026-12-19，本机实验，未发布）**：**只留两个入口——关系 / 认识页**。0.71.5 的「介绍」tab 删掉（TYPES 里移除 intros），其 80 条非人物（75 topic + 4 unclear + 龙娘）并入「认识页」：`browseItems("wiki")` 现在把 `wiki.jsonl` 7 条+ intro 80 条合成同一个列表，共 87；intro 行 `subtype:"intro"`，counts.wiki=87。关系仍=7 张人物卡；`all` 不变。browse 23 项；全量 149/149。
 - **0.71.6（2026-12-19，本机实验，未发布）**：**删掉自动抽取的宠物记录**。丹阳说太乱：`deep/records.jsonl` 24→6，删光 18 条 `source=自动抽取`（17 条 `attr=宠物`，1 条 `设定|饮食` 噪声），6 条手写记录保留。并把 `AUTO_RECORD_ATTR` 的「宠物」规则摘掉（以后不再自动抽宠；手写 `pets:` 宠物关系不动）。测试里用宠物当例子的两处改走「饮食」。全量 149/149。
 - **0.71.5（2026-12-19，本机实验，未发布）**：**关系 / 介绍拆开**。丹阳问「怎么关系里还剩这么多」：91 = 7 人物主档 + 4 关联子条 + 75 topic + 4 unclear + 龙娘系列 1。0.71.4 虽把 8→7 人物卡，但「关系」tab 仍读 relations 全量。0.71.5：`browseItems("relations")` 改走 `browsePeopleItems`（关系 = 7 张人物卡）；新增 `browseIntroItems` 与「介绍」tab 收非人物 80 条（75 topic + 4 unclear + 龙娘），没删；「全部」仍含 91 relations。顺手修：UI 传 voided=1 时，人物/介绍列表会把已屏蔽条目混进来——现两个 helper 都永远跳过 e.voided。`browse` 22 项；全量 149/149。

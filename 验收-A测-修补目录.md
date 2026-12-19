@@ -316,3 +316,5 @@
 | A-178 | 丹阳：把和自动抽取宠物的相关内容删了，太乱了 | 〔数据〕〔默认〕 | deep/records.jsonl 删 18 条 source=自动抽取（17宠物+1 设定|饮食噪声），24→6手写保留；AUTO_RECORD_ATTR 摘掉宠物规则不再自动抽；宠物关系 pets: 不动 | records 24→6；grep 宠物 in records=0；affected tests 通过；全量 149/149 | snapshot-20261219110259 / backup records-before-delete-autopet；回滚 0.71.6 |
 
 | A-179 | 丹阳：关系/认识/介绍功能重复，保留2个就行 | 〔界面〕 | 0.71.7 删除「介绍」tab（TYPES 移除 intros），80 条并入「认识页」：browseItems("wiki") 合并 wiki7 + intro80=87，intro 行 subtype:intro；关系仍7张 | check-0717: relations7、wiki87(intro80+own7)、browse23/23、全量149/149 | 回滚0.71.7 |
+
+| A-180 | 丹阳：认识页无关内容太多，有主人公就建档案，没有就删（量太多→子代理） | 〔数据〕 | 两子代理分 44+43 全量分类：64 无主人公标废；20 归 7 新档案（雪风8/露米5/丹阳2/Grok2/MOSS1/DeepSeek Harness拟人1/GPT娘1）；3 挂现有；关系 7→14、认识页 87→7、intros 0 | browse: relations14、wiki7、intros0、all relations32；guide rebuild 957节点；两份结果 JSON 校验 87/87 | snapshot-20261219112058；relations-before-protagonist-triage + wiki-before... |
