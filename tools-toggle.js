@@ -47,6 +47,21 @@ const 不用前缀 = [
   'codebuddy_ask',
   'load_workspace_dependencies',
 ]
+
+// 2026-12-20（丹阳）：10 个低频/本次零调用的记忆工具——默认不常驻，用时 open，数据不删。
+// 常驻保留 memory_read / write / core / todo / admin / backup / forget / self / guide 9 个。
+const 记忆长尾 = [
+  'memory_social',
+  'memory_hook',
+  'memory_image',
+  'memory_lorebook',
+  'memory_learn',
+  'memory_opening',
+  'memory_grants',
+  'memory_handoff',
+  'memory_facts',
+  'memory_rules',
+]
 const 读使用 = () => {
   try {
     return JSON.parse(readFileSync(使用文件, 'utf8')) || {}
@@ -100,7 +115,7 @@ const 写状态 = (mode, extra = {}) => {
 const 一眼看清 = (agent) => {
   const 记录 = agent && 会话遮罩.get(String(agent.id))
   if (!记录) return 'work'
-  return 记录.kind === 'basic' ? 'basic' : 'chat'
+  return 记录.kind === 'basic' ? 'basic' : 记录.kind === 'memory-tail' ? 'memory-tail' : 'chat'
 }
 
 export function registerToolsToggle(ctx) {
@@ -126,14 +141,14 @@ function 注册开关(ctx) {
   ctx.tools.register({
     name: 工具名,
     description:
-      '工具开关：按组收起/放回工具，下一轮生效，不用重启。basic 收起冷门组（B站/视频/音频/图库/表情/转写/图像生成等），常用工具照常；chat 全收起（只留本开关）；work 全部放回；catalog 列出收起工具；open 按 names 放回（逗号/顿号/空格分隔）；status 看状态。',
+      '工具开关：按组收起/放回工具，下一轮生效，不用重启。basic 收起冷门组（B站/视频/音频/图库/表情/转写/图像生成等），常用工具照常；memory-tail 收起低频记忆工具（保留核心）；chat 全收起（只留本开关）；work 全部放回；catalog 列出收起工具；open 按 names 放回（逗号/顿号/空格分隔）；status 看状态。',
     parameters: {
       type: 'object',
       properties: {
         mode: {
           type: 'string',
-          enum: ['basic', 'chat', 'work', 'catalog', 'open', 'status'],
-          description: 'basic 冷门组收起 / chat 全收起 / work 全部放回 / catalog 列出收起工具 / open 按 names 放回 / status 查看状态',
+          enum: ['basic', 'chat', 'work', 'memory-tail', 'catalog', 'open', 'status'],
+          description: 'basic 冷门组收起 / memory-tail 低频记忆工具收起 / chat 全收起 / work 全部放回 / catalog 列出收起工具 / open 按 names 放回 / status 查看状态',
         },
         names: {
           type: 'string',
@@ -170,7 +185,7 @@ function 注册开关(ctx) {
         // 按前缀归组：同一个插件的十几个工具只占一行，不再逐个铺开
         const 组 = new Map()
         for (const n of hidden) {
-          const 命中 = 不用前缀.find((p) => n === p || n.startsWith(p)) || '其它'
+          const 命中 = 不用前缀.find((p) => n === p || n.startsWith(p)) || (记忆长尾.includes(n) ? 'memory-tail' : '其它')
           if (!组.has(命中)) 组.set(命中, [])
           组.get(命中).push(n)
         }
@@ -191,7 +206,7 @@ function 注册开关(ctx) {
         const 要开 = String(args?.names || '').split(/[，,、\s]+/).map((s) => s.trim()).filter(Boolean)
         if (!要开.length) return { ok: false, mode, message: 'open 需要 names（逗号分隔的工具名）' }
         const 记录 = 会话遮罩.get(String(agent?.id || ''))
-        if (!记录) return { ok: false, mode, message: '现在不是 chat 模式，没有收起的工具可放回。' }
+        if (!记录) return { ok: false, mode, message: '现在没有收起的工具可放回。' }
         const 留 = 记录.names.filter((n) => !要开.includes(n))
         try { 记录.lift() } catch { /* 旧遮罩撤不掉也继续 */ }
         会话遮罩.delete(String(agent?.id || ''))
@@ -203,8 +218,8 @@ function 注册开关(ctx) {
         try { lift = actx.tools.restrict({ deny: 留 }) } catch (error) {
           return { ok: false, mode, message: '放回失败：' + (error?.message || error) }
         }
-        会话遮罩.set(String(agent?.id || ''), { lift, names: 留, kind: 'chat' })
-        写状态('chat', { hidden: 留.length })
+        会话遮罩.set(String(agent?.id || ''), { lift, names: 留, kind: 记录.kind || 'chat' })
+        写状态(记录.kind || 'chat', { hidden: 留.length })
         return { ok: true, mode: 'chat', hidden: 留.length, message: '已放回 ' + 要开.join('、') + '；仍收起 ' + 留.length + ' 个。' }
       }
 
@@ -221,12 +236,14 @@ function 注册开关(ctx) {
               ? `现在是聊天模式：已收起 ${数量} 个全局工具，只留 ${工具名}。要干活就 ${工具名} mode=work。`
               : 当前 === 'basic'
                 ? `现在是基础模式：收起 ${数量} 个长期不用的工具，常用工具都在。要全放回 ${工具名} mode=work；要全收起 mode=chat。`
-                : `现在是干活模式：工具都在。想省上下文就 ${工具名} mode=basic；要单纯聊天就 mode=chat。`,
+                : 当前 === 'memory-tail'
+                  ? `现在是记忆精简模式：收起 ${数量} 个低频记忆工具，memory_read/write/core 等常用仍在。临时放回 ${工具名} mode=open names=…；全放回 mode=work。`
+                  : `现在是干活模式：工具都在。想省上下文就 ${工具名} mode=basic；要单纯聊天就 mode=chat。`,
         }
       }
 
-      if (mode !== 'chat' && mode !== 'work' && mode !== 'basic') {
-        return { ok: false, mode: 'unknown', message: `没有这个模式：${mode}（只认 basic / chat / work / catalog / open / status）` }
+      if (mode !== 'chat' && mode !== 'work' && mode !== 'basic' && mode !== 'memory-tail') {
+        return { ok: false, mode: 'unknown', message: `没有这个模式：${mode}（只认 basic / memory-tail / chat / work / catalog / open / status）` }
       }
 
       if (!actx || typeof actx.tools?.restrict !== 'function') {
@@ -271,6 +288,25 @@ function 注册开关(ctx) {
         }
       }
 
+      if (mode === 'memory-tail') {
+        const 旧 = 会话遮罩.get(key)
+        if (旧) { try { 旧.lift() } catch { /* ignore */ } 会话遮罩.delete(key) }
+        let all = []
+        try { all = ctx.tools.getAll() || [] } catch (error) { return { ok: false, mode, message: `读不到工具名单：${error?.message || error}` } }
+        const names = all.map((d) => d.name).filter((n) => 记忆长尾.includes(n))
+        if (!names.length) return { ok: true, mode: 'memory-tail', hidden: 0, message: '没有可收起的低频记忆工具。' }
+        let lift
+        let 实际 = names
+        try { lift = actx.tools.restrict({ deny: names }) } catch (error) {
+          实际 = []
+          for (const n of names) { try { actx.tools.restrict({ deny: [n] }); 实际.push(n) } catch { /* skip */ } }
+          if (!实际.length) return { ok: false, mode, message: `一个都挡不住：${error?.message || error}` }
+          lift = () => {}
+        }
+        会话遮罩.set(key, { lift, names: 实际, kind: 'memory-tail' })
+        写状态('memory-tail', { hidden: 实际.length })
+        return { ok: true, mode: 'memory-tail', hidden: 实际.length, message: `已收起 ${实际.length} 个低频记忆工具（保留 memory_read/write/core 等常用 9 个）。临时放回：${工具名} mode=open names=…；全放回 mode=work。` }
+      }
       if (mode === 'work') {
         const 记录 = 会话遮罩.get(key)
         if (记录) {
@@ -341,16 +377,17 @@ function 注册开关(ctx) {
   ctx.on?.('system-prompt/assemble', async (_assembly, context, next) => {
     try {
       const agent = context?.agent
-      if (agent && !已恢复.has(agent) && 读状态().mode === 'basic') {
+      const 上次模式 = 读状态().mode
+      if (agent && !已恢复.has(agent) && (上次模式 === 'basic' || 上次模式 === 'memory-tail')) {
         const actx = agent.ctx
         if (actx && typeof actx.tools?.restrict === 'function' && !会话遮罩.has(String(agent.id || ''))) {
           const all = ctx.tools.getAll() || []
           const names = all.map((d) => d.name).filter((n) => n !== 工具名)
-          const { 不用 } = 分两组(names)
+          const 不用 = 上次模式 === 'basic' ? 分两组(names).不用 : names.filter((n) => 记忆长尾.includes(n))
           if (不用.length) {
             try {
               const lift = actx.tools.restrict({ deny: 不用 })
-              会话遮罩.set(String(agent.id || ''), { lift, names: 不用, kind: 'basic' })
+              会话遮罩.set(String(agent.id || ''), { lift, names: 不用, kind: 上次模式 })
             } catch {
               /* 恢复失败就保持全量，不挡干活 */
             }

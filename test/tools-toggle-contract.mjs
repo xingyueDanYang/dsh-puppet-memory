@@ -46,7 +46,7 @@ ok("parameters 带 mode 且必填", def.parameters?.properties?.mode && (def.par
 ok(
   "mode 枚举齐全",
   JSON.stringify(def.parameters?.properties?.mode?.enum || []) ===
-    JSON.stringify(["basic", "chat", "work", "catalog", "open", "status"]),
+    JSON.stringify(["basic", "chat", "work", "memory-tail", "catalog", "open", "status"]),
   JSON.stringify(def.parameters?.properties?.mode?.enum),
 );
 ok("有 output.schema（宿主会拒收没有的）", !!def.output?.schema);
@@ -82,6 +82,10 @@ const 定义 = [
   { name: "video_index" },
   { name: "audio_analyze" },
   { name: "memory_write" },
+  { name: "memory_read" },
+  { name: "memory_forget" },
+  { name: "memory_social" },
+  { name: "memory_learn" },
   { name: "tools_toggle" },
 ];
 const 遮罩 = [];
@@ -134,6 +138,15 @@ const out3 = await 持久钩子[1]({}, { agent: agent3 }, async () => { nextRan 
 ok("持久恢复会套 basic 遮罩", deny3.length === 1 && deny3[0].includes("video_index"), JSON.stringify(deny3));
 ok("近用过的 bili_search 仍挡", deny3[0] && deny3[0].includes("bili_search"), JSON.stringify(deny3));
 ok("assemble 继续执行", nextRan && out3?.ok === 1);
+const r4 = await 开关2.execute({ mode: "memory-tail" }, exec);
+const deny4 = 遮罩[遮罩.length - 1];
+ok("memory-tail 返回 ok", r4.ok === true && r4.mode === "memory-tail", JSON.stringify(r4));
+ok("memory-tail 只挡低频记忆长尾，不挡核心", deny4.includes("memory_social") && deny4.includes("memory_learn") && !deny4.includes("memory_read") && !deny4.includes("memory_write") && !deny4.includes("tools_toggle"), JSON.stringify(deny4));
+ok("memory-tail 说明可 open 放回", String(r4.message).includes("open") && String(r4.message).includes("memory_read"), String(r4.message).slice(0, 200));
+const r5 = await 开关2.execute({ mode: "open", names: "memory_social" }, exec);
+ok("open 后 memory_social 放回，memory_learn 仍挡", r5.ok === true && 遮罩[遮罩.length - 1].join(",") === "memory_learn", JSON.stringify(r5));
+let st = null; try { st = JSON.parse(fs.readFileSync(path.join(TMP, "tools-toggle.json"), "utf8")); } catch {}
+ok("open 后状态仍记 memory-tail（不是 chat）", st && st.mode === "memory-tail" && st.hidden === 1, JSON.stringify(st));
 
 fs.rmSync(TMP, { recursive: true, force: true });
 
