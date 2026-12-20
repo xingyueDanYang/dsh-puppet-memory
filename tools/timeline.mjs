@@ -5,6 +5,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import os from 'node:os';
+import zlib from 'node:zlib';
 
 const MEM = process.env.DSH_MEMORY_DIR || path.join(os.homedir(), '.dsh', 'memory');
 const DEEP = path.join(MEM, 'deep');
@@ -424,6 +425,63 @@ function timeEdgeSuggestions(rows) {
   }
   return out;
 }
+const WORK_STRONG_TOOLS = new Set(['write', 'edit', 'apply_patch']);
+function normSessionKey(s) { return String(s || '').replace(/^session[-_]/, ''); }
+function decodeZstdFrames(file) {
+  const buf = fs.readFileSync(file); const magic = Buffer.from([0x28, 0xb5, 0x2f, 0xfd]);
+  const offs = []; let at = 0; while ((at = buf.indexOf(magic, at)) >= 0) { offs.push(at); at += 4; }
+  let ev = [], carry = '';
+  for (let i = 0; i < offs.length; i++) {
+    try {
+      const out = zlib.zstdDecompressSync(buf.subarray(offs[i], i + 1 < offs.length ? offs[i + 1] : buf.length)).toString('utf8');
+      const z = carry + out, L = z.split('\n'); carry = L.pop();
+      for (const l of L) if (l.trim()) ev.push(JSON.parse(l));
+    } catch {}
+  }
+  return ev;
+}
+function rawSessionFilesFor(wanted) {
+  const out = []; const host = path.join(process.env.DSH_HOME || path.join(os.homedir(), '.dsh'), 'sessions');
+  function walk(dir, depth) {
+    let ents = []; try { ents = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    for (const e of ents) {
+      const fp = path.join(dir, e.name);
+      if (e.isDirectory()) { if (depth < 3) walk(fp, depth + 1); continue; }
+      if (!e.name.endsWith('.jsonl.zstd')) continue;
+      const raw = e.name.replace(/(?:\.jsonl)?\.zstd$/, '').replace(/^session[-_]/, '');
+      if (!wanted.size || wanted.has(raw) || wanted.has(normSessionKey(path.basename(path.dirname(fp))))) out.push(fp);
+    }
+  }
+  walk(host, 0);
+  const arch = path.join(MEM, 'assets', 'raw-sessions');
+  try { for (const f of fs.readdirSync(arch)) if (f.endsWith('.jsonl.zstd')) { const raw = f.replace(/(?:\.jsonl)?\.zstd$/, '').replace(/^session[-_]/, ''); out.push(path.join(arch, f)); } } catch {}
+  return [...new Set(out)];
+}
+function workToolSignalsFor(rows) {
+  const out = new Map(); if (!rows.length) return out;
+  const wanted = new Set(rows.map((r) => normSessionKey(r.session)).filter(Boolean));
+  const bySess = new Map();
+  for (const r of rows) { const k = normSessionKey(r.session); if (!bySess.has(k)) bySess.set(k, []); bySess.get(k).push(r); }
+  const files = rawSessionFilesFor(wanted);
+  const seen = new Set();
+  for (const file of files) {
+    let ev = []; try { ev = decodeZstdFrames(file); } catch { continue; }
+    if (!ev.length) continue;
+    const hdr = ev.find((x) => x.type === 'session');
+    const sid = normSessionKey(hdr?.id || path.basename(file).replace(/(?:\.jsonl)?\.zstd$/, ''));
+    const rr = bySess.get(sid); if (!rr) continue;
+    const seenKey = sid + '|' + file; if (seen.has(seenKey)) continue; seen.add(seenKey);
+    const dis = ev.filter((x) => x && x.type === 'tool/ptc-dispatch' && x.data && x.data.name).map((x) => ({ seq: Number(x.seq), name: String(x.data.name) }));
+    for (const r of rr) {
+      const names = new Set((Array.isArray(r.tools) ? r.tools : []).filter((n) => n && n !== 'run_code'));
+      const from = Number(r.seqFrom), to = Number(r.seqTo);
+      if (Number.isFinite(from) && Number.isFinite(to)) for (const d of dis) if (d.seq >= from && d.seq <= to) names.add(d.name);
+      const tools = [...names].filter((n) => WORK_STRONG_TOOLS.has(n));
+      if (tools.length) out.set(r.id, { level: 'high', tools: tools.sort() });
+    }
+  }
+  return out;
+}
 function cmdBackfill(f) {
   if (!has(f, 'day') && !has(f, 'from') && !has(f, 'to')) fail('backfill 需要 --day 或 --from/--to（不自动全库扫）');
   const r = parseRange(f);
@@ -439,6 +497,7 @@ function cmdBackfill(f) {
   const gapMin = Number.isFinite(gapRaw) && gapRaw > 0 ? Math.min(60, gapRaw) : 10;
   const ev = worklogEvidenceFor(open, gapMin);
   const edge = timeEdgeSuggestions(open);
+  const toolSig = (has(f, 'tool-signal') || has(f, 'without-tool-signal')) ? workToolSignalsFor(open) : new Map();
   const onlyWorklog = has(f, 'worklog');
   const withoutWorklog = has(f, 'without-worklog');
   if (onlyWorklog && withoutWorklog) fail('--worklog 和 --without-worklog 不能一起给');
@@ -447,6 +506,8 @@ function cmdBackfill(f) {
   if (withoutWorklog) pool = pool.filter((x) => !ev.has(x.id));
   if (has(f, 'time-edge')) pool = pool.filter((x) => edge.has(x.id));
   if (has(f, 'without-time-edge')) pool = pool.filter((x) => !edge.has(x.id));
+  if (has(f, 'tool-signal')) pool = pool.filter((x) => toolSig.has(x.id));
+  if (has(f, 'without-tool-signal')) pool = pool.filter((x) => !toolSig.has(x.id));
   const lim = Math.max(1, Math.min(500, Number(one(f, 'limit')) || 40));
   const candidates = pool.slice(0, lim).map((x) => ({
     dialogueId: x.id, ts: x.ts, round: x.round, session: x.session, where: x.where || '', sourceHash: x.sourceHash || '',
@@ -454,21 +515,23 @@ function cmdBackfill(f) {
     attemptCount: Array.isArray(x.attempts) ? x.attempts.length : 0,
     ...(ev.has(x.id) ? { worklogEvidence: ev.get(x.id), suggested: { content: { type: '工作' }, labels: ['工作'], review: 'pending' } } : {}),
     ...(edge.has(x.id) ? { timeEdgeEvidence: edge.get(x.id), suggested: { content: { type: '日常', subtype: edge.get(x.id).subtype }, labels: ['日常'], review: 'pending' } } : {}),
+    ...(toolSig.has(x.id) ? { workToolSignal: toolSig.get(x.id), ...(!ev.has(x.id) && !edge.has(x.id) ? { suggested: { content: { type: '工作' }, labels: ['工作'], review: 'pending' } } : {}) } : {}),
   }));
   const out = {
     range: { from: has(f, 'day') ? one(f, 'day') : one(f, 'from') || null, to: has(f, 'day') ? one(f, 'day') : one(f, 'to') || null },
     totalDialogueRounds: rows.length, covered: rows.length - open.length, uncovered: open.length,
     worklogMatched: open.filter((x) => ev.has(x.id)).length, worklogGapMin: gapMin,
     timeEdgeMatched: open.filter((x) => edge.has(x.id)).length,
-    mode: [onlyWorklog ? 'worklog-high-confidence' : '', withoutWorklog ? 'without-worklog' : '', has(f, 'time-edge') ? 'time-edge-high-confidence' : '', has(f, 'without-time-edge') ? 'without-time-edge' : ''].filter(Boolean).join('+') || 'all-uncovered',
+    workToolSignalMatched: toolSig.size,
+    mode: [onlyWorklog ? 'worklog-high-confidence' : '', withoutWorklog ? 'without-worklog' : '', has(f, 'time-edge') ? 'time-edge-high-confidence' : '', has(f, 'without-time-edge') ? 'without-time-edge' : '', has(f, 'tool-signal') ? 'tool-signal-high-confidence' : '', has(f, 'without-tool-signal') ? 'without-tool-signal' : ''].filter(Boolean).join('+') || 'all-uncovered',
     returned: candidates.length,
     note: 'dry-run 候选：只列未覆盖的对话轮，不写 timeline、不自动打标签。--worklog 按 worklog HH:mm 与轮次 ts 绝对差 ≤ gap 分钟的唯一最近匹配做高置信筛选（建议仍 review=pending，人工确认后再 confirmed）。',
     candidates,
   };
   if (has(f, 'json')) { console.log(JSON.stringify(out, null, 2)); return; }
   console.log('标签条目回填候选（dry-run；只列未覆盖的轮，不写文件）');
-  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '；worklog 对上 ' + out.worklogMatched + '；time-edge 对上 ' + out.timeEdgeMatched + '（显示 ' + out.returned + '）');
-  for (const c of candidates) console.log('  ' + c.dialogueId + ' | ' + c.ts + ' | ' + c.user.replace(/\s+/g, ' ').slice(0, 50) + ' | ' + (c.assistant || '').replace(/\s+/g, ' ').slice(0, 60) + (c.worklogEvidence ? ' | worklog×' + c.worklogEvidence.length : ''));
+  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '；worklog 对上 ' + out.worklogMatched + '；time-edge 对上 ' + out.timeEdgeMatched + '；work-tool signal 对上 ' + out.workToolSignalMatched + '（显示 ' + out.returned + '）');
+  for (const c of candidates) console.log('  ' + c.dialogueId + ' | ' + c.ts + ' | ' + c.user.replace(/\s+/g, ' ').slice(0, 50) + ' | ' + (c.assistant || '').replace(/\s+/g, ' ').slice(0, 60) + (c.worklogEvidence ? ' | worklog×' + c.worklogEvidence.length : '') + (c.workToolSignal ? ' | tool:' + c.workToolSignal.tools.join(',') : ''));
   if (!candidates.length) console.log('  （没有符合条件的候选）');
 }
 function cmdQuery(f) {
@@ -502,7 +565,7 @@ const HELP = [
   '  append --id <id> --json <补丁JSON|@文件>',
   '  link   --id <id> --json <含 treeRefs 的补丁>',
   '  query  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--day YYYY-MM-DD] [--type T] [--subtype S] [--direction D] [--tag T] [--source user|assistant|url|other] [--authenticity 官方|圈子|其他|未知] [--daily] [--json]',
-  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--worklog|--without-worklog] [--time-edge|--without-time-edge] [--gap N] [--json]  # dry-run；worklog/时位文本筛高置信',
+  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--worklog|--without-worklog] [--time-edge|--without-time-edge] [--tool-signal|--without-tool-signal] [--gap N] [--json]  # dry-run；worklog/时位文本筛高置信',
   '  tags   [list] | disable <方向> | enable <方向> | remove <方向>',
   '  validate',
   '',

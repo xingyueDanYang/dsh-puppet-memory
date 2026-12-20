@@ -4,11 +4,13 @@ import os from 'node:os';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { fileURLToPath } from 'node:url';
+import zlib from 'node:zlib';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const cli = path.join(here, '..', 'tools', 'timeline.mjs');
 const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'timeline-test-'));
 const env = { ...process.env, DSH_MEMORY_DIR: tmp };
+env.DSH_HOME = path.join(tmp, 'home');
 const diaryDir = path.join(tmp, 'behavior', 'diary');
 fs.mkdirSync(diaryDir, { recursive: true });
 const diaryTurns = [
@@ -198,6 +200,29 @@ try {
   r = run(['backfill', '--day', '2026-12-10', '--time-edge', '--json']);
   let tem = null; try { tem = JSON.parse(r.out); } catch {}
   ok('多行长问候不算 time-edge 高置信', r.code === 0 && tem && tem.timeEdgeMatched === 0 && tem.candidates.length === 0, r.err || r.out);
+
+  // 11) 0.73.4：PTC 嵌套工具名能当工作信号：write → 强；memory_read 不算
+  const rsdir = path.join(tmp, 'home', 'sessions', 'session-rawtest');
+  fs.mkdirSync(rsdir, { recursive: true });
+  const rawEv = [
+    { type: 'session', version: 4, id: 'session-rawtest' },
+    { type: 'turn/start', seq: 100 },
+    { type: 'tool/ptc-dispatch', seq: 110, data: { name: 'write', arguments: { file_path: 'x' } } },
+    { type: 'turn/end', seq: 150, data: { reason: { kind: 'completed' } } },
+    { type: 'turn/start', seq: 200 },
+    { type: 'tool/ptc-dispatch', seq: 210, data: { name: 'memory_read', arguments: {} } },
+    { type: 'turn/end', seq: 250, data: { reason: { kind: 'completed' } } },
+  ];
+  fs.writeFileSync(path.join(rsdir, 'session.v4.jsonl.zstd'), zlib.zstdCompressSync(Buffer.from(rawEv.map((x) => JSON.stringify(x)).join('\n') + '\n')), 'utf8');
+  const rr0 = { kind: 'dialogue', day: '2026-12-09', ts: '2026-12-09T01:00:00.000Z', session: 'session-rawtest', where: 'session-rawtest#100-150', sourceHash: 'r1', hash: 'rh1', user: '改一下接口', assistant: '改好了', tools: ['run_code'] };
+  const rr1 = { kind: 'dialogue', day: '2026-12-09', ts: '2026-12-09T02:00:00.000Z', session: 'session-rawtest', where: 'session-rawtest#200-250', sourceHash: 'r2', hash: 'rh2', user: '查一下', assistant: '查了', tools: ['run_code'] };
+  fs.writeFileSync(path.join(ddir, '2026-12-09.jsonl'), [JSON.stringify({ id: 'D-20261209-0001', round: 1, seqFrom: 100, seqTo: 150, ...rr0 }), JSON.stringify({ id: 'D-20261209-0002', round: 2, seqFrom: 200, seqTo: 250, ...rr1 })].join('\n') + '\n', 'utf8');
+  r = run(['backfill', '--day', '2026-12-09', '--tool-signal', '--json']);
+  let tsg = null; try { tsg = JSON.parse(r.out); } catch {}
+  ok('PTC write 工具是强工作信号，memory_read 不算', r.code === 0 && tsg && tsg.workToolSignalMatched === 1 && tsg.candidates.length === 1 && tsg.candidates[0].dialogueId === 'D-20261209-0001' && tsg.candidates[0].workToolSignal.tools.includes('write') && tsg.candidates[0].suggested?.content?.type === '工作' && tsg.candidates[0].suggested?.review === 'pending', r.err || r.out);
+  r = run(['backfill', '--day', '2026-12-09', '--without-tool-signal', '--json']);
+  let tsn = null; try { tsn = JSON.parse(r.out); } catch {}
+  ok('--without-tool-signal 留下没强信号的轮', r.code === 0 && tsn && tsn.candidates.length === 1 && tsn.candidates[0].dialogueId === 'D-20261209-0002', r.err || r.out);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
