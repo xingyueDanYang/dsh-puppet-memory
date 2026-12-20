@@ -164,6 +164,18 @@ try {
   ok('backfill 是 dry-run：timeline 原封不动', fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8') === beforeBackfill);
   r = run(['backfill']);
   ok('backfill 不给日期范围会拒绝', r.code !== 0 && /需要 --day/.test(r.err), r.err || r.out);
+
+  // 9) 0.73.4：worklog 的 HH:mm 与对话轮 ts 高置信相配（唯一最近、≤gap 分钟）
+  const wlogDir = path.join(tmp, 'behavior', 'worklog');
+  fs.mkdirSync(wlogDir, { recursive: true });
+  fs.writeFileSync(path.join(wlogDir, '2026-12-12.md'), '# 2026-12-12 工作日志\n\n- 12:00 ｜ 对上了未覆盖轮的工作 ｜ 产物：x ｜ 验过\n', 'utf8');
+  r = run(['backfill', '--day', '2026-12-12', '--worklog', '--json']);
+  let bw = null; try { bw = JSON.parse(r.out); } catch {}
+  ok('backfill --worklog 只返回 worklog 对上的未覆盖轮', r.code === 0 && bw && bw.mode === 'worklog-high-confidence' && bw.worklogMatched === 1 && bw.candidates.length === 1 && bw.candidates[0].dialogueId === 'D-20261212-0004', r.err || r.out);
+  ok('worklog 候选带证据/gap/建议 pending 工作', bw && bw.candidates[0].worklogEvidence?.[0]?.gapMin <= 10 && bw.candidates[0].suggested?.content?.type === '工作' && bw.candidates[0].suggested?.review === 'pending', JSON.stringify(bw && bw.candidates[0]));
+  r = run(['backfill', '--day', '2026-12-12', '--without-worklog', '--json']);
+  let bwo = null; try { bwo = JSON.parse(r.out); } catch {}
+  ok('backfill --without-worklog 留下剩余候选', r.code === 0 && bwo && bwo.mode === 'without-worklog' && bwo.candidates.length === 0 && bwo.worklogMatched === 1, r.err || r.out);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -374,6 +374,40 @@ function dialogueRowsInRange(r) {
   }
   return out.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
 }
+function worklogEvidenceFor(rows, gapMin = 10) {
+  const dir = path.join(MEM, 'behavior', 'worklog');
+  const out = new Map();
+  if (!fs.existsSync(dir)) return out;
+  const byDay = new Map();
+  for (const x of rows) {
+    const day = x && x.ts ? new Date(Date.parse(x.ts) + 8 * 3600000).toISOString().slice(0, 10) : '';
+    if (!day) continue;
+    if (!byDay.has(day)) byDay.set(day, []);
+    byDay.get(day).push(x);
+  }
+  for (const [day, rr] of byDay) {
+    const file = path.join(dir, day + '.md');
+    if (!fs.existsSync(file)) continue;
+    for (const line of fs.readFileSync(file, 'utf8').split(/\r?\n/)) {
+      const m = /^-\s*(\d{1,2}):(\d{2})\s*[｜|]\s*(.*)$/.exec(line);
+      if (!m) continue;
+      const at = Date.parse(day + 'T' + m[1].padStart(2, '0') + ':' + m[2] + ':00+08:00');
+      if (!Number.isFinite(at)) continue;
+      let best = null, tie = false;
+      for (const x of rr) {
+        const t = Date.parse(x.ts); if (!Number.isFinite(t)) continue;
+        const dd = Math.abs(t - at);
+        if (!best || dd < best.d) { best = { d: dd, x }; tie = false; }
+        else if (dd === best.d) tie = true;
+      }
+      if (!best || tie || best.d > gapMin * 60000) continue;
+      const id = best.x.id;
+      if (!out.has(id)) out.set(id, []);
+      out.get(id).push({ line: line.trim(), gapMin: Math.round(best.d / 60000 * 10) / 10, at: new Date(at).toISOString() });
+    }
+  }
+  return out;
+}
 function cmdBackfill(f) {
   if (!has(f, 'day') && !has(f, 'from') && !has(f, 'to')) fail('backfill 需要 --day 或 --from/--to（不自动全库扫）');
   const r = parseRange(f);
@@ -385,14 +419,33 @@ function cmdBackfill(f) {
   }
   const rows = dialogueRowsInRange(r);
   const open = rows.filter((x) => !((x.where && cw.has(String(x.where))) || (x.sourceHash && ch.has(String(x.sourceHash)))));
+  const gapRaw = Number(one(f, 'gap'));
+  const gapMin = Number.isFinite(gapRaw) && gapRaw > 0 ? Math.min(60, gapRaw) : 10;
+  const ev = worklogEvidenceFor(open, gapMin);
+  const onlyWorklog = has(f, 'worklog');
+  const withoutWorklog = has(f, 'without-worklog');
+  if (onlyWorklog && withoutWorklog) fail('--worklog 和 --without-worklog 不能一起给');
+  const pool = onlyWorklog ? open.filter((x) => ev.has(x.id)) : withoutWorklog ? open.filter((x) => !ev.has(x.id)) : open;
   const lim = Math.max(1, Math.min(500, Number(one(f, 'limit')) || 40));
-  const candidates = open.slice(0, lim).map((x) => ({ dialogueId: x.id, ts: x.ts, round: x.round, session: x.session, where: x.where || '', sourceHash: x.sourceHash || '', user: String(x.user || '').slice(0, 160), assistant: String(x.assistant || '').slice(0, 160) }));
-  const out = { range: { from: has(f, 'day') ? one(f, 'day') : one(f, 'from') || null, to: has(f, 'day') ? one(f, 'day') : one(f, 'to') || null }, totalDialogueRounds: rows.length, covered: rows.length - open.length, uncovered: open.length, returned: candidates.length, note: 'dry-run 候选：只列未覆盖的对话轮，不写 timeline，也不自动打标签；确认后再 add。', candidates };
+  const candidates = pool.slice(0, lim).map((x) => ({
+    dialogueId: x.id, ts: x.ts, round: x.round, session: x.session, where: x.where || '', sourceHash: x.sourceHash || '',
+    user: String(x.user || '').slice(0, 160), assistant: String(x.assistant || '').slice(0, 160),
+    ...(ev.has(x.id) ? { worklogEvidence: ev.get(x.id), suggested: { content: { type: '工作' }, labels: ['工作'], review: 'pending' } } : {}),
+  }));
+  const out = {
+    range: { from: has(f, 'day') ? one(f, 'day') : one(f, 'from') || null, to: has(f, 'day') ? one(f, 'day') : one(f, 'to') || null },
+    totalDialogueRounds: rows.length, covered: rows.length - open.length, uncovered: open.length,
+    worklogMatched: open.filter((x) => ev.has(x.id)).length, worklogGapMin: gapMin,
+    mode: onlyWorklog ? 'worklog-high-confidence' : withoutWorklog ? 'without-worklog' : 'all-uncovered',
+    returned: candidates.length,
+    note: 'dry-run 候选：只列未覆盖的对话轮，不写 timeline、不自动打标签。--worklog 按 worklog HH:mm 与轮次 ts 绝对差 ≤ gap 分钟的唯一最近匹配做高置信筛选（建议仍 review=pending，人工确认后再 confirmed）。',
+    candidates,
+  };
   if (has(f, 'json')) { console.log(JSON.stringify(out, null, 2)); return; }
   console.log('标签条目回填候选（dry-run；只列未覆盖的轮，不写文件）');
-  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '（显示 ' + out.returned + '）');
-  for (const c of candidates) console.log('  ' + c.dialogueId + ' | ' + c.ts + ' | ' + c.user.replace(/\s+/g, ' ').slice(0, 50) + ' | ' + (c.assistant || '').replace(/\s+/g, ' ').slice(0, 60));
-  if (!candidates.length) console.log('  （没有未覆盖候选）');
+  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '；worklog 对上 ' + out.worklogMatched + '（显示 ' + out.returned + '）');
+  for (const c of candidates) console.log('  ' + c.dialogueId + ' | ' + c.ts + ' | ' + c.user.replace(/\s+/g, ' ').slice(0, 50) + ' | ' + (c.assistant || '').replace(/\s+/g, ' ').slice(0, 60) + (c.worklogEvidence ? ' | worklog×' + c.worklogEvidence.length : ''));
+  if (!candidates.length) console.log('  （没有符合条件的候选）');
 }
 function cmdQuery(f) {
   const r = parseRange(f);
@@ -425,7 +478,7 @@ const HELP = [
   '  append --id <id> --json <补丁JSON|@文件>',
   '  link   --id <id> --json <含 treeRefs 的补丁>',
   '  query  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--day YYYY-MM-DD] [--type T] [--subtype S] [--direction D] [--tag T] [--source user|assistant|url|other] [--authenticity 官方|圈子|其他|未知] [--daily] [--json]',
-  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--json]  # dry-run：只列未覆盖对话轮候选，不写',
+  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--worklog|--without-worklog] [--gap N] [--json]  # dry-run 未覆盖候选；--worklog 只看 worklog 高置信',
   '  tags   [list] | disable <方向> | enable <方向> | remove <方向>',
   '  validate',
   '',
