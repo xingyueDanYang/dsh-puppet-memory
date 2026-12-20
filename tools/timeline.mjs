@@ -408,6 +408,21 @@ function worklogEvidenceFor(rows, gapMin = 10) {
   }
   return out;
 }
+function timeEdgeSuggestions(rows) {
+  const out = new Map();
+  const dayOf = (x) => new Date(Date.parse(x.ts) + 8 * 3600000).toISOString().slice(0, 10);
+  const byDay = new Map();
+  for (const x of rows) { const d = dayOf(x); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(x); }
+  const GREET = /(早上好|上午好|中午好|下午好|晚上好|早安|早啊|早呀|你好|你好呀|哈喽)/;
+  const NIGHT = /(晚安|先睡|去睡|睡了|睡觉|明天见|拜拜|下线)/;
+  for (const [day, rr] of byDay) {
+    rr.sort((a, b) => (Number(a.round) || 0) - (Number(b.round) || 0));
+    const first = rr[0], last = rr[rr.length - 1];
+    if (first && GREET.test(String(first.user || ''))) out.set(first.id, { position: 'first', subtype: '打招呼', matched: String(first.user).match(GREET)[0] });
+    if (last && last.id !== first?.id && NIGHT.test(String(last.user || ''))) out.set(last.id, { position: 'last', subtype: '睡觉', matched: String(last.user).match(NIGHT)[0] });
+  }
+  return out;
+}
 function cmdBackfill(f) {
   if (!has(f, 'day') && !has(f, 'from') && !has(f, 'to')) fail('backfill 需要 --day 或 --from/--to（不自动全库扫）');
   const r = parseRange(f);
@@ -422,28 +437,35 @@ function cmdBackfill(f) {
   const gapRaw = Number(one(f, 'gap'));
   const gapMin = Number.isFinite(gapRaw) && gapRaw > 0 ? Math.min(60, gapRaw) : 10;
   const ev = worklogEvidenceFor(open, gapMin);
+  const edge = timeEdgeSuggestions(open);
   const onlyWorklog = has(f, 'worklog');
   const withoutWorklog = has(f, 'without-worklog');
   if (onlyWorklog && withoutWorklog) fail('--worklog 和 --without-worklog 不能一起给');
-  const pool = onlyWorklog ? open.filter((x) => ev.has(x.id)) : withoutWorklog ? open.filter((x) => !ev.has(x.id)) : open;
+  let pool = open;
+  if (onlyWorklog) pool = pool.filter((x) => ev.has(x.id));
+  if (withoutWorklog) pool = pool.filter((x) => !ev.has(x.id));
+  if (has(f, 'time-edge')) pool = pool.filter((x) => edge.has(x.id));
+  if (has(f, 'without-time-edge')) pool = pool.filter((x) => !edge.has(x.id));
   const lim = Math.max(1, Math.min(500, Number(one(f, 'limit')) || 40));
   const candidates = pool.slice(0, lim).map((x) => ({
     dialogueId: x.id, ts: x.ts, round: x.round, session: x.session, where: x.where || '', sourceHash: x.sourceHash || '',
     user: String(x.user || '').slice(0, 160), assistant: String(x.assistant || '').slice(0, 160),
     ...(ev.has(x.id) ? { worklogEvidence: ev.get(x.id), suggested: { content: { type: '工作' }, labels: ['工作'], review: 'pending' } } : {}),
+    ...(edge.has(x.id) ? { timeEdgeEvidence: edge.get(x.id), suggested: { content: { type: '日常', subtype: edge.get(x.id).subtype }, labels: ['日常'], review: 'pending' } } : {}),
   }));
   const out = {
     range: { from: has(f, 'day') ? one(f, 'day') : one(f, 'from') || null, to: has(f, 'day') ? one(f, 'day') : one(f, 'to') || null },
     totalDialogueRounds: rows.length, covered: rows.length - open.length, uncovered: open.length,
     worklogMatched: open.filter((x) => ev.has(x.id)).length, worklogGapMin: gapMin,
-    mode: onlyWorklog ? 'worklog-high-confidence' : withoutWorklog ? 'without-worklog' : 'all-uncovered',
+    timeEdgeMatched: open.filter((x) => edge.has(x.id)).length,
+    mode: [onlyWorklog ? 'worklog-high-confidence' : '', withoutWorklog ? 'without-worklog' : '', has(f, 'time-edge') ? 'time-edge-high-confidence' : '', has(f, 'without-time-edge') ? 'without-time-edge' : ''].filter(Boolean).join('+') || 'all-uncovered',
     returned: candidates.length,
     note: 'dry-run 候选：只列未覆盖的对话轮，不写 timeline、不自动打标签。--worklog 按 worklog HH:mm 与轮次 ts 绝对差 ≤ gap 分钟的唯一最近匹配做高置信筛选（建议仍 review=pending，人工确认后再 confirmed）。',
     candidates,
   };
   if (has(f, 'json')) { console.log(JSON.stringify(out, null, 2)); return; }
   console.log('标签条目回填候选（dry-run；只列未覆盖的轮，不写文件）');
-  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '；worklog 对上 ' + out.worklogMatched + '（显示 ' + out.returned + '）');
+  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '；worklog 对上 ' + out.worklogMatched + '；time-edge 对上 ' + out.timeEdgeMatched + '（显示 ' + out.returned + '）');
   for (const c of candidates) console.log('  ' + c.dialogueId + ' | ' + c.ts + ' | ' + c.user.replace(/\s+/g, ' ').slice(0, 50) + ' | ' + (c.assistant || '').replace(/\s+/g, ' ').slice(0, 60) + (c.worklogEvidence ? ' | worklog×' + c.worklogEvidence.length : ''));
   if (!candidates.length) console.log('  （没有符合条件的候选）');
 }
@@ -478,7 +500,7 @@ const HELP = [
   '  append --id <id> --json <补丁JSON|@文件>',
   '  link   --id <id> --json <含 treeRefs 的补丁>',
   '  query  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--day YYYY-MM-DD] [--type T] [--subtype S] [--direction D] [--tag T] [--source user|assistant|url|other] [--authenticity 官方|圈子|其他|未知] [--daily] [--json]',
-  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--worklog|--without-worklog] [--gap N] [--json]  # dry-run 未覆盖候选；--worklog 只看 worklog 高置信',
+  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--worklog|--without-worklog] [--time-edge|--without-time-edge] [--gap N] [--json]  # dry-run；worklog/时位文本筛高置信',
   '  tags   [list] | disable <方向> | enable <方向> | remove <方向>',
   '  validate',
   '',

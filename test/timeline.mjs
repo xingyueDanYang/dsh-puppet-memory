@@ -176,6 +176,20 @@ try {
   r = run(['backfill', '--day', '2026-12-12', '--without-worklog', '--json']);
   let bwo = null; try { bwo = JSON.parse(r.out); } catch {}
   ok('backfill --without-worklog 留下剩余候选', r.code === 0 && bwo && bwo.mode === 'without-worklog' && bwo.candidates.length === 0 && bwo.worklogMatched === 1, r.err || r.out);
+
+  // 10) 0.73.4：当天第一轮打招呼 / 最后一轮晚安 → 时间边界高置信日常候选
+  const edgeRows = [
+    { kind: 'dialogue', id: 'D-20261211-0001', day: '2026-12-11', round: 1, ts: '2026-12-11T00:00:00.000Z', where: 's1#1-2', sourceHash: 'e1', user: '晚上好，雪风大人', assistant: '晚上好' },
+    { kind: 'dialogue', id: 'D-20261211-0002', day: '2026-12-11', round: 2, ts: '2026-12-11T01:00:00.000Z', where: 's1#3-4', sourceHash: 'e2', user: '随便做点事', assistant: '好' },
+    { kind: 'dialogue', id: 'D-20261211-0003', day: '2026-12-11', round: 3, ts: '2026-12-11T02:00:00.000Z', where: 's1#5-6', sourceHash: 'e3', user: '晚安，雪风大人', assistant: '晚安' },
+  ];
+  fs.writeFileSync(path.join(ddir, '2026-12-11.jsonl'), edgeRows.map((x) => JSON.stringify(x)).join('\n') + '\n', 'utf8');
+  r = run(['backfill', '--day', '2026-12-11', '--time-edge', '--json']);
+  let te = null; try { te = JSON.parse(r.out); } catch {}
+  ok('--time-edge 只取边界文案相符的 2 条日常', r.code === 0 && te && te.timeEdgeMatched === 2 && te.candidates.length === 2 && te.candidates[0].suggested?.content?.subtype === '打招呼' && te.candidates[1].suggested?.content?.subtype === '睡觉', r.err || r.out);
+  r = run(['backfill', '--day', '2026-12-11', '--without-time-edge', '--json']);
+  let te2 = null; try { te2 = JSON.parse(r.out); } catch {}
+  ok('--without-time-edge 留下非边界的 1 条', r.code === 0 && te2 && te2.candidates.length === 1 && te2.candidates[0].dialogueId === 'D-20261211-0002', r.err || r.out);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }
