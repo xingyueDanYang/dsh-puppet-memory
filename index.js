@@ -128,6 +128,7 @@ import { createSelfLayer, SELF_KINDS, selfDefaults } from "./self-layer.js";
 import { createCloudBackup, defaultCloudDir, listCloudPacks, pruneCloudPacks, verifyCloudBackup } from "./cloudbackup.js";
 import { imageAttachmentsOfLastUser, normalizeVisionQuery, meaningfulCharCount, attachmentObjectPath, ocrImageWithWindows } from "./vision-trigger.js";
 import { applyTextEdits, judgeOutputStream, outputTextOfChunks } from "./output-judge.js";
+import { beijingDayOf, dialogueIdOf, dialogueHashOf, makeDialogueRecord } from "./dialogue.js";
 
 const PLUGIN_NAME = "dsh-puppet-memory";
 const DISPLAY_NAME = "木偶记忆";
@@ -187,6 +188,8 @@ const PATHS = {
   // 2026-11-25 丹阳：工作日志——记录每次改动一行（不是记忆条目，不进检索、不注入）
   worklogDir: path.join(MEM_DIR, "behavior", "worklog"),
   diaryDir: path.join(MEM_DIR, "behavior", "diary"),
+  // 0.73.4：按天、按轮的对话原文文件（从会话原文预抽取；检索读它，原始会话不动）。
+  dialogueDir: path.join(MEM_DIR, "deep", "dialogue"),
   deep: path.join(MEM_DIR, "deep"),
   sayings: path.join(MEM_DIR, "deep", "sayings.jsonl"),
   // 0.69.0：经验卡（情境→判断→依据→边界），单独一层，走 memory_read/memory_write，不新开工具。
@@ -1022,6 +1025,7 @@ function ensureDirs() {
   for (const dir of [
     PATHS.behavior,
     PATHS.diaryDir,
+    PATHS.dialogueDir,
     PATHS.archive,
     PATHS.deep,
     PATHS.treeDir,
@@ -6000,16 +6004,18 @@ function searchTargets(layer) {
   // 2026-12-06：钩子注册表也在 deep 下——memory_read 才能按 kind=hook 找到它。
   const deep = [PATHS.sayings, PATHS.guide, PATHS.opening, PATHS.records, PATHS.hooks, ...dirJsonl(PATHS.treeDir)];
   const experienceFiles = [PATHS.experiences];
+  const dialogue = dirJsonl(PATHS.dialogueDir);
   const array = [...arrayIndexFiles(), PATHS.sessionsIndex];
   if (layer === "behavior") return behavior;
   // 2026-11-20：diary 层只给真日记；对话流水（turn）在扫描循环里被 diaryOnly 排掉
   if (layer === "diary") return [...dirJsonl(PATHS.diaryDir)];
   if (layer === "deep") return deep;
   if (layer === "experience") return experienceFiles;
+  if (layer === "dialogue") return dialogue;
   if (layer === "array") return array;
   if (layer === "user") return [PATHS.user];
   if (layer === "memo") return [PATHS.memo];
-  return [...behavior, ...deep, ...experienceFiles, ...array, PATHS.user, PATHS.memo];
+  return [...behavior, ...deep, ...experienceFiles, ...array, PATHS.user, PATHS.memo, ...dialogue];
 }
 
 // 列出自动摘要条目（v0.16 面板用）。按时间倒序，正文截断到 400 字，避免面板一次塞太多。
@@ -6463,7 +6469,9 @@ function searchableTextOf(entry, line) {
     if (Array.isArray(entry.triggers)) parts.push(entry.triggers.join(" "));
   }
   if (Array.isArray(entry.tags)) parts.push(entry.tags.join(" "));
-  return parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim().slice(0, 800);
+  const joined = parts.filter(Boolean).join(" ").replace(/\s+/g, " ").trim();
+  // 0.73.4：对话原文文件（一行一轮）检索全文，不再被 800 字截断；其它层继续保持旧上限。
+  return entry.kind === "dialogue" ? joined : joined.slice(0, 800);
 }
 
 const SEARCH_INDEX = { sig: "", docs: [], df: new Map(), avgdl: 0, N: 0, danglingSupersedes: [], byFile: new Map() };
@@ -6919,7 +6927,7 @@ function conflictLayer() {
   return conflictSingleton;
 }
 
-const SEARCH_LAYERS = ["behavior", "diary", "deep", "experience", "array", "user", "memo", "raw"];
+const SEARCH_LAYERS = ["behavior", "diary", "dialogue", "deep", "experience", "array", "user", "memo", "raw"];
 const SEARCH_STATUS = ["done", "failed", "heard"];
 
 /** ISO 时间 → 本机时区的 YYYY-MM-DD（显示失效日期用；直接切 ISO 会在 +08 上少一天） */
@@ -6948,9 +6956,25 @@ function parseTimeBound(value, endOfDay = false) {
 }
 
 /** 深度回想的条目版（面板用）：返回命中窗口 + 结局，结构与 browse 的 items 对齐 */
-function deepRecallItems(query, limit = 20, windowSize = 3, month = '') {
-  const tokens = String(query || "").toLowerCase().split(/[\s,，、;；|/]+/).filter(Boolean);
-  if (!tokens.length) return { ok: true, deep: true, total: 0, counts: {}, items: [] };
+function dialogueRecallBySession() {
+  // 0.73.4：深度回想先读按天原文；没有新文件（旧测试/旧库）才回落旧的 diary turn。
+  try {
+    const files = fs.readdirSync(PATHS.dialogueDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(f)).sort();
+    if (files.length) {
+      const since = beijingDayOf(new Date(Date.now() - 92 * 86400000).toISOString());
+      const out = new Map();
+      for (const f of files) {
+        if (f.slice(0, 10) < since) continue;
+        for (const row of readJsonl(path.join(PATHS.dialogueDir, f))) {
+          if (!row || row.kind !== "dialogue" || !row.user) continue;
+          const sid = String(row.session || "unknown");
+          if (!out.has(sid)) out.set(sid, []);
+          out.get(sid).push(row);
+        }
+      }
+      return out;
+    }
+  } catch { /* fall through */ }
   const dir = PATHS.diaryDir;
   let files = [];
   try { files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort().slice(-3); } catch { files = []; }
@@ -6963,6 +6987,13 @@ function deepRecallItems(query, limit = 20, windowSize = 3, month = '') {
       bySession.get(sid).push(row);
     }
   }
+  return bySession;
+}
+
+function deepRecallItems(query, limit = 20, windowSize = 3, month = '') {
+  const tokens = String(query || "").toLowerCase().split(/[\s,，、;；|/]+/).filter(Boolean);
+  if (!tokens.length) return { ok: true, deep: true, total: 0, counts: {}, items: [] };
+  const bySession = dialogueRecallBySession();
   const hits = [];
   for (const [sid, rows] of bySession) {
     rows.sort((a, b) => String(a.ts || "").localeCompare(String(b.ts || "")));
@@ -7057,22 +7088,7 @@ function deepRecallRaw(query, limit = 8, windowSize = 3) {
   if (!tokens.length) return "深度回想需要一个或多个关键词（例：蓝色星原 露米）。";
   // 乱字回忆用的字集：去掉分隔符、去重、小写（单字也别丢）
   const looseChars = [...new Set(String(query || "").replace(/[\s,，、;；|/]+/g, "").toLowerCase().split(""))].filter(Boolean);
-  const dir = PATHS.diaryDir;
-  let files = [];
-  try {
-    files = fs.readdirSync(dir).filter((f) => /^\d{4}-\d{2}\.jsonl$/.test(f)).sort().slice(-3);
-  } catch {
-    files = [];
-  }
-  const bySession = new Map();
-  for (const f of files) {
-    for (const row of readJsonl(path.join(dir, f))) {
-      if (!row || row.kind !== "turn" || !row.user) continue;
-      const sid = String(row.session || "unknown");
-      if (!bySession.has(sid)) bySession.set(sid, []);
-      bySession.get(sid).push(row);
-    }
-  }
+  const bySession = dialogueRecallBySession();
   const hits = [];
   for (const [sid, rows] of bySession) {
     rows.sort((a, b) => String(a.ts || "").localeCompare(String(b.ts || "")));
@@ -7506,6 +7522,13 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   const scanIndex = ensureSearchIndex();
   const docsToScan = scanIndex.docs;
   const scoreIndex = scanIndex;
+  // 0.73.4：有对话原文时，旧的 diary turn 短字段副本不再重复挤出结果；原文优先。
+  const dialogueSourceHashes = new Set();
+  for (const d of docsToScan) {
+    if (rel(d.file).startsWith("deep/dialogue/") && d.entry?.kind === "dialogue" && d.entry.sourceHash) dialogueSourceHashes.add(String(d.entry.sourceHash));
+  }
+  let dialogueAllowed = false;
+  for (const df of allowed) if (rel(df).startsWith("deep/dialogue/")) { dialogueAllowed = true; break; }
 
   const candidates = [];
   // v0.40（B-98）：字面兜底。BM25 只要一个二元组都不重合就丢（"住几楼" 问、"住四楼" 写），
@@ -7556,6 +7579,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       if (relPath.startsWith("behavior/diary/") && !diaryPre.has(relPath)) continue;
     }
     const entry = doc.entry;
+    if (dialogueAllowed && String(entry?.kind || "") === "turn" && dialogueSourceHashes.has(String(entry.hash || ""))) continue;
     // v0.35（B-55）：标废条目默认不进检索结果
     if (entry?.voided && !includeVoided) continue;
     // 2026-11-20：layer=diary 只给真日记，turn 不进
@@ -7584,7 +7608,9 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       const kindHit =
         kindFilter === "diary"
           ? (fileIsDiary || kindOfEntry === "diary") && kindOfEntry !== "turn"
-          : kindOfEntry === kindFilter;
+          : kindFilter === "turn"
+            ? kindOfEntry === "turn" || kindOfEntry === "dialogue"
+            : kindOfEntry === kindFilter;
       if (!kindHit) continue;
     }
     let tagHit = true;
@@ -11651,6 +11677,30 @@ function writeCompactionDiary(sessionId, record = {}) {
   return entry;
 }
 
+/** 0.73.4：把本轮的完整原文写进 deep/dialogue/YYYY-MM-DD.jsonl（按北京时间日界、按天轮次编号）。
+ *  和日记的短/长字段分开；原文保留换行（日记的 clip 会把换行压成空格）。原始会话文件只读，不改。 */
+function appendDialogueTurnFromEvents(turn, diaryEntry) {
+  if (!turn || !diaryEntry) return null;
+  const day = beijingDayOf(diaryEntry.ts);
+  if (!day) return null;
+  const file = path.join(PATHS.dialogueDir, day + ".jsonl");
+  fs.mkdirSync(PATHS.dialogueDir, { recursive: true });
+  let rows = [];
+  try { if (fs.existsSync(file)) rows = readJsonl(file); } catch { rows = []; }
+  if (rows.some((r) => r && String(r.sourceHash || "") === String(diaryEntry.hash || ""))) return null;
+  let maxRound = 0;
+  for (const r of rows) maxRound = Math.max(maxRound, Number(r?.round) || 0);
+  const rec = makeDialogueRecord({
+    ts: diaryEntry.ts, day, round: maxRound + 1,
+    session: diaryEntry.session, seqFrom: diaryEntry.seqFrom, seqTo: diaryEntry.seqTo, where: diaryEntry.where,
+    sourceHash: diaryEntry.hash,
+    user: turn.user, assistant: turn.assistant, tools: turn.tools, cwd: diaryEntry.cwd,
+    textSource: "live-events",
+  });
+  appendJsonl(file, rec);
+  return rec;
+}
+
 function writeTurnDiary(agent, events) {
   const session = agent?.session;
   const sessionId = session?.header?.id || "unknown";
@@ -11719,6 +11769,8 @@ function writeTurnDiary(agent, events) {
     /* 配置读不到就按默认（不存全文） */
   }
   appendJsonl(diaryFile, diaryEntry);
+  // 0.73.4：同一轮也落一份按天原文；失败只记诊断，不能挡住日记主链。
+  try { appendDialogueTurnFromEvents(turn, diaryEntry); } catch (err) { diag(`对话原文写入失败：${err?.message || err}`); }
 
   const sessionFile = findSessionFile(sessionId);
   // v0.36：会话索引也按月分片（跟日记同一套切法），别让单个 index.jsonl 长到十几 MB
@@ -15896,7 +15948,7 @@ function apply(ctx) {
         properties: {
           mode: { type: "string", enum: ["search", "locate", "pickup", "recall"], description: "必填：search 检索 / locate 定位 / pickup 读回 / recall 归档" },
           query: { type: "string", description: "search：检索词（分词取交集，无果退部分命中）；recall：过滤关键词，可空" },
-          layer: { type: "string", enum: ["behavior", "diary", "deep", "experience", "array", "user", "memo", "all"], description: "search：层，默认 all，可逗号多选；diary=仅真日记（不含 turn）；experience=经验卡；locate：层，默认 all" },
+          layer: { type: "string", enum: ["behavior", "diary", "dialogue", "deep", "experience", "array", "user", "memo", "all"], description: "search：层，默认 all，可逗号多选；diary=仅真日记（不含 turn）；dialogue=按天的逐轮对话原文；experience=经验卡；locate：层，默认 all" },
           layers: { type: "array", items: { type: "string" }, description: "search：多层数组（可含 raw/records）；与 layer 同给时优先" },
           since: { type: "string", description: "search：此时间之后，YYYY-MM-DD（本机 00:00 起）或带时区 ISO" },
           until: { type: "string", description: "search：此时间之前，YYYY-MM-DD（含 23:59:59）或带时区 ISO" },
