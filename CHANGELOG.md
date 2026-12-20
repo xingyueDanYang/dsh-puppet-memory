@@ -1,6 +1,6 @@
 # 版本历史
 
-- **0.73.4（2026-12-19，本地实验，未发布）**：**「最近消息」不再拿日记里的提及充数（丹阳更正口径）**。最近消息只记「和本人在聊天软件 / 其他平台上的直接互动」；插件目前没有外部聊天记录来源，所以 `profile.recentMessages` 留空数组（UI 显示 —）。`lastMention`（最近提到）照旧扫日记 turn 原文按主名+别名取最新一条（只取 1 条够了）。browse 28/28。
+- **0.73.4（2026-12-19，本地实验，未发布）**：**「最近消息」不再拿日记里的提及充数（丹阳更正口径）**。最近消息只记「和本人在聊天软件 / 其他平台上的直接互动」；插件目前没有外部聊天记录来源，所以 `profile.recentMessages` 留空数组（UI 显示 —）。`lastMention`（最近提到）照旧扫日记 turn 原文按主名+别名取最新一条（只取 1 条够了）。browse 28/28。 另加 **人物触发冷却**：同一个人 6 小时内只弹一次【关系提示】，`cfg.relationCue.cooldownHours` 可调（0=不冷却）；状态写 `state/relation-cue-cooldown.json`，只在实际注入时落盘；relation-cue 16/16。
 - **0.73.3（2026-12-19，正式版）**：**修人物卡标题变成 `[object Object]`**。0.72.0 改标题时括号写错：`h(div, props, 名字) + 日期` 先把 React 元素和字符串相加，人物卡标题与日期整串成了对象串。修成 `h(div, props, 名字 + 日期 + 旧书标记)`；其它字段显示不变。browse 加静态回归（28 项），全量 151/151。
 - **0.73.2（2026-12-19，正式版）**：**文档合并（不碰运行代码）**。根目录六本 → `docs/` 三本：`手册.md`=全功能说明+前辈经验；`维护与抢修.md`=维护与发版+维护清单+抢修卡；`验收台账.md`=B测待办+A测修补目录。新增 `docs/README.md` 索引；README、package files、tools/tables、preflight 引用同步。README「现在有什么」标注：0.69 经验卡只写 1 条没实际用上、0.70 视觉触发已关（本机 enabled=false）。
 - **0.73.1（2026-12-19，本机实验，未发布）**：**补 0.72.6 的 resumedPlan 仍是按轮重算的 bug**。`const resumedPlan = !cardPlan.has(...)` 第一轮 true，之后 cardPlan 已 set，下一轮又 false → phaseTurn=2 时 secondTurn 再把「我的经历」发了一次（「小狐狸检查出来的修了吧」那条的 prompt 真出现）。把 resumed 存进 plan（`plan.resumed`），后续轮次持续为 true；`resumedPlan = plan.resumed === true`。全量 151/151。

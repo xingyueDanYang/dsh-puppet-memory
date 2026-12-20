@@ -1099,6 +1099,8 @@ function defaultConfig() {
     // 2026-12-06：主动带出「未了结」的旧事。enabled 默认开，但只在
     // 「没勾起任何回忆 + 情绪/隔久/寒暄」时才试，且同一条 14 天只提一次。
     openLoop: { enabled: true, cooldownDays: 14, gapDays: 3, scanDays: 90, maxChars: 160 },
+    // 2026-12-20 丹阳：人物名触发（关系提示）同一个人要有冷却；默认 6 小时，0 = 不冷却。
+    relationCue: { cooldownHours: 6 },
     // 0.70.0（2026-12-18，本地实验）：视觉触发——只有这条新用户消息带图，才尝试用图里的字/画面去找经验卡。
     // 先走便宜的 Windows OCR；没字才调一次当前模型描述（describe=true），仍不命中就只给一句手动检索提示。
     visionTrigger: { enabled: true, maxImages: 2, minOcrChars: 8, maxQueryChars: 600, maxHits: 2, describe: true, describeMaxTokens: 160, timeoutMs: 15000, noHitHint: true },
@@ -3459,7 +3461,7 @@ function relationCuePersons() {
     if (!r || r.voided || r.personCard !== true) continue; // 2026-12-19：只认人物主档，不再拿带标签的子条/旧条触发
     if (r.noCue === true) continue; // 2026-12-19：雪风是本班自称（雪风/雪风大人），不是要触发的关系人物
     const words = personCardTerms(r); // 主名 + 别名；不读 meaning 全文
-    if (words.length) out.push({ name: words[0], words });
+    if (words.length) out.push({ name: words[0], words, hash: r.hash || "" });
   }
   return out;
 }
@@ -3480,20 +3482,54 @@ function cueTermHit(lowText, boundary, term) {
   }
   return false;
 }
-function buildRelationCue(userText) {
+function relationCueMatches(userText) {
   const t = String(userText || "");
-  if (t.length < 2) return "";
+  if (t.length < 2) return [];
   const low = t.toLowerCase();
   const boundary = cueWordBoundaries(low);
   const hits = [];
+  const seen = new Set();
   for (const p of relationCuePersons()) {
     // 同一人可能同时命中「雪风」和「雪风大人」——报最长的那个，才像在叫他
     const w = p.words.slice().sort((x, y) => y.length - x.length).find((x) => cueTermHit(low, boundary, x));
-    if (w) hits.push(w);
+    if (!w) continue;
+    const key = p.hash || p.name || w;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    hits.push({ word: w, name: p.name, hash: p.hash || "" });
   }
-  const uniq = [...new Set(hits)].slice(0, 3);
+  return hits.slice(0, 3);
+}
+function relationCueMessage(hits) {
+  const uniq = hits.map((h) => (typeof h === "string" ? h : h.word)).filter(Boolean).slice(0, 3);
   if (!uniq.length) return "";
   return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_read 查（不整层注入）。";
+}
+function buildRelationCue(userText) { return relationCueMessage(relationCueMatches(userText)); }
+// 2026-12-20 丹阳：人物名触发要有冷却——同一个人刚提示过就先闭嘴。
+// state/relation-cue-cooldown.json：{ [人物hash]: { at: 毫秒时间戳, atISO, word } }。冷却默认 6 小时，cfg.relationCue.cooldownHours 可改（0=不冷却）。
+function buildRelationCueWithCooldown(userText, cfg = null, nowMs = Date.now()) {
+  const hits = relationCueMatches(userText);
+  if (!hits.length) return "";
+  const rc = (cfg && cfg.relationCue) || {};
+  const hnum = rc.cooldownHours === undefined ? 6 : Number(rc.cooldownHours);
+  const cdMs = Number.isFinite(hnum) && hnum > 0 ? hnum * 3600e3 : 0;
+  if (!cdMs) return relationCueMessage(hits);
+  const file = path.join(PATHS.stateDir, "relation-cue-cooldown.json");
+  let st = {};
+  try { st = readJson(file, {}) || {}; } catch { st = {}; }
+  const fresh = hits.filter((h) => { const last = st[h.hash]; return !last || nowMs - Number(last.at || 0) >= cdMs; }).slice(0, 3);
+  if (!fresh.length) return "";
+  deferSideEffect(() => {
+    try {
+      let cur = {}; try { cur = readJson(file, {}) || {}; } catch { cur = {}; }
+      const iso = new Date(nowMs).toISOString();
+      for (const h of fresh) cur[h.hash] = { at: nowMs, atISO: iso, name: h.name, word: h.word };
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      writeJson(file, cur);
+    } catch {}
+  });
+  return relationCueMessage(fresh);
 }
 
 // 2026-12-19：每天第一轮「改卡」提醒（北京 5 点换日）。不建计划任务、不新增工具。
@@ -13195,7 +13231,7 @@ function apply(ctx) {
         // 关系主词提示：命中就一行（不注入整层）
         let relCueText = "";
         try {
-          if (!cardsOnly && !suppressed.has("relations")) relCueText = buildRelationCue(userTextNow);
+          if (!cardsOnly && !suppressed.has("relations")) relCueText = buildRelationCueWithCooldown(userTextNow, cfg);
         } catch {}
         // 0.71.4：每天第一次的新用户消息提醒「昨日大概」；issue=lastPromptedDate，且已有昨日的 experience 就不再提醒。
         let dailyReviewText = "";
@@ -15971,7 +16007,7 @@ const plugin = {
   apply,
 };
 
-export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

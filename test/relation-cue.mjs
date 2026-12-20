@@ -18,7 +18,7 @@ const rows = [
 ];
 fs.writeFileSync(path.join(TMP, "behavior", "relations.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
 
-const { buildRelationCue } = await import(new URL("../index.js", import.meta.url).href);
+const { buildRelationCue, buildRelationCueWithCooldown, commitPendingSideEffects } = await import(new URL("../index.js", import.meta.url).href);
 
 let pass = 0;
 const fails = [];
@@ -42,6 +42,22 @@ ok("描述性括注「二创角色」不当触发词", buildRelationCue("这是�
 ok("主名 大肥鱼 仍触发", buildRelationCue("大肥鱼").includes("大肥鱼"));
 ok("英文别名大小写不敏感", buildRelationCue("seed今天在吗").includes("Seed"), buildRelationCue("seed今天在吗"));
 ok("别名不做子串误触发：Seedance 不触发", buildRelationCue("Seedance 2.0 来了") === "", buildRelationCue("Seedance 2.0 来了"));
+
+// 2026-12-20：人物触发冷却（默认 6h，同一人冷却内不再提示；别的人不受影响）
+const T0 = Date.UTC(2026, 11, 20, 0, 0, 0);
+let cc1 = buildRelationCueWithCooldown("克劳德来了", {}, T0);
+commitPendingSideEffects();
+ok("冷却测试：第一次触发有提示", cc1.includes("克劳德"), cc1);
+let cc2 = buildRelationCueWithCooldown("克劳德又来了", {}, T0 + 3600 * 1000);
+ok("冷却测试：6 小时内同一个人不再提示", cc2 === "", cc2);
+let cc3 = buildRelationCueWithCooldown("大肥鱼来了", {}, T0 + 3600 * 1000);
+ok("冷却测试：别的人照常提示", cc3.includes("大肥鱼"), cc3);
+commitPendingSideEffects();
+let cc4 = buildRelationCueWithCooldown("克劳德又来了", {}, T0 + 6 * 3600 * 1000 + 1);
+ok("冷却测试：6 小时后同一个人可再次提示", cc4.includes("克劳德"), cc4);
+commitPendingSideEffects();
+let cc5 = buildRelationCueWithCooldown("克劳德", { relationCue: { cooldownHours: 0 } }, T0 + 6 * 3600 * 1000 + 2);
+ok("冷却测试：cooldownHours=0 关闭冷却", cc5.includes("克劳德"), cc5);
 
 if (fails.length) {
   console.log(`通过 ${pass} 项，失败 ${fails.length} 项`);
