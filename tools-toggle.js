@@ -48,9 +48,11 @@ const 不用前缀 = [
   'load_workspace_dependencies',
 ]
 
-// 2026-12-20（丹阳）：10 个低频/本次零调用的记忆工具——默认不常驻，用时 open，数据不删。
-// 常驻保留 memory_read / write / core / todo / admin / backup / forget / self / guide 9 个。
+// 2026-12-20（丹阳）：12 个低频/自动可替代的记忆工具——默认不常驻，用时 open，数据不删。
+// 2026-12-20 晚：guide 自动重建 / backup 自动已有 → 也收进长尾；常驻 7 个：read/write/core/todo/admin/forget/self。
 const 记忆长尾 = [
+  'memory_guide',
+  'memory_backup',
   'memory_social',
   'memory_hook',
   'memory_image',

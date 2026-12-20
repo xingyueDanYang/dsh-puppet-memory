@@ -8721,6 +8721,7 @@ function pushUnique(map, key, value) {
   if (!arr.includes(value)) arr.push(value);
 }
 
+let lastGuideAutoAt = 0; // 2026-12-20：guide 是派生索引，改为后台自动重建（最多 10 分钟一次）
 function rebuildGuide() {
   const nodes = guideNodes();
   const byHash = new Map(nodes.map((n) => [n.hash, n]));
@@ -14123,6 +14124,16 @@ function apply(ctx) {
       const cfg = loadConfig();
       if (!isEnabledForSession(cfg, sessionId)) return;
       writeTurnDiary(agent, slice);
+      // 2026-12-20（丹阳）：引导索引是自动派生层，不再靠模型每次 memory_guide action=rebuild。
+      try {
+        if (Date.now() - lastGuideAutoAt >= 10 * 60 * 1000) {
+          lastGuideAutoAt = Date.now();
+          const gr = rebuildGuide();
+          diag(`引导索引自动重建（10分钟节流）：节点 ${gr.nodes} 个、链接 ${gr.links} 条`);
+        }
+      } catch (err) {
+        diag(`引导索引自动重建失败（不影响主流程）：${err?.message || err}`);
+      }
       // 2026-12-11：本回合结束后挂一个空闲定时器——到点还没新消息就做零模型整理（只碰上次之后的新条目）。
       try {
         const ic = consolidationCfg(cfg);
