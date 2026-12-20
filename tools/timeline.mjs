@@ -418,8 +418,9 @@ function timeEdgeSuggestions(rows) {
   for (const [day, rr] of byDay) {
     rr.sort((a, b) => (Number(a.round) || 0) - (Number(b.round) || 0));
     const first = rr[0], last = rr[rr.length - 1];
-    if (first && GREET.test(String(first.user || ''))) out.set(first.id, { position: 'first', subtype: '打招呼', matched: String(first.user).match(GREET)[0] });
-    if (last && last.id !== first?.id && NIGHT.test(String(last.user || ''))) out.set(last.id, { position: 'last', subtype: '睡觉', matched: String(last.user).match(NIGHT)[0] });
+    const shortOne = (x) => { const u = String(x.user || '').trim(); return !u.includes('\n') && [...u].length <= 20; };
+    if (first && shortOne(first) && GREET.test(String(first.user || ''))) out.set(first.id, { position: 'first', subtype: '打招呼', matched: String(first.user).match(GREET)[0] });
+    if (last && last.id !== first?.id && shortOne(last) && NIGHT.test(String(last.user || ''))) out.set(last.id, { position: 'last', subtype: '睡觉', matched: String(last.user).match(NIGHT)[0] });
   }
   return out;
 }
@@ -450,6 +451,7 @@ function cmdBackfill(f) {
   const candidates = pool.slice(0, lim).map((x) => ({
     dialogueId: x.id, ts: x.ts, round: x.round, session: x.session, where: x.where || '', sourceHash: x.sourceHash || '',
     user: String(x.user || '').slice(0, 160), assistant: String(x.assistant || '').slice(0, 160),
+    attemptCount: Array.isArray(x.attempts) ? x.attempts.length : 0,
     ...(ev.has(x.id) ? { worklogEvidence: ev.get(x.id), suggested: { content: { type: '工作' }, labels: ['工作'], review: 'pending' } } : {}),
     ...(edge.has(x.id) ? { timeEdgeEvidence: edge.get(x.id), suggested: { content: { type: '日常', subtype: edge.get(x.id).subtype }, labels: ['日常'], review: 'pending' } } : {}),
   }));

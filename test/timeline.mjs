@@ -190,6 +190,14 @@ try {
   r = run(['backfill', '--day', '2026-12-11', '--without-time-edge', '--json']);
   let te2 = null; try { te2 = JSON.parse(r.out); } catch {}
   ok('--without-time-edge 留下非边界的 1 条', r.code === 0 && te2 && te2.candidates.length === 1 && te2.candidates[0].dialogueId === 'D-20261211-0002', r.err || r.out);
+  // 合并失败重试后，整轮是多行的/含正事的，不能因为其中有「晚上好」就自动归日常。
+  fs.writeFileSync(path.join(ddir, '2026-12-10.jsonl'), [
+    JSON.stringify({ kind: 'dialogue', id: 'D-20261210-0001', day: '2026-12-10', round: 1, ts: '2026-12-10T00:00:00.000Z', where: 's1#1-2', sourceHash: 'e10', user: '晚上好，雪风大人\n\n顺带说个正事：这个功能怎么办', assistant: '好' }),
+    ''
+  ].join('\n'), 'utf8');
+  r = run(['backfill', '--day', '2026-12-10', '--time-edge', '--json']);
+  let tem = null; try { tem = JSON.parse(r.out); } catch {}
+  ok('多行长问候不算 time-edge 高置信', r.code === 0 && tem && tem.timeEdgeMatched === 0 && tem.candidates.length === 0, r.err || r.out);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

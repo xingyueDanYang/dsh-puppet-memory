@@ -76,6 +76,7 @@
     "docs/视觉触发.md",
     "tools/timeline.mjs",
     "tools/build-dialogue.mjs",
+    "tools/merge-dialogue-attempts.mjs",
     "output-judge.js",
     "docs/输出判断.md",
     "docs/对话原文.md",
