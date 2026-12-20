@@ -138,6 +138,32 @@ try {
   ok('未知方向被拒绝', r.code !== 0 && /未知方向标签/.test(r.err), r.err || r.out);
   r = run(['add', '--json', J(base('BAD3', { content: { type: '未分类' }, review: 'confirmed' }))]);
   ok('未分类必须 pending', r.code !== 0 && /未分类必须 review=pending/.test(r.err), r.err || r.out);
+
+  // 7) 0.73.4：有 deep/dialogue 时按天轮数/已标优先读它（不再只读 diary 的 3 条）
+  const ddir = path.join(tmp, 'deep', 'dialogue');
+  fs.mkdirSync(ddir, { recursive: true });
+  const dRec = (id, round, where, sourceHash) => JSON.stringify({ kind: 'dialogue', id, day: '2026-12-12', round, ts: '2026-12-12T0' + round + ':00:00.000Z', where, sourceHash, hash: 'dh' + round, user: 'u', assistant: 'a' });
+  fs.writeFileSync(path.join(ddir, '2026-12-12.jsonl'), [
+    dRec('D-20261212-0001', 1, 's1#0-1', 'h0'),
+    dRec('D-20261212-0002', 2, 's1#3-13', 'h1'),
+    dRec('D-20261212-0003', 3, 's1#14-15', 'h2'),
+    dRec('D-20261212-0004', 4, 's1#99-100', 'h3'),
+    '',
+  ].join('\n'), 'utf8');
+  r = run(['query', '--day', '2026-12-12', '--json']);
+  let dv2 = null; try { dv2 = JSON.parse(r.out); } catch {}
+  ok('有 dialogue 时 day 视图 source=dialogue、turns=4', r.code === 0 && dv2 && dv2.source === 'dialogue' && dv2.diaryTurns === 4, r.err || r.out);
+  ok('dialogue 按 where 去重配对：已标 3 / 未分类 1', dv2 && dv2.labeledTurns === 3 && dv2.unclassifiedTurns === 1, JSON.stringify(dv2 && [dv2.labeledTurns, dv2.unclassifiedTurns]));
+
+  // 8) 0.73.4：backfill 只列未覆盖对话轮（dry-run），不写 timeline、不自动打标签
+  const beforeBackfill = fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8');
+  r = run(['backfill', '--day', '2026-12-12', '--json']);
+  let bf = null; try { bf = JSON.parse(r.out); } catch {}
+  ok('backfill 候选 total/covered/uncovered = 4/3/1', r.code === 0 && bf && bf.totalDialogueRounds === 4 && bf.covered === 3 && bf.uncovered === 1, r.err || r.out);
+  ok('backfill 候选就是未覆盖的 D-20261212-0004', bf && bf.candidates?.length === 1 && bf.candidates[0].dialogueId === 'D-20261212-0004' && bf.candidates[0].user === 'u', JSON.stringify(bf && bf.candidates));
+  ok('backfill 是 dry-run：timeline 原封不动', fs.readFileSync(path.join(tmp, 'deep', 'timeline.jsonl'), 'utf8') === beforeBackfill);
+  r = run(['backfill']);
+  ok('backfill 不给日期范围会拒绝', r.code !== 0 && /需要 --day/.test(r.err), r.err || r.out);
 } finally {
   fs.rmSync(tmp, { recursive: true, force: true });
 }

@@ -326,23 +326,73 @@ function dayView(f, r, entries, reg) {
   const inDay = entries.filter((e) => within(e, r));
   const counts = {};
   for (const e of inDay) { const t = e.content.type; counts[t] = counts[t] || { total: 0, subtypes: {} }; counts[t].total++; if (e.content.subtype) counts[t].subtypes[e.content.subtype] = (counts[t].subtypes[e.content.subtype] || 0) + 1; }
-  let turns = null, covered = 0, unclassified = null;
-  const ym = day.slice(0, 7); const dp = path.join(DIARY, ym + '.jsonl');
+  let turns = null, covered = 0, unclassified = null, source = 'diary';
+  // 0.73.4：按天轮数先读对话原文文件；没有新文件（旧测试/旧库）才回落 diary turn。
+  const dp = path.join(MEM, 'deep', 'dialogue', day + '.jsonl');
   if (fs.existsSync(dp)) {
-    const diary = fs.readFileSync(dp, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((x) => x && x.kind === 'turn' && Date.parse(x.ts) >= start && Date.parse(x.ts) <= end);
-    turns = diary.length;
-    const wheres = new Set(diary.map((x) => x.where).filter(Boolean));
+    let rows = [];
+    try { rows = fs.readFileSync(dp, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)).filter((x) => x && x.kind === 'dialogue'); } catch { rows = []; }
+    turns = rows.length; source = 'dialogue';
+    const wheres = new Set(rows.map((x) => x.where).filter(Boolean));
+    const shas = new Set(rows.map((x) => x.sourceHash).filter(Boolean));
     const coveredSet = new Set();
-    for (const e of inDay) for (const rnd of e.rounds || []) if (rnd.where && wheres.has(rnd.where)) coveredSet.add(rnd.where);
+    for (const e of inDay) for (const rnd of e.rounds || []) {
+      if (rnd.where && wheres.has(rnd.where)) coveredSet.add('w:' + rnd.where);
+      else if (rnd.hash && shas.has(rnd.hash)) coveredSet.add('h:' + rnd.hash);
+    }
     covered = coveredSet.size; unclassified = Math.max(0, turns - covered);
   }
-  const out = { date: day, timezone: 'Asia/Shanghai', counts, diaryTurns: turns, labeledTurns: covered, unclassifiedTurns: unclassified, entries: inDay };
+  if (source === 'diary') {
+    const ym = day.slice(0, 7); const dpOld = path.join(DIARY, ym + '.jsonl');
+    if (fs.existsSync(dpOld)) {
+      const diary = fs.readFileSync(dpOld, 'utf8').split(/\r?\n/).filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } }).filter((x) => x && x.kind === 'turn' && Date.parse(x.ts) >= start && Date.parse(x.ts) <= end);
+      turns = diary.length;
+      const wheres = new Set(diary.map((x) => x.where).filter(Boolean));
+      const coveredSet = new Set();
+      for (const e of inDay) for (const rnd of e.rounds || []) if (rnd.where && wheres.has(rnd.where)) coveredSet.add(rnd.where);
+      covered = coveredSet.size; unclassified = Math.max(0, turns - covered);
+    }
+  }
+  const out = { date: day, timezone: 'Asia/Shanghai', counts, diaryTurns: turns, source, labeledTurns: covered, unclassifiedTurns: unclassified, entries: inDay };
   if (has(f, 'json')) { console.log(JSON.stringify(out, null, 2)); return; }
   console.log('按天视图 ' + day + '（Asia/Shanghai）');
-  if (turns !== null) console.log('diary turns: ' + turns + '；已标:' + covered + '；未分类:' + unclassified);
+  if (turns !== null) console.log((source === 'dialogue' ? 'dialogue' : 'diary') + ' turns: ' + turns + '；已标:' + covered + '；未分类:' + unclassified);
   for (const [t, info] of Object.entries(counts)) console.log('  ' + t + ': ' + info.total + (Object.keys(info.subtypes).length ? '（' + Object.entries(info.subtypes).map(([k, v]) => k + ' ' + v).join(' / ') + '）' : ''));
   for (const e of inDay) console.log('  ' + formatEntry(e));
   if (!inDay.length) console.log('  （当天没有标签条目）');
+}
+function dialogueRowsInRange(r) {
+  const dir = path.join(MEM, 'deep', 'dialogue');
+  if (!fs.existsSync(dir)) return [];
+  const out = [];
+  for (const f of fs.readdirSync(dir).filter((n) => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(n)).sort()) {
+    const ds = Date.parse(f.slice(0, 10) + 'T00:00:00+08:00');
+    if (!(ds + 86400000 - 1 >= r.start && ds <= r.end)) continue;
+    let rows = [];
+    try { rows = fs.readFileSync(path.join(dir, f), 'utf8').split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)); } catch { continue; }
+    for (const x of rows) if (x && x.kind === 'dialogue' && Date.parse(x.ts) >= r.start && Date.parse(x.ts) <= r.end) out.push(x);
+  }
+  return out.sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts));
+}
+function cmdBackfill(f) {
+  if (!has(f, 'day') && !has(f, 'from') && !has(f, 'to')) fail('backfill 需要 --day 或 --from/--to（不自动全库扫）');
+  const r = parseRange(f);
+  const entries = loadEntries();
+  const cw = new Set(), ch = new Set();
+  for (const e of entries) for (const rnd of e.rounds || []) {
+    if (rnd.where) cw.add(String(rnd.where));
+    if (rnd.hash) ch.add(String(rnd.hash));
+  }
+  const rows = dialogueRowsInRange(r);
+  const open = rows.filter((x) => !((x.where && cw.has(String(x.where))) || (x.sourceHash && ch.has(String(x.sourceHash)))));
+  const lim = Math.max(1, Math.min(500, Number(one(f, 'limit')) || 40));
+  const candidates = open.slice(0, lim).map((x) => ({ dialogueId: x.id, ts: x.ts, round: x.round, session: x.session, where: x.where || '', sourceHash: x.sourceHash || '', user: String(x.user || '').slice(0, 160), assistant: String(x.assistant || '').slice(0, 160) }));
+  const out = { range: { from: has(f, 'day') ? one(f, 'day') : one(f, 'from') || null, to: has(f, 'day') ? one(f, 'day') : one(f, 'to') || null }, totalDialogueRounds: rows.length, covered: rows.length - open.length, uncovered: open.length, returned: candidates.length, note: 'dry-run 候选：只列未覆盖的对话轮，不写 timeline，也不自动打标签；确认后再 add。', candidates };
+  if (has(f, 'json')) { console.log(JSON.stringify(out, null, 2)); return; }
+  console.log('标签条目回填候选（dry-run；只列未覆盖的轮，不写文件）');
+  console.log('对话轮 ' + out.totalDialogueRounds + '；已覆盖 ' + out.covered + '；未覆盖 ' + out.uncovered + '（显示 ' + out.returned + '）');
+  for (const c of candidates) console.log('  ' + c.dialogueId + ' | ' + c.ts + ' | ' + c.user.replace(/\s+/g, ' ').slice(0, 50) + ' | ' + (c.assistant || '').replace(/\s+/g, ' ').slice(0, 60));
+  if (!candidates.length) console.log('  （没有未覆盖候选）');
 }
 function cmdQuery(f) {
   const r = parseRange(f);
@@ -375,6 +425,7 @@ const HELP = [
   '  append --id <id> --json <补丁JSON|@文件>',
   '  link   --id <id> --json <含 treeRefs 的补丁>',
   '  query  [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--day YYYY-MM-DD] [--type T] [--subtype S] [--direction D] [--tag T] [--source user|assistant|url|other] [--authenticity 官方|圈子|其他|未知] [--daily] [--json]',
+  '  backfill [--day YYYY-MM-DD | --from/--to] [--limit N] [--json]  # dry-run：只列未覆盖对话轮候选，不写',
   '  tags   [list] | disable <方向> | enable <方向> | remove <方向>',
   '  validate',
   '',
@@ -389,6 +440,7 @@ function main() {
   if (cmd === 'add') return cmdAdd(flags);
   if (cmd === 'append' || cmd === 'link') return cmdAppend(flags, cmd);
   if (cmd === 'query') return cmdQuery(flags);
+  if (cmd === 'backfill') return cmdBackfill(flags);
   if (cmd === 'tags') return cmdTags(flags, pos);
   if (cmd === 'validate') return cmdValidate();
   fail('未知命令：' + cmd + '\n' + HELP);
