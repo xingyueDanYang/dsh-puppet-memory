@@ -63,6 +63,16 @@ ok("未过阈值不返回", miss === null);
 const c0 = called;
 const off = await sm.semanticRecallForTurn({ memDir: T2, text: "我吃不了辣", cfg: { enabled: false, threshold: 0.6 }, fetchImpl: qfetch });
 ok("enabled=false 不发请求也不返回", off === null && called === c0);
+
+// 丹阳 12-21：「要带出的内容不一定在开头，不用整句都匹配」→ 整句+分句都当查询单元，取最高分
+const units = sm.semanticQueryUnits("今天天气不错，我吃不了辣。好");
+ok("整句+≥4字分句成查询单元，丢掉碎片", units[0] === "今天天气不错，我吃不了辣。好" && units.includes("今天天气不错") && units.includes("我吃不了辣。") || units.includes("我吃不了辣"), JSON.stringify(units));
+let seenInputs = null;
+const qsplit = async (url, opt = {}) => { const b = JSON.parse(opt.body); const input = Array.isArray(b.input) ? b.input : [b.input]; seenInputs = input; return { ok: true, json: async () => ({ data: input.map((t) => ({ embedding: String(t).includes("吃不了辣") && !String(t).includes("天气") ? [1, 0, 0, 0] : [1, 1, 1, 1] })) }) }; };
+const hitSplit = await sm.semanticRecallForTurn({ memDir: T2, text: "今天天气不错，我吃不了辣", cfg: { enabled: true, threshold: 0.6, endpoint: "http://fake/v1/embeddings" }, fetchImpl: qsplit });
+ok("整句分不够、后面分句够了 → 命中", Boolean(hitSplit && hitSplit.id.startsWith("aaaa")), JSON.stringify(hitSplit && { id: hitSplit.id, score: hitSplit.score, queryUsed: hitSplit.queryUsed }));
+ok("命中记下是哪一个分句触发", hitSplit && hitSplit.queryUsed === "我吃不了辣", hitSplit && hitSplit.queryUsed);
+ok("一次 batch 里既有整句也有分句", Array.isArray(seenInputs) && seenInputs.length >= 3 && seenInputs[0] === "今天天气不错，我吃不了辣" && seenInputs.includes("我吃不了辣"), JSON.stringify(seenInputs));
 ok("formatSemanticCandidate 带 hash", sm.formatSemanticCandidate({ layer: "user", id: "aaaa000000000001", text: "吃不了辣" }).includes("#aaaa0000"));
 
 if (fails.length) { console.error("✗ semantic-recall：" + pass + " 通过，" + fails.length + " 失败"); for (const f of fails) console.error("  - " + f); process.exit(1); }

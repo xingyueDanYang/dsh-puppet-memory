@@ -1,9 +1,10 @@
 // semantic-recall.js — 2026-12-21 向量语义候选（独立可选组件；默认关）
 //
-// 不碰核心记忆 schema。只吃 user / memo / lorebook / sayings 四层的 144 条有效条目，
+// 不碰核心记忆 schema。只吃 user / memo / lorebook / sayings / circle 五层的 148 条有效条目，
 // 用本机 bge-small-zh-v1.5-q8_0（llama-server /v1/embeddings，512 维）建一条独立索引：
 //   <memory>/deep/semantic-index.jsonl
-// 每轮新用户消息把这句话也嵌了，取 cosine 最高的 1 条；≥ threshold（默认 0.60）才返回。
+// 每轮新用户消息：整句 + 逗号/句号切出的短分句分别嵌，取跨单元 cosine 最高的 1 条；≥ threshold（默认 0.60）才返回。
+// 2026-12-21 丹阳指出「要带出的内容不一定在开头、不用整句都匹配」；分句能救回被长句稀释的命中（例：只「ai圈现在也大了」→ AI娘圈 0.657，整句只有 0.596）。
 // output 只是「候选」：不是字面命中，不相关就忽略。
 //
 // 只有 config.semanticRecall.enabled === true 时，主插件才会动态 import 这个模块并调用。
@@ -80,6 +81,20 @@ export function rankSemanticDocs(docs, queryVec, topK = 5) {
 }
 
 // ——— 嵌入 ———
+/** 用户话的查询单元：整句 + 按中文/英文标点切出的短分句；分句≥4字、不拿裸链接当分句。 */
+export function semanticQueryUnits(text) {
+  const raw = String(text || "").trim().slice(0, 500);
+  if (!raw) return [];
+  const units = [raw];
+  for (const p of raw.split(/[，,。！？!?；;\n\r、]+/)) {
+    const s = p.trim();
+    if (s.length < 4) continue;
+    if (/^https?:\/\//i.test(s)) continue;
+    units.push(s);
+  }
+  return [...new Set(units)];
+}
+
 export async function embedText(text, { endpoint, timeoutMs = 1200, fetchImpl = fetch } = {}) {
   const ac = new AbortController();
   const timer = setTimeout(() => ac.abort(), Math.max(100, Number(timeoutMs) || 1200));
@@ -202,14 +217,20 @@ export function formatSemanticCandidate(hit, { maxChars = 320 } = {}) {
 export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl = fetch } = {}) {
   const c = { ...SEMANTIC_DEFAULTS, ...cfg };
   if (c.enabled !== true) return null;
-  const query = String(text || "").trim().slice(0, 500);
-  if (!query) return null;
+  const units = semanticQueryUnits(text);
+  if (!units.length) return null;
   const rows = loadSemanticIndex(memDir);
   if (!rows.length) return null;
-  let qv;
-  try { qv = await embedText(query, { endpoint: c.endpoint, timeoutMs: c.timeoutMs, fetchImpl }); }
+  let vecs;
+  try { vecs = await embedBatch(units, { endpoint: c.endpoint, timeoutMs: c.timeoutMs, fetchImpl }); }
   catch { return null; }
-  const best = rankSemanticDocs(rows, qv, 1)[0];
-  if (!best || !Number.isFinite(best.score) || best.score < Number(c.threshold)) return null;
-  return { layer: best.layer, id: best.id, title: best.title, score: best.score, text: best.text, block: formatSemanticCandidate(best, { maxChars: c.maxChars }) };
+  let best = null;
+  let queryUsed = "";
+  for (let i = 0; i < units.length; i += 1) {
+    const top = rankSemanticDocs(rows, vecs[i], 1)[0];
+    if (top && Number.isFinite(top.score) && (!best || top.score > best.score)) { best = top; queryUsed = units[i]; }
+  }
+  if (!best || best.score < Number(c.threshold)) return null;
+  return { layer: best.layer, id: best.id, title: best.title, score: best.score, text: best.text, queryUsed,
+    block: formatSemanticCandidate(best, { maxChars: c.maxChars }) };
 }

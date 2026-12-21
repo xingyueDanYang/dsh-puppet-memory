@@ -1122,7 +1122,7 @@ function defaultConfig() {
       activeProfile: "",
       profiles: {},
     },
-    // 2026-12-21：向量语义候选（独立可选，默认关）。dry-run：43条问法 top1 38/43、词法 top5 32/43；阈值0.60。
+    // 2026-12-21：向量语义候选（独立可选，默认关）。dry-run：43条问法，加 circle+分句后 top1 40/43；阈值0.60。
     // 只在 enabled=true 时动态加载 semantic-recall.js；记录器用户不加载、不读写索引。索引在 deep/semantic-index.jsonl。
     semanticRecall: { enabled: false, threshold: 0.6, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200, maxChars: 320 },
     inject: {
@@ -13441,7 +13441,7 @@ function apply(ctx) {
                 const hay = [recallText, sayingText, loreText, cueText].join("\n");
                 if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8))) {
                   semanticText = hit.block;
-                  diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}`);
+                  diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}${hit.queryUsed ? ` ←「${String(hit.queryUsed).replace(/\s+/g, " ").slice(0, 40)}」` : ""}`);
                 }
               }
             } catch (err) {
