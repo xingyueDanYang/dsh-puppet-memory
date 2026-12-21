@@ -1122,6 +1122,9 @@ function defaultConfig() {
       activeProfile: "",
       profiles: {},
     },
+    // 2026-12-21：向量语义候选（独立可选，默认关）。dry-run：43条问法 top1 38/43、词法 top5 32/43；阈值0.60。
+    // 只在 enabled=true 时动态加载 semantic-recall.js；记录器用户不加载、不读写索引。索引在 deep/semantic-index.jsonl。
+    semanticRecall: { enabled: false, threshold: 0.6, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200, maxChars: 320 },
     inject: {
       maxChars: DEFAULT_INJECT_MAX,
       // every-step=每个会话每步保证在上下文里（不变不重复追加）；first-step=完整摘要只注入一次
@@ -1318,6 +1321,7 @@ function loadConfig() {
   merged.weather = { ...defaultConfig().weather, ...(cfg.weather || {}) };
   merged.search = { ...defaultConfig().search, ...(cfg.search || {}) };
   merged.cueprompt = { ...defaultConfig().cueprompt, ...(cfg.cueprompt || {}) };
+  merged.semanticRecall = { ...defaultConfig().semanticRecall, ...(cfg.semanticRecall || {}) };
   merged.social = { ...defaultConfig().social, ...(cfg.social || {}) };
   merged.social.sceneKeys = { ...defaultConfig().social.sceneKeys, ...((cfg.social && cfg.social.sceneKeys) || {}) };
   if (!Array.isArray(merged.sessions.disabled)) merged.sessions.disabled = [];
@@ -4585,6 +4589,7 @@ const FEATURE_TOGGLES = [
   { id: "relationExtract", label: "写入侧关系抽取", desc: "出现金额/日期/欠还/生日时，自动把事实抽成记录册（主词｜属性｜状态+确定性/来源/日期）；会多一次小模型调用", group: "relationExtract", def: false },
   { id: "openingSchedule", label: "幕表·自动排计划任务", desc: "开：每天 07:00 把带钟点的事项排成宿主计划任务；关（默认）：只用插件到点提醒，不建计划任务", group: "openingSchedule", def: false },
   { id: "social", label: "多人多群记忆", desc: "群聊与多人身份分区：同一人跨群识别、信息按群隔离（只跟一个人聊可以关）", group: "social", def: false },
+  { id: "semanticRecall", label: "语义候选（实验）", desc: "按意思相近带 1 条候选（阈值 0.60）；要先跑 tools/semantic-index.mjs build 并起本地 bge embedding 服务", group: "semanticRecall", def: false },
 ];
 
 // 2026-11-23：顺手取回（强弱提示）的面板读写。之前这块没有 UI，只能靠 memory_admin 调。
@@ -13308,6 +13313,7 @@ function apply(ctx) {
         let circleText = "";
         let lostDetailText = "";
         let dailyRecallText = "";
+        let semanticText = "";
         try {
           // v0.42：每轮现读 config.json（几百字节，代价可忽略）——参数改完下一轮就生效，不用重启。
           // 之前 cfg 是启动时加载的，改 recall 阈值/条数必须重启，正是这一点被吐槽"太别扭"。
@@ -13423,6 +13429,23 @@ function apply(ctx) {
               }
             } catch (err) {
               diag(`细节提示失败：${err?.message || err}`);
+            }
+            // 2026-12-21 语义候选（独立可选组件，默认关）。只对这条新用户消息算一次；
+            // 动态 import：没开的用户不加载 semantic-recall.js、不读索引、不发请求。
+            try {
+              const sc = cfgLive.semanticRecall || {};
+              if (!cardsOnly && !suppressed.has("semantic") && sc.enabled === true && userText
+                && phaseUserKey && lastUserInjected.get(sessionId) !== phaseUserKey) {
+                const sm = await import("./semantic-recall.js");
+                const hit = await sm.semanticRecallForTurn({ memDir: MEM_DIR, text: userText, cfg: sc });
+                const hay = [recallText, sayingText, loreText, cueText].join("\n");
+                if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8))) {
+                  semanticText = hit.block;
+                  diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}`);
+                }
+              }
+            } catch (err) {
+              diag(`语义候选跳过：${err?.message || err}`);
             }
           }
           // v0.38（B-86）：到期的欠着的事（默认关；一天最多推一条汇总，每条只推一次）
@@ -13679,7 +13702,7 @@ function apply(ctx) {
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText; cueText = "";
-          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = "";
+          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = "";
           diag(openingWeatherText ? "首轮注入三张卡 + 天气（其余块从第二轮起）" : "首轮只注入三张卡（其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
@@ -13711,8 +13734,8 @@ function apply(ctx) {
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}`);
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -13813,6 +13836,7 @@ function apply(ctx) {
           : null;
         const handoffMessage = handoffText ? injectionMessage(handoffText) : null;
         const recallMessage = recallText ? injectionMessage(recallText) : null;
+        const semanticMessage = semanticText ? injectionMessage(semanticText) : null;
         const dueMessage = dueText ? injectionMessage(dueText) : null;
         const openingMessage = openingText ? injectionMessage(openingText) : null;
         const cueMessage = cueText ? injectionMessage(cueText) : null;
@@ -13946,6 +13970,7 @@ function apply(ctx) {
             ["user_bg", userBgMessage],
             ["handoff", handoffMessage],
             ["recall", recallMessage],
+            ["semantic", semanticMessage],
             ["due", dueMessage],
             ["opening", openingMessage],
             ["cue", cueMessage],
