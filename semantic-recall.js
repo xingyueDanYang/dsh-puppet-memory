@@ -34,7 +34,7 @@ function readJsonl(file) {
   } catch { return []; }
 }
 
-// 只吃「未标废 + 没停用」的有效条目。和 dry-run 的 144 条口径一致。
+// 只吃「未标废 + 没停用」的有效条目。2026-12-21 最终 148 条。
 export function semanticDocs(memDir) {
   const out = [];
   for (const [layer, rel] of Object.entries(LAYERS)) {
@@ -82,14 +82,29 @@ export function rankSemanticDocs(docs, queryVec, topK = 5) {
 
 // ——— 嵌入 ———
 /** 用户话的查询单元：整句 + 按中文/英文标点切出的短分句；分句≥4字、不拿裸链接当分句。 */
+function looksLikeBareLink(s) {
+  const t = String(s || "").trim();
+  if (!t) return false;
+  if (/^(https?:\/\/|www\.)\S+$/i.test(t)) return true;
+  return /^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+(?:\/\S*)?$/i.test(t);
+}
+function looksLikeJsonBlob(s) {
+  return /^[\{\[]/.test(s) || /^"[^"\n]{1,80}"\s*:/.test(s);
+}
+
+/** 用户话的查询单元：整句 + 按中文/英文标点切出的短分句；分句≥4字。
+ *  2026-12-21 小狐狸复审：整句本身是裸链接也要跳过（之前只跳过分句 → 裸 B 站链接误带 B站圈子）；
+ *  工具回执 JSON（frames/want_sec 等）不是用户的话，整段丢掉。 */
 export function semanticQueryUnits(text) {
   const raw = String(text || "").trim().slice(0, 500);
   if (!raw) return [];
-  const units = [raw];
+  if (looksLikeJsonBlob(raw)) return [];
+  const units = [];
+  if (!looksLikeBareLink(raw)) units.push(raw);
   for (const p of raw.split(/[，,。！？!?；;\n\r、]+/)) {
     const s = p.trim();
     if (s.length < 4) continue;
-    if (/^https?:\/\//i.test(s)) continue;
+    if (looksLikeBareLink(s)) continue;
     units.push(s);
   }
   return [...new Set(units)];
@@ -214,23 +229,36 @@ export function formatSemanticCandidate(hit, { maxChars = 320 } = {}) {
 }
 
 /** 每轮 pre-step 用：读索引 → 嵌当前这句话 → 取 top1 → 过阈值才返回候选。 */
-export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl = fetch } = {}) {
+export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl = fetch, onError = null } = {}) {
   const c = { ...SEMANTIC_DEFAULTS, ...cfg };
   if (c.enabled !== true) return null;
   const units = semanticQueryUnits(text);
   if (!units.length) return null;
-  const rows = loadSemanticIndex(memDir);
+  const activeDocs = semanticDocs(memDir);
+  if (!activeDocs.length) return null;
+  // 2026-12-21 小狐狸复审：索引是上一次 build 的快照。已删/已标废/已停用的行不能再冒出来；
+  // 文字改过的行也跳过（向量还是旧文本的），等下一次 build。
+  const active = new Map(activeDocs.map((d) => [d.layer + "\u0000" + d.id, d]));
+  const rows = loadSemanticIndex(memDir).filter((r) => {
+    if (!r || !Array.isArray(r.vec) || !r.vec.length) return false;
+    const d = active.get(r.layer + "\u0000" + r.id);
+    if (!d) return false;
+    return r.truncated ? d.text.startsWith(r.text) : d.text === r.text;
+  });
   if (!rows.length) return null;
+  const timeoutMs = Number.isFinite(Number(c.timeoutMs)) && Number(c.timeoutMs) > 0 ? Number(c.timeoutMs) : SEMANTIC_DEFAULTS.timeoutMs;
+  const threshold = Number.isFinite(Number(c.threshold)) && Number(c.threshold) > 0 ? Number(c.threshold) : SEMANTIC_DEFAULTS.threshold;
+  const maxChars = Number.isFinite(Number(c.maxChars)) && Number(c.maxChars) > 0 ? Number(c.maxChars) : SEMANTIC_DEFAULTS.maxChars;
   let vecs;
-  try { vecs = await embedBatch(units, { endpoint: c.endpoint, timeoutMs: c.timeoutMs, fetchImpl }); }
-  catch { return null; }
+  try { vecs = await embedBatch(units, { endpoint: c.endpoint, timeoutMs, fetchImpl }); }
+  catch (err) { try { if (typeof onError === "function") onError(err); } catch {} return null; }
   let best = null;
   let queryUsed = "";
   for (let i = 0; i < units.length; i += 1) {
     const top = rankSemanticDocs(rows, vecs[i], 1)[0];
     if (top && Number.isFinite(top.score) && (!best || top.score > best.score)) { best = top; queryUsed = units[i]; }
   }
-  if (!best || best.score < Number(c.threshold)) return null;
+  if (!best || best.score < threshold) return null;
   return { layer: best.layer, id: best.id, title: best.title, score: best.score, text: best.text, queryUsed,
-    block: formatSemanticCandidate(best, { maxChars: c.maxChars }) };
+    block: formatSemanticCandidate(best, { maxChars }) };
 }

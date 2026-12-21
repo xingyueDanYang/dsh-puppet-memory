@@ -106,10 +106,16 @@ const GENERIC = new Set([
  *  2026-12-21 修（丹阳：时间命中太细，精确到分钟）：
  *    - 只在同一段连续汉字里取滑窗，不跨标点拼「制已」「经拥」这类假词；
  *    - 字母/数字整词进（2025、gpt、6.3），不再把 2025 拆成 20 / 25 去撞 20:26 这种时间戳。
+ *  小狐狸复审补：字母数字词先入（不被 24 上限挤掉）并转小写；hitGrams 也不区分大小写。
  */
 export function eventGrams(text) {
   const src = String(text || "");
   const grams = new Set();
+  for (const w of src.match(/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*/g) || []) {
+    const hasLetter = /[A-Za-z]/.test(w);
+    // 纯数字至少 3 位（年/编号）；一二位数字太容易撞时刻、版本号片段
+    if (hasLetter ? w.length >= 2 : w.length >= 3) grams.add(w.toLowerCase());
+  }
   for (const run of src.match(/[\u4e00-\u9fff]+/g) || []) {
     if (run.length < 2) continue; // 单个汉字太多噪声，只取二字以上的窗
     for (let i = 0; i + 2 <= run.length; i++) {
@@ -119,19 +125,14 @@ export function eventGrams(text) {
       grams.add(g);
     }
   }
-  for (const w of src.match(/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*/g) || []) {
-    const hasLetter = /[A-Za-z]/.test(w);
-    // 纯数字至少 3 位（年/编号）；一二位数字太容易撞时刻、版本号片段
-    if (hasLetter ? w.length >= 2 : w.length >= 3) grams.add(w);
-  }
   return [...grams].slice(0, 24);
 }
 
-/** 某段文本命中几个事件词 */
+/** 某段文本命中几个事件词（大小写不敏感） */
 export function hitGrams(text, grams) {
-  const s = String(text || "");
+  const s = String(text || "").toLowerCase();
   if (!s) return [];
-  return grams.filter((g) => s.includes(g));
+  return grams.filter((g) => s.includes(String(g).toLowerCase()));
 }
 
 const pad2 = (n) => String(n).padStart(2, "0");

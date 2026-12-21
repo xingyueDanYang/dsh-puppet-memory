@@ -9,6 +9,7 @@ process.env.DSH_MEMORY_DIR = TMP;
 for (const d of ["behavior", "behavior/diary", "deep", "deep/workbook", "array", "state"]) fs.mkdirSync(path.join(TMP, d), { recursive: true });
 const J = (o) => JSON.stringify(o);
 fs.writeFileSync(path.join(TMP, "config.json"), J({ enabled: true, backup: { enabled: false }, inject: { maxChars: 2000, mode: "first-step" }, semanticRecall: { enabled: true, threshold: 0.5, endpoint: "http://fake/v1/embeddings", timeoutMs: 1000 } }), "utf8");
+fs.writeFileSync(path.join(TMP, "behavior", "user.jsonl"), J({ kind: "user", keyword: "饮食", text: "不能吃辣", hash: "u000000000000001" }) + "\n", "utf8");
 fs.writeFileSync(path.join(TMP, "deep", "semantic-index.jsonl"), J({ layer: "user", id: "u000000000000001", title: "饮食", text: "饮食：不能吃辣", vec: [1, 0, 0, 0] }) + "\n", "utf8");
 
 let fetchCalls = 0;

@@ -1,8 +1,8 @@
 # 木偶记忆（Puppet Memory）
 
-> 当前最新发布为 `0.73.3`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
+> 当前最新发布为 `0.73.4`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
 >
-> 🧪 **0.73.4（2026-12-19，本地实验，未发布）**：最近消息只记和本人于聊天软件/其他平台上的直接互动（目前无来源→空数组）；最近提到仍从日记原文按人名/别名抽最新一条；另加人物触发冷却：同一个人 6 小时内只提示一次（cfg.relationCue.cooldownHours，0=关）。 12-20 加输出判断第三档 `patch`：回答先扣住，按 experience 复核只回 `find/replace` 局部补丁；唯一命中、不重叠、≤3 处、覆盖≤70% 才落，失败原样放行。 又加按天的对话原文文件 `deep/dialogue/YYYY-MM-DD.jsonl`（一轮一行、可按轮标注）；普通检索与深度回想都改读它，原始会话只读不动。 12-21：**删掉幕表自动登记**（`opening-autorecord.js`、调用、配置和面板开关）——开幕表只由 `memory_opening add` 或面板手写。 同日加**可选语义召回**（`semanticRecall.enabled` 默认 false，动态加载 `semantic-recall.js`）：本机 bge-small-zh 索引 148 条有效短记忆（含圈子 4），每轮新用户话 top1≥0.60 才带 1 条「【记忆·语义候选】」；不加工具、不改核心检索；详见 `docs/语义召回.md`。
+> ⭐ **0.73.4（2026-12-21，正式版）**：最近消息只记和本人于聊天软件/其他平台上的直接互动（目前无来源→空数组）；最近提到仍从日记原文按人名/别名抽最新一条；另加人物触发冷却：同一个人 6 小时内只提示一次（cfg.relationCue.cooldownHours，0=关）。 12-20 加输出判断第三档 `patch`：回答先扣住，按 experience 复核只回 `find/replace` 局部补丁；唯一命中、不重叠、≤3 处、覆盖≤70% 才落，失败原样放行。 又加按天的对话原文文件 `deep/dialogue/YYYY-MM-DD.jsonl`（一轮一行、可按轮标注）；普通检索与深度回想都改读它，原始会话只读不动。 12-21：**删掉幕表自动登记**（`opening-autorecord.js`、调用、配置和面板开关）——开幕表只由 `memory_opening add` 或面板手写。 同日加**可选语义召回**（`semanticRecall.enabled` 默认 false，动态加载 `semantic-recall.js`）：本机 bge-small-zh 索引 148 条有效短记忆（含圈子 4），每轮新用户话 top1≥0.60 才带 1 条「【记忆·语义候选】」；不加工具、不改核心检索；详见 `docs/语义召回.md`。
 >
 > ⭐ **0.73.3（2026-12-19，正式版）**：修人物卡标题显示 `[object Object]`——0.72.0 括号错位把 React 元素和日期字符串拼在一起；现在名字、日期、旧书标记在同一文本节点。
 >

@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseDaySpans, eventGrams, buildDayBlock } from "../dayspan.js";
+import { parseDaySpans, eventGrams, hitGrams, buildDayBlock } from "../dayspan.js";
 
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => { if (cond) pass += 1; else fails.push(name + (extra ? "（" + extra + "）" : "")); };
@@ -15,6 +15,10 @@ ok("实在的事件词还在（绘画/抵制/拥抱）", g.includes("绘画") &&
 ok("已经 这种常见副词不算事件词", !g.includes("已经"));
 const g2 = eventGrams("绘画，编程");
 ok("标点两侧不拼词", g2.includes("绘画") && g2.includes("编程") && !g2.includes("画编"));
+ok("字母词不区分大小写", hitGrams("今天聊了 GPT 模型", eventGrams("gpt")).includes("gpt"));
+const longHan = "今天天气很好我们一起去公园玩儿然后吃饭聊天看电影到处走走看风景拍很多照片" + " 2025 gpt 6.3";
+const longG = eventGrams(longHan);
+ok("长中文句也挤不掉字母词", longG.includes("2025") && longG.includes("gpt") && longG.includes("6.3"), JSON.stringify(longG).slice(0,150));
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-dayspan-"));
 fs.mkdirSync(path.join(TMP, "behavior", "diary"), { recursive: true });

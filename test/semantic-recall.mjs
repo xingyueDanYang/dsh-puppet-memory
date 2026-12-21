@@ -52,6 +52,11 @@ fs.writeFileSync(idxFile, [
   { layer: "user", id: "aaaa000000000001", title: "A", text: "吃不了辣", vec: [1, 0, 0, 0] },
   { layer: "user", id: "bbbb000000000002", title: "B", text: "明天要做测试", vec: [0, 1, 0, 0] },
 ].map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+fs.mkdirSync(path.join(T2, "behavior"), { recursive: true });
+fs.writeFileSync(path.join(T2, "behavior", "user.jsonl"), [
+  { kind: "user", keyword: "", text: "吃不了辣", hash: "aaaa000000000001" },
+  { kind: "user", keyword: "", text: "明天要做测试", hash: "bbbb000000000002" },
+].map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
 let called = 0;
 const qfetch = async () => { called += 1; return { ok: true, json: async () => ({ data: [{ embedding: [1, 0, 0, 0] }] }) }; };
 const hit = await sm.semanticRecallForTurn({ memDir: T2, text: "我吃不了辣", cfg: { enabled: true, threshold: 0.6, endpoint: "http://fake/v1/embeddings" }, fetchImpl: qfetch });
@@ -60,13 +65,17 @@ ok("候选块标明只是候选、不是字面命中", Boolean(hit && hit.block.
 const qfetchLow = async () => ({ ok: true, json: async () => ({ data: [{ embedding: [1, 1, 1, 1] }] }) }); // norm 后与 [1,0,0,0] dot=0.5
 const miss = await sm.semanticRecallForTurn({ memDir: T2, text: "我吃不了辣", cfg: { enabled: true, threshold: 0.6, endpoint: "http://fake/v1/embeddings" }, fetchImpl: qfetchLow });
 ok("未过阈值不返回", miss === null);
+const nanTh = await sm.semanticRecallForTurn({ memDir: T2, text: "我吃不了辣", cfg: { enabled: true, threshold: "auto", endpoint: "http://fake/v1/embeddings" }, fetchImpl: qfetchLow });
+ok("阈值非数字时回落 0.6，不把 .5 分放行", nanTh === null);
 const c0 = called;
 const off = await sm.semanticRecallForTurn({ memDir: T2, text: "我吃不了辣", cfg: { enabled: false, threshold: 0.6 }, fetchImpl: qfetch });
 ok("enabled=false 不发请求也不返回", off === null && called === c0);
 
 // 丹阳 12-21：「要带出的内容不一定在开头，不用整句都匹配」→ 整句+分句都当查询单元，取最高分
 const units = sm.semanticQueryUnits("今天天气不错，我吃不了辣。好");
-ok("整句+≥4字分句成查询单元，丢掉碎片", units[0] === "今天天气不错，我吃不了辣。好" && units.includes("今天天气不错") && units.includes("我吃不了辣。") || units.includes("我吃不了辣"), JSON.stringify(units));
+ok("整句+≥4字分句成查询单元，丢掉碎片", units[0] === "今天天气不错，我吃不了辣。好" && units.includes("今天天气不错") && units.includes("我吃不了辣") && !units.includes("好"), JSON.stringify(units));
+ok("裸链接不被当成查询单元", sm.semanticQueryUnits("https://www.bilibili.com/video/BV1KRUfznEiz/?").length === 0 && sm.semanticQueryUnits("b23.tv/abc").length === 0);
+ok("工具回执 JSON 不当查询单元", sm.semanticQueryUnits(JSON.stringify({ frames: [{ index: 0 }] })).length === 0 && sm.semanticQueryUnits('"frames": [ { "index": 0 }').length === 0);
 let seenInputs = null;
 const qsplit = async (url, opt = {}) => { const b = JSON.parse(opt.body); const input = Array.isArray(b.input) ? b.input : [b.input]; seenInputs = input; return { ok: true, json: async () => ({ data: input.map((t) => ({ embedding: String(t).includes("吃不了辣") && !String(t).includes("天气") ? [1, 0, 0, 0] : [1, 1, 1, 1] })) }) }; };
 const hitSplit = await sm.semanticRecallForTurn({ memDir: T2, text: "今天天气不错，我吃不了辣", cfg: { enabled: true, threshold: 0.6, endpoint: "http://fake/v1/embeddings" }, fetchImpl: qsplit });
@@ -74,6 +83,14 @@ ok("整句分不够、后面分句够了 → 命中", Boolean(hitSplit && hitSpl
 ok("命中记下是哪一个分句触发", hitSplit && hitSplit.queryUsed === "我吃不了辣", hitSplit && hitSplit.queryUsed);
 ok("一次 batch 里既有整句也有分句", Array.isArray(seenInputs) && seenInputs.length >= 3 && seenInputs[0] === "今天天气不错，我吃不了辣" && seenInputs.includes("我吃不了辣"), JSON.stringify(seenInputs));
 ok("formatSemanticCandidate 带 hash", sm.formatSemanticCandidate({ layer: "user", id: "aaaa000000000001", text: "吃不了辣" }).includes("#aaaa0000"));
+
+// 小狐狸复审：索引文本改过后旧向量不能再带旧候选（等 rebuild）
+fs.writeFileSync(path.join(T2, "behavior", "user.jsonl"), [
+  { kind: "user", keyword: "", text: "吃不了辣了", hash: "aaaa000000000001" },
+  { kind: "user", keyword: "", text: "明天要做测试", hash: "bbbb000000000002" },
+].map((x) => JSON.stringify(x)).join("\n") + "\n", "utf8");
+const staleHit = await sm.semanticRecallForTurn({ memDir: T2, text: "我吃不了辣", cfg: { enabled: true, threshold: 0.6, endpoint: "http://fake/v1/embeddings" }, fetchImpl: qfetch });
+ok("文字改过、索引未重建时不注入", staleHit === null);
 
 if (fails.length) { console.error("✗ semantic-recall：" + pass + " 通过，" + fails.length + " 失败"); for (const f of fails) console.error("  - " + f); process.exit(1); }
 console.log("✓ semantic-recall：" + pass + " 项全部通过");
