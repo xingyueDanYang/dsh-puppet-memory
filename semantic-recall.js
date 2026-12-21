@@ -86,7 +86,7 @@ function looksLikeBareLink(s) {
   const t = String(s || "").trim();
   if (!t) return false;
   if (/^(https?:\/\/|www\.)\S+$/i.test(t)) return true;
-  return /^[a-z0-9][a-z0-9-]*(?:\.[a-z0-9-]+)+(?:\/\S*)?$/i.test(t);
+  return /^(?:[a-z0-9-]+\.)+(?:com|cn|net|org|tv|io|me|top|cc|co|info|dev|app|ai|xyz|link|site|online|shop)(?:\/\S*)?$/i.test(t);
 }
 function looksLikeJsonBlob(s) {
   return /^[\{\[]/.test(s) || /^"[^"\n]{1,80}"\s*:/.test(s);

@@ -178,7 +178,7 @@ function listMonthFiles(dir) {
 /** 取命中词附近的一段（比"开头 70 字"有用得多） */
 export function snippetAround(text, gram, width = 70) {
   const s = String(text || "").replace(/\s+/g, " ").trim();
-  const i = gram ? s.indexOf(gram) : -1;
+  const i = gram ? s.toLowerCase().indexOf(String(gram).toLowerCase()) : -1;
   if (i < 0) return clipText(s, width);
   const half = Math.max(10, Math.floor((width - gram.length) / 2));
   const a = Math.max(0, i - half);

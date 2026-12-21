@@ -75,6 +75,7 @@ ok("enabled=false 不发请求也不返回", off === null && called === c0);
 const units = sm.semanticQueryUnits("今天天气不错，我吃不了辣。好");
 ok("整句+≥4字分句成查询单元，丢掉碎片", units[0] === "今天天气不错，我吃不了辣。好" && units.includes("今天天气不错") && units.includes("我吃不了辣") && !units.includes("好"), JSON.stringify(units));
 ok("裸链接不被当成查询单元", sm.semanticQueryUnits("https://www.bilibili.com/video/BV1KRUfznEiz/?").length === 0 && sm.semanticQueryUnits("b23.tv/abc").length === 0);
+ok("版本号不是链接：6.3 仍要照常查", sm.semanticQueryUnits("6.3").length === 1);
 ok("工具回执 JSON 不当查询单元", sm.semanticQueryUnits(JSON.stringify({ frames: [{ index: 0 }] })).length === 0 && sm.semanticQueryUnits('"frames": [ { "index": 0 }').length === 0);
 let seenInputs = null;
 const qsplit = async (url, opt = {}) => { const b = JSON.parse(opt.body); const input = Array.isArray(b.input) ? b.input : [b.input]; seenInputs = input; return { ok: true, json: async () => ({ data: input.map((t) => ({ embedding: String(t).includes("吃不了辣") && !String(t).includes("天气") ? [1, 0, 0, 0] : [1, 1, 1, 1] })) }) }; };

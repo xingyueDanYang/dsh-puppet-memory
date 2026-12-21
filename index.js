@@ -13439,7 +13439,7 @@ function apply(ctx) {
                 const sm = await import("./semantic-recall.js");
                 const hit = await sm.semanticRecallForTurn({ memDir: MEM_DIR, text: userText, cfg: sc, onError: (err) => diag(`语义候选跳过：${err?.message || err}`) });
                 const hay = [recallText, sayingText, loreText, cueText, circleText].join("\n");
-                if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8))) {
+                if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8)) && !(hit.layer === "circle" && hit.title && circleText.includes(hit.title))) {
                   semanticText = hit.block;
                   diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}${hit.queryUsed ? ` ←「${String(hit.queryUsed).replace(/\s+/g, " ").slice(0, 40)}」` : ""}`);
                 }
