@@ -20,8 +20,8 @@ export const SEMANTIC_DEFAULTS = {
   maxChars: 320,
 };
 
-const LAYERS = { user: "behavior/user.jsonl", memo: "behavior/memo.jsonl", lorebook: "deep/lorebook.jsonl", sayings: "deep/sayings.jsonl" };
-const LAYER_LABEL = { user: "用户档案", memo: "便签", lorebook: "书签", sayings: "常言" };
+const LAYERS = { user: "behavior/user.jsonl", memo: "behavior/memo.jsonl", lorebook: "deep/lorebook.jsonl", sayings: "deep/sayings.jsonl", circle: "state/circles.jsonl" };
+const LAYER_LABEL = { user: "用户档案", memo: "便签", lorebook: "书签", sayings: "常言", circle: "圈子印象" };
 
 export function semanticIndexPath(memDir) {
   return path.join(memDir, "deep", "semantic-index.jsonl");
@@ -49,6 +49,13 @@ export function semanticDocs(memDir) {
         body = String(r.text || "");
       } else if (layer === "lorebook") {
         body = [r.name, (r.keywords || []).join(" "), r.content].filter(Boolean).join("\n");
+      } else if (layer === "circle") {
+        const parts = [r.name];
+        if (Array.isArray(r.aliases) && r.aliases.length) parts.push("别名：" + r.aliases.join("、"));
+        if (r.tone) parts.push("说话：" + r.tone);
+        if (r.impression) parts.push("印象：" + r.impression);
+        if (Array.isArray(r.taboos) && r.taboos.length) parts.push("禁忌：" + r.taboos.join("、"));
+        body = parts.filter(Boolean).join("\n");
       } else {
         body = [r.keyword, r.meaning].filter(Boolean).join("：");
         if (Array.isArray(r.aliases) && r.aliases.length) body += "｜别名：" + r.aliases.join("、");

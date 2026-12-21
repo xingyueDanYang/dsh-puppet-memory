@@ -28,6 +28,9 @@ const docs = sm.semanticDocs(TMP);
 ok("四层筛选：voided/enabled=false 都去掉", docs.length === 4, JSON.stringify(docs.map((d) => d.layer)));
 ok("含 user 的 keyword/tags", docs.some((d) => d.layer === "user" && d.text.includes("饮食") && d.text.includes("背景")));
 ok("排除停用 lorebook", !docs.some((d) => d.id === "l000000000000002"));
+fs.writeFileSync(path.join(TMP, "state", "circles.jsonl"), JSON.stringify({ id: "c000000000000001", name: "AI娘圈", tone: "短句带梗", impression: "爱做二创", enabled: true }) + "\n", "utf8");
+const docsC = sm.semanticDocs(TMP);
+ok("circle 层也进候选", docsC.length === 5 && docsC.some((d) => d.layer === "circle" && d.text.includes("爱做二创")), JSON.stringify(docsC.map((d) => d.layer)));
 
 // fake embedding：/tokenize 返回字长；/v1/embeddings 按文字给 [1,0,0,0] or [0,1,0,0]
 const fakeFetch = async (url, opt = {}) => {
@@ -37,9 +40,9 @@ const fakeFetch = async (url, opt = {}) => {
   return { ok: false, status: 404, json: async () => ({}) };
 };
 const built = await sm.buildSemanticIndex({ memDir: TMP, endpoint: "http://fake/v1/embeddings", fetchImpl: fakeFetch });
-ok("buildSemanticIndex 写入 4 条", built.count === 4 && built.dim === 4, JSON.stringify(built));
+ok("buildSemanticIndex 写入 5 条（含 circle）", built.count === 5 && built.dim === 4, JSON.stringify(built));
 const idx = sm.loadSemanticIndex(TMP);
-ok("loadSemanticIndex 读回 4 条+向量", idx.length === 4 && idx.every((r) => Array.isArray(r.vec) && r.vec.length === 4));
+ok("loadSemanticIndex 读回 5 条+向量", idx.length === 5 && idx.every((r) => Array.isArray(r.vec) && r.vec.length === 4));
 
 // 手造一条干净的索引验 top1/阈值（复用 TMP 的索引路径，新文件大小不同会刷新 cache）
 const T2 = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-semantic2-"));
