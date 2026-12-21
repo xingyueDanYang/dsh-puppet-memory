@@ -113,6 +113,13 @@ try {
   ok("memory_admin 未知 action 有回执", String(adminUnknown).startsWith("未知 action："), String(adminUnknown));
   ok("没有重复工具名", new Set(names).size === names.length);
 
+  // 2026-12-21：为语义召回留空间——memory_write 的 17 个全会话零调用字段从 schema 删掉（实现/数据仍保留）
+  const writeTool = tools.find((t) => t.name === "memory_write");
+  const writePrunedFields = ["invalidFrom","changeKind","links","tools","cold","important","until","supersedes","cue","images","imageNames","audios","audioNames","transcripts","interactions","records","knowledge"];
+  ok("memory_write 的零用分支已从 schema 删掉", writePrunedFields.every((k) => !(k in (writeTool?.parameters?.properties || {}))));
+  ok("memory_write 常用字段还在", ["layer","text","hash","conflict","worklog","keyword","meaning","brief","source","quote","note","sourceKind","tags","aliases","state","proof","situation","judgment","basis","boundary","visual","triggers","maturity"].every((k) => !!(writeTool?.parameters?.properties?.[k])));
+  ok("memory_write schema 瘦到 3000 字以内", JSON.stringify(writeTool?.parameters || {}).length < 3000, String(JSON.stringify(writeTool?.parameters || {}).length));
+
   // 关键：memory_rules 的参数能查规则册
   const socialTool = tools.find((t) => t.name === "memory_social");
   ok("memory_social 的 kind 是三选一", JSON.stringify(socialTool?.parameters?.properties?.kind?.enum) === JSON.stringify(["person", "group", "circle"]));

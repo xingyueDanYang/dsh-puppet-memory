@@ -14305,29 +14305,15 @@ function apply(ctx) {
           text: { type: "string", description: "note/diary/persona/user/memo 正文" },
           hash: { type: "string", description: "改笔记/经验卡：目标 hash（≥8 位），原地改不新增" },
           conflict: { type: "string", enum: ["改", "取代", "保留"], description: "同 keyword 值不同先拒写并报冲突；确认后重传：改=覆盖不留旧版 / 取代=旧值记入 supersedes 可追溯 / 保留=不动旧值" },
-          invalidFrom: { type: "string", description: "取代：旧值从哪天起不算数（YYYY-MM-DD 或带时区 ISO）；不给按登记当天并标 defaulted；相对日期自己换算" },
-          changeKind: { type: "string", enum: ["改口", "推迟", "取消", "翻篇"], description: "取代：变更类型（记入 changeKind）" },
           worklog: { type: ["object", "boolean"], description: "工作日志（仍需 layer）：只追加 behavior/worklog/YYYY-MM-DD.md，不写记忆层；true=text 作 what，或 {what, artifact, status:'verified'|'unverified'}" },
           keyword: { type: "string", description: "relation/saying 关键词；user 可选（给了同关键词更新，否则追加）" },
           meaning: { type: "string", description: "relation/saying 解释/含义" },
           brief: { type: "string", description: "给顺手取回/检索看的短摘要（≤120 字）；不传就退回正文第一句（旧行为）。关系条目还会自动带 keyword 与 aliases。" },
-          links: { type: "string", description: "关联关键词或文件，可留空" },
           source: { type: "string", description: "出处「作者@平台ID」或 URL/书名；找不到留空不编造；带 images/audios 自动挂资产" },
           quote: { type: "string", enum: ["verbatim", "paraphrase"], description: "verbatim 原文照抄 / paraphrase 转述" },
           note: {
             type: "string",
             description: "备注（落盘，进 guide 索引）",
-          },
-          tools: {
-            type: "array",
-            items: { type: "string" },
-            description:
-              "流程提醒：绑定工具名数组（≤6）；仅 note/relation 生效；会话启用（全名或前缀匹配）时注入一次",
-          },
-          cold: {
-            type: "string",
-            description:
-              "冷数据正文（低频长文）：写 behavior/cold/<keyword|时间戳>.md；note 只留摘要+指针，text 省略取首行",
           },
           sourceKind: {
             type: "string",
@@ -14344,10 +14330,6 @@ function apply(ctx) {
             description:
               "其他说法（≤8、每个 ≤16 字），一起检索，修同义改写搜不到",
           },
-          important: {
-            type: "boolean",
-            description: "仅 diary：重要事件（注入优先显示，不被后写日常挤掉）",
-          },
           state: {
             type: "string",
             enum: ["done", "failed", "heard"],
@@ -14357,10 +14339,6 @@ function apply(ctx) {
             type: "string",
             description: "state 依据：done 回执 / failed 原因 / heard 谁说的",
           },
-          until: {
-            type: "string",
-            description: "到期日 YYYY-MM-DD；过期算「已结束：到期」并提醒一次",
-          },
           situation: { type: "string", description: "experience：什么情境下适用（≤80 字），一句话" },
           judgment: { type: "string", description: "experience：下次怎么判断 / 做什么（≤140 字）；写判断句，不写流水账" },
           basis: { type: "string", description: "experience：依据哪次经历/结果（≤200 字）；用 #hash 或 session=… 指回原文" },
@@ -14368,110 +14346,6 @@ function apply(ctx) {
           visual: { type: "string", description: "experience：看图条件（≤120 字）——图里出现什么画面时该想起这张卡；无字图靠它让模型对照图片判断" },
           triggers: { type: "array", items: { type: "string" }, description: "experience：以后可能触发的说法（≤6 个，每个≤24 字）" },
           maturity: { type: "string", enum: ["candidate", "confirmed"], description: "experience：candidate 候选（默认）/ confirmed 经验证" },
-          supersedes: { type: "array", items: { type: "string" }, description: "experience：被新证据推翻的旧经验 hash（8 位起；旧卡将标已结束）" },
-          cue: {
-            type: "object",
-            properties: {
-              scene: { type: "string", description: "情境：在哪、和谁、做什么" },
-              mood: { type: "string", description: "情绪：平静/烦躁/兴奋…" },
-              when: { type: "string", description: "时间锚：当时前后发生了什么" },
-              co: { type: "string", description: "共现：同会话还提到谁/哪件事" },
-            },
-            description: "情境线索（relation/saying/diary），命中加分；每项截 60 字",
-          },
-          images: {
-            type: "array",
-            items: { type: "string" },
-            description: "本地图片路径；复制进 assets，去重存一份",
-          },
-          imageNames: {
-            type: "array",
-            items: { type: "string" },
-            description: "与 images 对应的可读名，留空用原文件名",
-          },
-          audios: {
-            type: "array",
-            items: {
-              oneOf: [
-                { type: "string" },
-                {
-                  type: "object",
-                  properties: {
-                    path: { type: "string" },
-                    name: { type: "string" },
-                    kind: { type: "string", enum: AUDIO_KIND, description: "dialog 对话 / monolog 独白 / music / ambient 环境音 / mixed 混合" },
-                    duration: { type: "number", description: "时长（秒）" },
-                    lang: { type: "string", description: "语言，如 zh/en" },
-                    from: { type: "string", description: "出处标记：BV 号/文件名/来源说明" },
-                    transcript: { type: "string", description: "转写文本（该文件的）" },
-                  },
-                  required: ["path"],
-                },
-              ],
-            },
-            description: "本地音频：路径字符串或带分类对象（source/kind/use 固定枚举，非法丢弃）",
-          },
-          audioNames: {
-            type: "array",
-            items: { type: "string" },
-            description: "与 audios 对应的可读名，留空用原文件名",
-          },
-          transcripts: {
-            type: "array",
-            items: { type: "string" },
-            description: "对应转写；不传自动读同名 .txt",
-          },
-          interactions: {
-            type: "array",
-            description: "关系往来：每次 ≤8 条，一条一件事；副册 behavior/cold/relation-<名字>.md 追加一行，主册更新 lastAt/count/lastExcerpt（只追加不覆盖；纠错写新行「更正：…」）。邮件亦用：excerpt 写内容，长文用 cold。",
-            items: {
-              type: "object",
-              properties: {
-                who: { type: "string", description: "对方名字（主册 keyword）" },
-                what: { type: "string", description: "什么事，一句话" },
-                result: { type: "string", description: "结果：帮忙/推掉/吵了/没事…" },
-                promise: { type: "string", description: "留下的承诺（无则不传）" },
-                excerpt: { type: "string", description: "≤200 字摘要；超长截断标「原文未存」，正文不落副册" },
-                points: { type: "array", items: { type: "string" }, description: "要点（≤3 条、每条 ≤40 字）；注入只报条数不展开" },
-                source: { type: "string", description: "出处如 session=<id>#<seq> / 邮件 主题 日期 / QQ 私聊 日期；不传=「未记」，不编造" },
-              },
-              required: ["who", "what"],
-            },
-          },
-          records: {
-            type: "array",
-            description: "可选：顺带写记录册条目；同主词副词改值拒绝覆盖并提示先问用户",
-            items: {
-              type: "object",
-              properties: {
-                sub: { type: "string", description: "主词（谁/什么）" },
-                attr: { type: "string", description: "副词（哪件事/属性）" },
-                state: { type: "string", description: "状态（自由文本）" },
-                aliases: { type: "array", items: { type: "string" }, description: "主词其他说法" },
-                cls: { type: "string", description: "类别：食物/身体/习惯/出行/时间/物品/关系/情绪/钱/工作；检索按类别联想" },
-                kind: { type: "string", enum: ["person", "thing", "place", "org"], description: "主体类型（可选）：person / thing / place / org；不传按 cls 和名字推断" },
-                enabled: { type: "boolean", description: "只给 sub、不给 attr/state：主词启停；false=主词全部记录退出检索（不必逐条标废），true=恢复" },
-                void: { type: "boolean", description: "给 sub+attr 且 void=true：标废该条（黑名单），退出检索但保留、可恢复" },
-                certainty: { type: "string", description: "确定性：亲历/转述/猜测/未确认（不传=未标）" },
-                source: { type: "string", description: "谁说的：用户/家人/同事/房东…" },
-                at: { type: "string", description: "事件日期 YYYY-MM-DD（相对日期先换算）" },
-                note: { type: "string", description: "备注（不参与检索）" },
-              },
-            },
-          },
-          knowledge: {
-            type: "object",
-            description: "知识指针（原名+结论+全文位置）；给了它不走 layer；同 term 覆盖更新；别名兜不确定叫法",
-            properties: {
-              term: { type: "string", description: "原名，原样保存（改了就找不回）" },
-              conclusion: { type: "string", description: "一句结论（不抄原文）" },
-              library: { type: "string", description: "dsh-library 库名（可空）" },
-              doc: { type: "string", description: "库内文档 id" },
-              aliases: { type: "array", items: { type: "string" }, description: "其他叫法/简称" },
-              source: { type: "string", description: "出处" },
-            },
-            required: ["term"],
-          },
         },
         required: [],
       },
