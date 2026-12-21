@@ -46,7 +46,7 @@ try {
   ok("块里带 hash 便于回查", r1.includes("#r0000001"));
   ok("块里说明要细节去 search", r1.includes("memory_read"));
   ok("显式 brief 优先于 meaning 第一句", r1.includes("守夜的短摘要：七条加最终条例") && !r1.includes("这是原文，不该被摘要顶掉"), r1);
-  ok("relation 命中自动带别名", r1.includes("守夜人别名"), r1);
+  ok("非触发别名不硬塞进顺手取回（别名只作触发/显示）", !r1.includes("守夜人别名"), r1);
 
   // ---- 命中 user keyword ----
   const r2 = buildRecallInjection(cfg, "今天吃白米饭");

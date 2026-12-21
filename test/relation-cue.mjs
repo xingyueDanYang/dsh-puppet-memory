@@ -26,6 +26,8 @@ const ok = (n, c, x = "") => (c ? (pass += 1) : fails.push(`${n}${x ? `（${x}�
 
 const a = buildRelationCue("我和克劳德聊了会");
 ok("人名命中", a.includes("克劳德"), a);
+ok("人物提到触发带红线以上：简单介绍", a.includes("简单介绍：百合 CP 那位"), a);
+ok("人物提到触发带红线以上：最近提到（一条）", a.split("\n").filter((x) => x.startsWith("最近提到：")).length === 1 && a.includes("最近提到：我和克劳德聊了会"), a);
 const b = buildRelationCue("雪风大人在吗");
 ok("noCue 的雪风不触发", b === "", b);
 const aliasHit = buildRelationCue("克劳德大佬在吗");
@@ -37,7 +39,8 @@ ok("话题主词不触发", d === "", d);
 const e = buildRelationCue("今天天气不错");
 ok("没提人就不提示", e === "", e);
 const f = buildRelationCue("克劳德 雪风 猫娘 雪风大人");
-ok("最多三个词，且 noCue 的雪风不触发", (f.match(/、/g) || []).length <= 2 && !f.includes("雪风"), f);
+const fHead = f.split("\n")[0];
+ok("最多三个词，且 noCue 的雪风不触发（看触发词行）", (fHead.match(/、/g) || []).length <= 2 && !fHead.includes("雪风"), f);
 ok("描述性括注「二创角色」不当触发词", buildRelationCue("这是一个二创角色") === "", buildRelationCue("这是一个二创角色"));
 ok("主名 大肥鱼 仍触发", buildRelationCue("大肥鱼").includes("大肥鱼"));
 ok("英文别名大小写不敏感", buildRelationCue("seed今天在吗").includes("Seed"), buildRelationCue("seed今天在吗"));

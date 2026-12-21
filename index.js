@@ -2465,7 +2465,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
   let dayBlock = "";
   const dayStats = { n: 0, days: 0, grams: 0 };
   try {
-    if (rec.daySearch !== false) {
+    if (rec.daySearch !== false && relationCueMatches(String(userText || "")).length === 0) {
       // v1.9：命不中就放宽——三轮，还没命中就放弃（人会记错日子，但不会错到没边）
       for (let level = 1; level <= 3; level += 1) {
         const ds = parseDaySpans(String(userText || ""), nowMs, level);
@@ -2569,10 +2569,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
       const core = title.split(/[（(]/)[0].trim();
       const aliases = Array.isArray(h.aliases) ? h.aliases.filter(Boolean).map(String) : [];
       const missTitle = title && core && !prose.includes(core);
-      const missAlias = aliases.filter((a) => a && !prose.includes(a));
-      if (missTitle) prose = title + (missAlias.length ? "（别名：" + missAlias.join("、") + "）" : "") + "｜" + prose;
-      else if (missAlias.length) prose = "（别名：" + missAlias.join("、") + "）" + prose;
-      if (missTitle || missAlias.length) prose = clip(prose, 120);
+      if (missTitle) { prose = clip(title + "｜" + prose, 120); } // 非触发别名的展示就从提示里去掉
     }
     return `· [${h.layer}] ${prose}${h.assume || ""}${h.hash ? ` #${h.hash}` : ""}${why}`;
   };
@@ -3453,12 +3450,36 @@ function relationCueMatches(userText) {
   }
   return hits.slice(0, 3);
 }
-function relationCueMessage(hits) {
-  const uniq = hits.map((h) => (typeof h === "string" ? h : h.word)).filter(Boolean).slice(0, 3);
-  if (!uniq.length) return "";
-  return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_read 查（不整层注入）。";
+function relationCueMessage(hits, userText = "") {
+  const list = hits.filter(Boolean).slice(0, 3);
+  if (!list.length) return "";
+  const uniq = list.map((h) => (typeof h === "string" ? h : h.word)).filter(Boolean);
+  let ctx = null;
+  try { ctx = buildMentionScanContext(); } catch {}
+  let rows = [];
+  try { rows = readJsonl(PATHS.relations); } catch {}
+  const byHash = new Map(rows.filter((r) => r && r.hash).map((r) => [String(r.hash), r]));
+  const blocks = [];
+  for (const h of list) {
+    if (typeof h === "string") continue;
+    const row = byHash.get(String(h.hash || ""));
+    if (!row) continue;
+    const p = personCardProfile(row, [], ctx);
+    const rel = String(p.relation || "").trim();
+    // 别名不是这轮触发的词就只是展示用：不往提示里塞全部别名。
+    const intro = String(p.intro || "").replace(/[；;，,]\s*别名[：:][^。]*。?/g, "；").trim();
+    const nowMention = personMentionExcerpt(String(userText || ""), personCardTerms(row));
+    const mention = nowMention || (p.lastMention && p.lastMention.text ? String(p.lastMention.text) : "");
+    const b = ["【" + (h.name || h.word) + "】"];
+    if (rel) b.push("关系：" + rel);
+    if (intro) b.push("简单介绍：" + intro);
+    if (mention) b.push("最近提到：" + mention);
+    blocks.push(b.join("\n"));
+  }
+  if (!blocks.length) return "【记忆·关系提示】这轮提到了：" + uniq.join("、") + "。关系文件里有相关条目，要细节用 memory_read 查（不整层注入）。";
+  return ["【记忆·关系提示】这轮提到了：" + uniq.join("、"), ...blocks, "（只带人物卡红线以上：关系、简单介绍、最近提到；详细内容用 memory_read 查，不整层注入）"].join("\n");
 }
-function buildRelationCue(userText) { return relationCueMessage(relationCueMatches(userText)); }
+function buildRelationCue(userText) { return relationCueMessage(relationCueMatches(userText), userText); }
 // 2026-12-20 丹阳：人物名触发要有冷却——同一个人刚提示过就先闭嘴。
 // state/relation-cue-cooldown.json：{ [人物hash]: { at: 毫秒时间戳, atISO, word } }。冷却默认 6 小时，cfg.relationCue.cooldownHours 可改（0=不冷却）。
 function buildRelationCueWithCooldown(userText, cfg = null, nowMs = Date.now()) {
@@ -3467,7 +3488,7 @@ function buildRelationCueWithCooldown(userText, cfg = null, nowMs = Date.now()) 
   const rc = (cfg && cfg.relationCue) || {};
   const hnum = rc.cooldownHours === undefined ? 6 : Number(rc.cooldownHours);
   const cdMs = Number.isFinite(hnum) && hnum > 0 ? hnum * 3600e3 : 0;
-  if (!cdMs) return relationCueMessage(hits);
+  if (!cdMs) return relationCueMessage(hits, userText);
   const file = path.join(PATHS.stateDir, "relation-cue-cooldown.json");
   let st = {};
   try { st = readJson(file, {}) || {}; } catch { st = {}; }
@@ -3482,7 +3503,7 @@ function buildRelationCueWithCooldown(userText, cfg = null, nowMs = Date.now()) 
       writeJson(file, cur);
     } catch {}
   });
-  return relationCueMessage(fresh);
+  return relationCueMessage(fresh, userText);
 }
 
 // 2026-12-19：每天第一轮「改卡」提醒（北京 5 点换日）。不建计划任务、不新增工具。
