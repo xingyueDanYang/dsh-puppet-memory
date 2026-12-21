@@ -245,9 +245,7 @@ window.__ModuleLoader__.load({
       const [editing, setEditing] = useState(null)
       const [editDraft, setEditDraft] = useState({ label: '', date: '', lunar: '', note: '' })
       const [showAllOpening, setShowAllOpening] = useState(false)
-      // 2026-11-24：幕表自动登记的开关（原来只有 config.opening.autoRecord，面板没入口）
-      const [openingAuto, setOpeningAuto] = useState(null)
-      const [openingMsg, setOpeningMsg] = useState('')
+      const [openingPanel, setOpeningPanel] = useState(null)
       const [weatherMsg, setWeatherMsg] = useState('')
       // v0.55：幕表「今日」（节日/节气）开关，默认开
       const [festival, setFestival] = useState(null)
@@ -267,34 +265,19 @@ window.__ModuleLoader__.load({
       useEffect(() => {
         load()
         callApi('opening-view')
-          .then((res) => { if (res && res.ok === true) setOpeningAuto(res) })
+          .then((res) => { if (res && res.ok === true) setOpeningPanel(res) })
           .catch(() => {})
         callApi('festival-view')
           .then((res) => { if (res && res.ok === true) setFestival(res) })
           .catch(() => {})
       }, [load])
 
-      const toggleOpeningAuto = async (next) => {
-        setOpeningMsg('')
-        try {
-          const res = await callApi('save-opening', { autoRecord: next })
-          if (res && res.ok === true) {
-            setOpeningAuto(res)
-            setOpeningMsg('已生效')
-          } else {
-            setOpeningMsg((res && res.error) || '保存失败')
-          }
-        } catch (err) {
-          setOpeningMsg(err && err.message ? err.message : String(err))
-        }
-      }
-
       const toggleWeather = async (next) => {
         setWeatherMsg('')
         try {
           const res = await callApi('save-weather', { enabled: next })
           if (res && res.ok === true) {
-            setOpeningAuto((prev) => ({ ...(prev || {}), weatherEnabled: Boolean(res.enabled) }))
+            setOpeningPanel((prev) => ({ ...(prev || {}), weatherEnabled: Boolean(res.enabled) }))
             setWeatherMsg('已生效')
           } else {
             setWeatherMsg((res && res.error) || '保存失败')
@@ -418,22 +401,6 @@ window.__ModuleLoader__.load({
         h('div', { className: 'pmb-card' },
           h('div', { className: 'pmb-title' }, '开幕表'),
           h('div', { className: 'pmb-kv' },
-            h('div', { className: 'pmb-k' }, '自动登记'),
-            h('div', { className: 'pmb-v' },
-              h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
-                h('input', {
-                  type: 'checkbox',
-                  checked: Boolean(openingAuto && openingAuto.autoRecord),
-                  disabled: !openingAuto,
-                  onChange: (e) => toggleOpeningAuto(e.target.checked),
-                }),
-                // 2026-11-24：读不到状态时不要假装是「关」——那会误导（当时接口只在 POST 分支，GET 404 就显示成关）
-                h('span', null, openingAuto ? (openingAuto.autoRecord ? '开' : '关') : '读取失败'))),
-          ),
-          h('div', { className: 'pmb-hint', style: { marginTop: -2, marginBottom: 6 } },
-            '关掉后只有 memory_opening add 才写进来。',
-            openingMsg ? '　' + openingMsg : ''),
-          h('div', { className: 'pmb-kv' },
             h('div', { className: 'pmb-k' }, '节日提醒（幕表）'),
             h('div', { className: 'pmb-v' },
               h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
@@ -453,11 +420,11 @@ window.__ModuleLoader__.load({
               h('label', { style: { display: 'flex', alignItems: 'center', gap: 6, cursor: 'pointer' } },
                 h('input', {
                   type: 'checkbox',
-                  checked: Boolean(openingAuto && openingAuto.weatherEnabled),
-                  disabled: !openingAuto,
+                  checked: Boolean(openingPanel && openingPanel.weatherEnabled),
+                  disabled: !openingPanel,
                   onChange: (e) => toggleWeather(e.target.checked),
                 }),
-                h('span', null, openingAuto ? (openingAuto.weatherEnabled ? '开' : '关') : '读取失败')),
+                h('span', null, openingPanel ? (openingPanel.weatherEnabled ? '开' : '关') : '读取失败')),
               weatherMsg ? h('div', { className: 'pmb-hint' }, weatherMsg) : null),
           ),
           h('div', { className: 'pmb-hint', style: { marginTop: -2, marginBottom: 6 } },

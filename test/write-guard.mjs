@@ -18,7 +18,6 @@ writeCfg();
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { writeMemory, defaultConfig, guardWrite, writeLimit } = mod;
-const { extractDueItems } = await import(new URL("../opening-autorecord.js", import.meta.url).href);
 
 let pass = 0;
 const fails = [];
@@ -134,9 +133,6 @@ try {
   ok("配置改小后确实拦截", gw("agreement", "这一句十个字了吧").rule === "length");
   ok("改 agreement 不影响 tag", gw("tag", "插件").ok && writeLimit("tag") === 16);
   writeCfg();
-  // ⑥ 幕表长度口径可传（label 截断跟配置走）
-  const op = extractDueItems("明天上午九点去医院复查血糖", { limits: { labelMax: 5 } });
-  ok("幕表 label 按配置截断", op.length > 0 && op[0].label.length <= 5, JSON.stringify(op[0] || {}));
 
   // ---- 11. 开关能关掉 ----
   writeCfg({ writeGuard: { enabled: false } });

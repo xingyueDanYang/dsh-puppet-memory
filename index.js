@@ -105,7 +105,6 @@ import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./todos
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lexicon.js";
 import { renderUserBackgroundBlock } from "./userbg.js";
 import { judgePending as judgePoolPending } from "./session-pool-judge.js";
-import { extractDueItems, isDuplicateRow, shouldAutoRecord } from "./opening-autorecord.js";
 import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./weather.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./relation-extract.js";
 import { loadCalendar, resolveAll } from "./when.js";
@@ -1058,10 +1057,6 @@ const WRITE_GUARD_DEFAULT_MAX = {
   cold: WRITE_LIMIT_UNLIMITED, // 不限长：冷数据/邮件往来本来就长（原 200000 字的上限也取消）
   // 以下为各处写入口径（默认值＝旧硬编码）
   agreement: 200, // 非工作原文收进约定收藏前的单句上限（原: 超过 200 字丢弃）
-  opening: 140, // 幕表自动登记：单句长度上限（原: s.length > 140 跳过）
-  openingMin: 4, // 幕表自动登记：单句长度下限（原: s.length < 4 跳过）
-  openingLabel: 26, // 幕表：事项词上限（原: label.slice(0, 26)）
-  openingNote: 120, // 幕表：原文备注上限（原: s.slice(0, 120)）
   tag: 16, // 单个标签长度（原: tag.length > 16 丢弃）
   tagCount: 6, // 每条最多几个标签（原: MAX_TAGS = 6）
   alias: 16, // 单个别名长度（原: slice(0, 16)）
@@ -1241,12 +1236,10 @@ function defaultConfig() {
     // 2026-12-11：空闲整理（零模型）——只处理上次之后的新内容，去重合并 + 范围统计 + 下次首轮摘要。
     idleConsolidate: { enabled: true, idleMinutes: 30, maxPerRun: 50, dedupeThreshold: 0.9, summary: true },
     // v0.40（B-99）：开幕表。每天第一次打开时把「今天/最近 N 天」的特殊日子读一次，读一次就标记。
-    // 2026-11-22：autoRecord=写侧自动登记（每轮原文抽「未来时点+事项」），见 opening-autorecord.js
     // push=主动推送（2026-11-22 C 方案：到点直接 followup 一条消息）。默认关——会自己唤起一轮会话，
     // 由 config.opening.push 打开；开着时到点通道（buildTimedDueInjection）自动让位，避免同一条提两次。
-    // 2026-11-24：blockPatterns=幕表自动登记的屏蔽词（正则字符串数组），命中的句子不登记。
-    // 默认空；寒暄/称呼句由 opening-autorecord.js 内置规则挡（「明天见，雪风大人」这类）。
-    opening: { enabled: true, lookaheadDays: 1, maxItems: 5, autoRecord: true, push: false, blockPatterns: [] },
+    // 2026-12-21：删掉写侧「自动登记」，开幕表只由 memory_opening add / 面板手写。
+    opening: { enabled: true, lookaheadDays: 1, maxItems: 5, push: false },
     // 2026-11-23：幕表提醒的两条路。openingSchedule.enabled=true 时，每天 07:00 的「幕表排任务」
     // 会把带钟点的事项排成宿主计划任务；关着（默认）就只用插件到点通道（到点后的第一轮提一句），不建任何计划任务。
     openingSchedule: { enabled: false },
@@ -1464,17 +1457,6 @@ function guardWrite(input = {}) {
     if (limit > 0 && text.length > limit) return { ok: false, text, rule: "length", reason: "太长：" + text.length + " 字，" + kind + " 上限 " + limit + " 字" };
   }
   return { ok: true, text, rule: "", reason: "" };
-}
-
-// 幕表自动登记要用的口径集合（opening-autorecord.js 是独立模块，配置从这里传进去）
-function openingLimitsOf(guard = null) {
-  return {
-    sentenceMin: writeLimit("openingMin", guard),
-    sentenceMax: writeLimit("opening", guard),
-    labelMax: writeLimit("openingLabel", guard),
-    labelMin: Math.max(2, writeLimit("openingMin", guard)),
-    noteMax: writeLimit("openingNote", guard),
-  };
 }
 
 // 返回拒绝原因（字符串）或 null（放行）
@@ -2889,17 +2871,6 @@ function addOpeningRow({ date = "", inDays = 0, label = "", note = "", source = 
   return { ok: true, row, existed: false };
 }
 
-/**
- * 幕表写侧自动登记（2026-11-22 丹阳：「到期主动提起应该是幕表的能力，但幕表没自动记录的功能」）。
- * 只负责「把能解析出未来日期的具体事项写进表」，读侧仍是每天第一次打开 + lookahead。
- * 零模型零 token；解析不出来不猜；同天同事项判重。
- */
-function noteNowOf(text) {
-  const m = /^\[\s*(\d{4}-\d{2}-\d{2}T[^\]]+)\]/.exec(String(text || "").trim());
-  const ms = m ? Date.parse(m[1]) : NaN;
-  return Number.isFinite(ms) ? ms : Date.now();
-}
-
 /** 借来的主词表：记录册主词 + 关系层主词（含别名）。不新建词表，免得又多一处要维护。 */
 function dueEntities() {
   const out = [];
@@ -2911,32 +2882,6 @@ function dueEntities() {
   try { for (const r of recordRows()) push(r && r.sub, r && r.aliases); } catch {}
   try { for (const r of readJsonl(PATHS.relations)) push(r && r.keyword, r && r.aliases); } catch {}
   return out;
-}
-
-function autoRegisterOpening(text, { source = "", nowMs = Date.now() } = {}) {
-  try {
-    const cfg = loadConfig();
-    const op = cfg.opening || {};
-    // 2026-11-24：开关判据收进 opening-autorecord.shouldAutoRecord（默认 true=保持现状）
-    if (!shouldAutoRecord(cfg)) return 0;
-    // 2026-11-24：幕表的长度口径也走配置（limits 由 writeGuard.maxChars 生成）
-    const items = extractDueItems(text, { nowMs, entities: dueEntities(), blockPatterns: op.blockPatterns, limits: openingLimitsOf() });
-    if (!items.length) return 0;
-    let rows = [];
-    try { rows = readOpeningRows(); } catch { rows = []; }
-    if (rows.length > 400) return 0;
-    let added = 0;
-    for (const it of items) {
-      if (isDuplicateRow(rows, it)) continue;
-      const res = addOpeningRow({ date: it.date, label: it.label, note: it.note, source: source || "自动登记", once: true, sub: it.sub, attr: it.attr, time: it.time });
-      if (res && res.ok && !res.existed) { rows.push(res.row); added += 1; }
-    }
-    if (added) diag(`幕表自动登记：+${added} 条（${source}）`);
-    return added;
-  } catch (err) {
-    diag(`幕表自动登记失败：${err?.message || err}`);
-    return 0;
-  }
 }
 
 /** 删一条：按 hash 前缀，或按 label 精确匹配 */
@@ -4606,34 +4551,14 @@ function updateCuePrompt(body = {}) {
   return { ok: true, ...cuepromptView(), message };
 }
 
-// 2026-11-24：幕表面板开关（autoRecord）。判据仍在 opening-autorecord.shouldAutoRecord，这里只负责读/写配置，
-// 面板加个入口——之前只有 config.opening.autoRecord，没有 UI，等于改了也看不见。
-function openingAutoRecordView(cfg = null) {
+// 幕表面板天气开关的读数（2026-12-21 自动登记已删，不再返回 autoRecord）。
+function openingPanelView(cfg = null) {
   const c = cfg || loadConfig();
-  const op = { ...defaultConfig().opening, ...((c && c.opening) || {}) };
   const w = { ...defaultConfig().weather, ...((c && c.weather) || {}) };
   return {
     ok: true,
-    autoRecord: op.autoRecord !== false,
-    enabled: op.enabled !== false,
     weatherEnabled: w.enabled === true,
     weatherName: w.name || "",
-    count: readOpeningRows().length,
-  };
-}
-
-function updateOpeningAutoRecord(body = {}) {
-  const patch = body && typeof body === "object" ? body : {};
-  if (patch.autoRecord === undefined) return { ok: false, error: "autoRecord 必填（true / false）" };
-  const cfg = loadConfig();
-  cfg.opening = { ...defaultConfig().opening, ...(cfg.opening || {}), autoRecord: Boolean(patch.autoRecord) };
-  saveConfig(cfg);
-  diag(`面板：幕表自动登记 ${cfg.opening.autoRecord ? "开" : "关"}`);
-  return {
-    ...openingAutoRecordView(cfg),
-    message: cfg.opening.autoRecord
-      ? "自动登记已开：说话里带时间锚的事项会自动进幕表"
-      : "自动登记已关：只有 memory_opening add 才写得进来",
   };
 }
 
@@ -5355,7 +5280,7 @@ function registerBackupApi(service) {
         // 面板因此显示「未知 action：recall-view」、开关也画不出来。这里补一条 GET。
         if (action === "recall-view") return sendJson(res, recallView());
         // 2026-11-24：客户端读幕表开关走 GET，只写在 POST 分支会让面板显示「未知 action」
-        if (action === "opening-view") return sendJson(res, openingAutoRecordView());
+        if (action === "opening-view") return sendJson(res, openingPanelView());
         if (action === "festival-view") return sendJson(res, festivalView());
         return sendJson(res, { ok: false, error: `未知 action：${action}` }, 404);
       }
@@ -5433,7 +5358,7 @@ function registerBackupApi(service) {
         const result = updateAutoSummaryPolicy(body);
         return sendJson(res, result, result.ok ? 200 : 400);
       }
-      if (action === "opening-view") return sendJson(res, openingAutoRecordView());
+      if (action === "opening-view") return sendJson(res, openingPanelView());
       if (action === "save-festival") {
         const cfg = loadConfig();
         const inject = Object.assign({}, (cfg && cfg.inject) || {});
@@ -5441,10 +5366,6 @@ function registerBackupApi(service) {
         cfg.inject = inject;
         saveConfig(cfg);
         return sendJson(res, { ok: true, enabled: inject.festivals, today: todayFestivalLine(cfg) });
-      }
-      if (action === "save-opening") {
-        const result = updateOpeningAutoRecord(body);
-        return sendJson(res, result, result.ok ? 200 : 400);
       }
       if (action === "save-weather") {
         const result = updateWeatherEnabled(body);
@@ -5613,13 +5534,8 @@ function spawnPoolJudge(reason) {
 const inboxPending = new Map(); // sessionId -> [{ at, text }]
 
 function queueNonWork(sessionId, userText, tools = []) {
-  // 2026-11-23 修：幕表登记**不跟着活日记走**——工作轮（调过工具）也要能记「明早八点提醒我开会」，
-  // 之前放在 leisure 判定之后，导致凡是用过工具的那一轮，幕表一条都记不上。
-  safe("幕表自动登记", () => autoRegisterOpening(userText, { source: "活日记·自动登记" }));
   // 调过工具/技能就是工作（愉悦工具除外）——工作轮不进活日记。
   if (classifyTurn(tools) !== "leisure") return;
-  // 幕表写侧：这一轮里如果有「未来时点 + 具体事项」，当场登记（不等压缩后才整理）
-  safe("幕表自动登记", () => autoRegisterOpening(userText, { source: "活日记·自动登记" }));
   const rows = inboxPending.get(sessionId) || [];
   for (const text of collectNonWorkTurns(userText)) {
     // 2026-11-21 丹阳：「太长的超过 200 字，不算约定记录」——整段粘贴（小说、相声、资料）
@@ -5714,8 +5630,7 @@ function spawnAgreementJudge(reason) {
               doneRows.push(text);
               continue;
             }
-            // 2026-11-22 丹阳：幕表已经有自动登记（opening-autorecord），这里不再把带时间的约定
-            // 转一遍幕表、也不再补一条〔幕表〕书签索引——同一件事两个地方记，纯重复。
+            // 2026-12-21：幕表自动登记已删；约定只落书签，不再转幕表、也不补〔幕表〕索引。
             if (promotedThisRound >= 1) continue; // 本轮额度用完：这条留到下一轮整理
             const res = promoteAgreement(loreLayer(), {
               name: v.event || text.slice(0, 10),
@@ -11037,12 +10952,6 @@ function writeMemory(args) {
   const refused = /^(写入被拒|⚠ 同槽冲突|未写入|取代没写成)/.test(String(main || ""));
   const petOut = !refused && petRecords.length ? writeRecordsOf({ records: petRecords }) : "";
   const recOut = !refused ? writeRecordsOf(a) : "";
-  // 幕表写侧：**所有层**的写入都过一遍（relation/user/memo/saying/diary/persona/note 都算家底）。
-  // 2026-11-22 丹阳：「其他文件的写入，还有语义，主词、副词可以借用」——主词表借记录册与关系层。
-  const blob = [a.text, a.meaning, a.keyword, a.note].filter(Boolean).join("\n").trim();
-  if (blob && !refused) {
-    safe("幕表自动登记", () => autoRegisterOpening(blob, { source: "记忆写入·自动登记", nowMs: noteNowOf(a.text || a.meaning || "") }));
-  }
   // 2026-11-25：关系往来——副册记明细，主册更新摘要指针（只追加，不覆盖旧行）
   let ledgerMsg = "";
   const inter = Array.isArray(a.interactions) ? a.interactions.slice(0, 8) : [];
@@ -16140,7 +16049,7 @@ const plugin = {
   apply,
 };
 
-export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, openingLimitsOf, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingAutoRecordView, updateOpeningAutoRecord, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 

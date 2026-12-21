@@ -5,7 +5,7 @@ import path from "node:path";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-weather-gate-"));
 process.env.DSH_MEMORY_DIR = TMP;
 for (const d of ["behavior", "behavior/diary", "deep", "deep/workbook", "array", "state"]) fs.mkdirSync(path.join(TMP, d), { recursive: true });
-fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, inject: { mode: "every-step", maxChars: 3000 }, opening: { enabled: true, autoRecord: false }, weather: { enabled: true, name: "示例市", lat: 30.0, lon: 120.0, timeoutMs: 2000 }, backup: { enabled: false } }), "utf8");
+fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, inject: { mode: "every-step", maxChars: 3000 }, opening: { enabled: true }, weather: { enabled: true, name: "示例市", lat: 30.0, lon: 120.0, timeoutMs: 2000 }, backup: { enabled: false } }), "utf8");
 const mod = await import(new URL("../index.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (extra ? "（" + extra + "）" : "")));
