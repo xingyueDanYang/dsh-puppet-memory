@@ -98,19 +98,32 @@ const GENERIC = new Set([
   "解决", "问题", "记得", "办法", "事情", "东西", "时候", "一下", "帮忙", "处理",
   "知道", "觉得", "感觉", "应该", "可以", "需要", "可能", "现在", "之前", "以后",
   "这里", "那里", "这样", "那样", "什么", "怎么", "为什么", "如何", "一样", "多少",
+  // 2026-12-21：常见副词也会漏成「事件词」——「已经」撞上一条旧便签的「已经」就整条捞回来
+  "已经", "还是", "只是", "真的", "确实", "一直",
 ]);
 
-/** 事件词：剥掉时间词后取 2 字滑窗（滤虚词）；最多 24 个 */
+/** 事件词：剥掉时间词后取 2 字滑窗（滤虚词）；最多 24 个
+ *  2026-12-21 修（丹阳：时间命中太细，精确到分钟）：
+ *    - 只在同一段连续汉字里取滑窗，不跨标点拼「制已」「经拥」这类假词；
+ *    - 字母/数字整词进（2025、gpt、6.3），不再把 2025 拆成 20 / 25 去撞 20:26 这种时间戳。
+ */
 export function eventGrams(text) {
-  const clean = String(text || "").replace(/[\s\p{P}\p{S}]/gu, "");
+  const src = String(text || "");
   const grams = new Set();
-  for (let i = 0; i + 2 <= clean.length; i++) {
-    const g = clean.slice(i, i + 2);
-    if (STOP_CHARS.has(g[0]) || STOP_CHARS.has(g[1])) continue;
-    if (GENERIC.has(g)) continue;
-    grams.add(g);
+  for (const run of src.match(/[\u4e00-\u9fff]+/g) || []) {
+    if (run.length < 2) continue; // 单个汉字太多噪声，只取二字以上的窗
+    for (let i = 0; i + 2 <= run.length; i++) {
+      const g = run.slice(i, i + 2);
+      if (STOP_CHARS.has(g[0]) || STOP_CHARS.has(g[1])) continue;
+      if (GENERIC.has(g)) continue;
+      grams.add(g);
+    }
   }
-  if (clean.length === 1 && !STOP_CHARS.has(clean)) grams.add(clean);
+  for (const w of src.match(/[A-Za-z0-9]+(?:[._-][A-Za-z0-9]+)*/g) || []) {
+    const hasLetter = /[A-Za-z]/.test(w);
+    // 纯数字至少 3 位（年/编号）；一二位数字太容易撞时刻、版本号片段
+    if (hasLetter ? w.length >= 2 : w.length >= 3) grams.add(w);
+  }
   return [...grams].slice(0, 24);
 }
 
