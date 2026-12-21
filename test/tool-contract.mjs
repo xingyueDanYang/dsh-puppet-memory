@@ -130,28 +130,27 @@ try {
   ok("memory_rules 有 action 枚举", !!rulesTool && Array.isArray(rulesTool.parameters.properties.action.enum));
   ok("memory_rules 有 output.schema", !!rulesTool?.output?.schema);
 
-  // 0.66.0：四个读取工具收成 memory_read——mode 必填、参数取四者并集、按 mode 分发
+  // 0.66.0：四个读取工具收成 memory_read；2026-12-21 夜把零调用的 pickup 和未用参数从 schema 删掉（实现留着）
   const readTool = tools.find((t) => t.name === "memory_read");
-  ok("memory_read 的 mode 是四选一", JSON.stringify(readTool?.parameters?.properties?.mode?.enum) === JSON.stringify(["search", "locate", "pickup", "recall"]), JSON.stringify(readTool?.parameters?.properties?.mode?.enum));
+  ok("memory_read 的 mode 是三选一（pickup 从 schema 撤下）", JSON.stringify(readTool?.parameters?.properties?.mode?.enum) === JSON.stringify(["search", "locate", "recall"]), JSON.stringify(readTool?.parameters?.properties?.mode?.enum));
   ok("memory_read 的 mode 必填", JSON.stringify(readTool?.parameters?.required) === JSON.stringify(["mode"]), JSON.stringify(readTool?.parameters?.required));
-  for (const p of ["query", "layer", "layers", "since", "until", "asOf", "status", "kind", "limit", "tag", "includeVoided", "minScore", "includeEnded", "includeSoft", "scope", "personId", "groupId"]) {
+  for (const p of ["query", "layer", "layers", "since", "until", "limit", "includeVoided"]) {
     ok(`memory_read 有 search 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
   }
-  for (const p of ["ref", "hash", "keyword", "context", "before", "after", "page"]) {
+  for (const p of ["hash", "keyword", "context", "page"]) {
     ok(`memory_read 有 locate 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
   }
-  for (const p of ["days", "maxChars"]) {
-    ok(`memory_read 有 pickup 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
-  }
+  const readPruned = ["asOf","status","kind","tag","minScore","includeEnded","includeSoft","scope","personId","groupId","ref","before","after","days","maxChars"];
+  ok("memory_read 的 15 个零用参数已从 schema 删掉", readPruned.every((k) => !(k in (readTool?.parameters?.properties || {}))));
   for (const p of ["session", "seqFrom", "seqTo"]) {
     ok(`memory_read 有 recall 参数 ${p}`, !!readTool?.parameters?.properties?.[p]);
   }
   const readUnknown = await readTool.execute({ mode: "nope" });
   ok("memory_read 未知 mode 有回执", String(readUnknown).startsWith("未知 mode："), String(readUnknown));
   const readLocate = await readTool.execute({ mode: "locate" });
-  ok("memory_read mode=locate 无参数时给回执", String(readLocate).includes("需要 ref / hash / keyword"), String(readLocate).slice(0, 60));
+  ok("memory_read mode=locate 无参数时给回执", String(readLocate).includes("需要 hash 或 keyword"), String(readLocate).slice(0, 60));
   const readPickup = await readTool.execute({ mode: "pickup" });
-  ok("memory_read mode=pickup 读回三张卡", String(readPickup).includes("【读回记忆】"), String(readPickup).slice(0, 40));
+  ok("旧 pickup 实现没删（只是不在 schema 里，老调用仍能读回）", String(readPickup).includes("【读回记忆】"), String(readPickup).slice(0, 40));
 
   // 每个工具的 output.render 都真的能渲染一次（拿空值试，不许抛）
   let renderThrown = "";

@@ -8146,7 +8146,7 @@ function locateMemory(args) {
       else { before = 1; after = 1; }
     }
   }
-  if (!hash && !keyword) return "需要 ref / hash / keyword 参数（ref 来自注入里的钩子行，如 N12）";
+  if (!hash && !keyword) return "需要 hash 或 keyword 参数（记忆结果里的 #xxxx，可只给前 8 位）";
   // keyword 定位优先走「同 keyword 全部版本」；没有版本可列时回落旧逻辑
   if (keyword && !hash) {
     const vres = locateVersions(keyword, layer);
@@ -15782,37 +15782,22 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；locate 按 hash/keyword/ref 定位原文，返回文件:行号+完整 JSONL 行；pickup 原样读回核心卡+自我层+最近日记；recall 读归档会话。",
+        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
-          mode: { type: "string", enum: ["search", "locate", "pickup", "recall"], description: "必填：search 检索 / locate 定位 / pickup 读回 / recall 归档" },
+          mode: { type: "string", enum: ["search", "locate", "recall"], description: "必填：search 检索 / locate 定位 / recall 归档" },
           query: { type: "string", description: "search：检索词（分词取交集，无果退部分命中）；recall：过滤关键词，可空" },
           layer: { type: "string", enum: ["behavior", "diary", "dialogue", "deep", "experience", "array", "user", "memo", "all"], description: "search：层，默认 all，可逗号多选；diary=仅真日记（不含 turn）；dialogue=按天的逐轮对话原文；experience=经验卡；locate：层，默认 all" },
           layers: { type: "array", items: { type: "string" }, description: "search：多层数组（可含 raw/records）；与 layer 同给时优先" },
           since: { type: "string", description: "search：此时间之后，YYYY-MM-DD（本机 00:00 起）或带时区 ISO" },
           until: { type: "string", description: "search：此时间之前，YYYY-MM-DD（含 23:59:59）或带时区 ISO" },
-          asOf: { type: "string", description: "search：按该时点硬截断（只含当时及之前写入，不掺后来更正，不降权）；问「当时怎么定的」" },
-          status: { type: "string", enum: ["done", "failed", "heard"], description: "search：只看可信状态（未标不命中）" },
-          kind: { type: "string", description: "search：精确 kind：rule=规则册 / diary=日记 / turn、note、auto-summary 等" },
           limit: { type: "number", description: "search 最多条数（默认 20）；locate 每页字数（200–8000，默认 2000）；recall 最多条数（默认 30）" },
-          tag: { type: "string", description: "search：标签子串过滤；可与 query 取交集" },
           includeVoided: { type: "boolean", description: "search：连已标废也返回（默认不；行首标〔已标废〕）" },
-          minScore: { type: "number", description: "search：分数下限（默认 0，0–20）；结果杂试 3–5" },
-          includeEnded: { type: "boolean", description: "search：带出已结束（默认不；无生效条目时自动带出标注）" },
-          includeSoft: { type: "boolean", description: "search：零字面重合也收 ≤5 条低分候选（默认关；「没找到」变「不确定」）" },
-          scope: { type: "string", enum: ["context"], description: "search：context=当前场景可见社交记忆（群聊=本群+发言人；私聊=对方+主人私事）；不传 id 用最近场景" },
-          personId: { type: "string", description: "search：context 时按某人场景（默认最近）" },
-          groupId: { type: "string", description: "search：context 时按某群（默认最近）" },
-          ref: { type: "string", description: "locate：钩子 ref（H12，也接受旧 N12）；开 config.recall.hooks 时取回全文，支持 page/limit 分页" },
           hash: { type: "string", description: "locate：条目 hash（前 8 位即可）" },
           keyword: { type: "string", description: "locate：关键词（子串，hash 备选）" },
           context: { type: "number", description: "locate：命中行前后行数（0–10，默认 0）" },
-          before: { type: "number", description: "locate：前取条数（0–10）找起因；默认按 keyword 判方向" },
-          after: { type: "number", description: "locate：后取条数（0–10）找后续" },
           page: { type: "number", description: "locate：ref 第几页（默认每页 2000 字）" },
-          days: { type: "number", description: "pickup：最近日记天数（默认 3，1–14）" },
-          maxChars: { type: "number", description: "pickup：总字数上限（默认 5000，1000–16000）" },
           session: { type: "string", description: "recall：会话 id，或 list 列最近会话" },
           seqFrom: { type: "number", description: "recall：事件序号 ≥ 值（门牌来自 locate）" },
           seqTo: { type: "number", description: "recall：事件序号 ≤ 值" },
@@ -15826,7 +15811,7 @@ function apply(ctx) {
         if (mode === "locate") return executeMemoryLocate(args);
         if (mode === "pickup") return executeMemoryPickup(args);
         if (mode === "recall") return executeMemoryRecall(args);
-        return `未知 mode：${mode || "（空）"}（可选 search / locate / pickup / recall）`;
+        return `未知 mode：${mode || "（空）"}（可选 search / locate / recall）`;
       },
     });
     ctx.tools.register({
