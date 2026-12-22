@@ -14405,20 +14405,25 @@ function apply(ctx) {
           // 148 条短记忆里取 top1 候选（阈值同配置）。只返回候选，不冒充字面命中。
           const layerRaw = args?.layers?.length ? args.layers : args?.layer;
           const allLayers = !layerRaw || layerRaw === "all" || (Array.isArray(layerRaw) && layerRaw.length === 1 && layerRaw[0] === "all");
-          if (typeof res === "string" && res.trim().startsWith("没有找到") && allLayers
+          const resTrim = typeof res === "string" ? res.trim() : "";
+          // 2026-12-22：字面没有/只有字面兜底/只捞到已标废旧版，都算弱命中 → 让向量也进场。
+          const weakLiteral = resTrim.startsWith("没有找到") || resTrim.startsWith("（BM25 一个二元组都没重合") || resTrim.includes("〔已标废");
+          if (typeof res === "string" && weakLiteral && allLayers
               && !args?.since && !args?.until && args?.includeVoided !== true) {
             try {
               const scfg = loadConfig()?.semanticRecall || {};
               if (scfg.enabled === true) {
                 const sm = await import("./semantic-recall.js");
                 let serr = "";
+                const baseThreshold = Number(scfg.threshold);
+                const manualCfg = { ...scfg, threshold: Number.isFinite(baseThreshold) && baseThreshold > 0 ? Math.min(baseThreshold, 0.75) : 0.75 };
                 const hit = await sm.semanticRecallForTurn({
                   memDir: MEM_DIR,
                   text: String(args?.query || ""),
-                  cfg: scfg,
+                  cfg: manualCfg,
                   onError: (err) => { serr = String(err?.message || err); },
                 });
-                if (hit && hit.block) res = res.trimEnd() + "\n\n" + hit.block;
+                if (hit && hit.block) res = res.trimEnd() + "\n\n" + hit.block + "\n（手动检索：字面只算弱命中，这条是向量 top1，分数 " + Number(hit.score || 0).toFixed(3) + "，手动阈值 " + manualCfg.threshold + "）";
                 else if (serr) res = res.trimEnd() + "\n\n（向量补盲没跑成：" + serr + "）";
                 else res = res.trimEnd() + "\n\n（字面没有；语义向量也试了，没有过阈值的候选。）";
               }
@@ -15808,7 +15813,7 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；字面没找到且开语义召回时，会再补 1 条向量候选（只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
+        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；字面没找到、只有字面兜底、或只捞到已标废旧版时，若开语义召回，会再补 1 条向量候选（手动阈值最高 0.75；只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
