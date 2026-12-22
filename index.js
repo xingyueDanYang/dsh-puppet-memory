@@ -14384,7 +14384,7 @@ function apply(ctx) {
         try {
           if (String(args?.scope || "") === "context") return searchSocialContext(social, args || {});
           const lex = lexiconExpand(args?.query, lexiconSpeakerOf(String(exec?.agent?.session?.header?.id || "")));
-          const res = await Promise.resolve(searchMemory(lex.query, {
+          let res = await Promise.resolve(searchMemory(lex.query, {
             contextSession: String(exec?.agent?.session?.header?.id || ""),
             layer: args?.layer,
             layers: args?.layers,
@@ -14400,6 +14400,32 @@ function apply(ctx) {
             status: args?.status,
             kind: args?.kind,
           }));
+          // 2026-12-22：手动 memory_read 检索也补盲——字面一条都没找到、没有
+          // 时间/层/作废过滤、且 semanticRecall.enabled=true 时，才按向量在
+          // 148 条短记忆里取 top1 候选（阈值同配置）。只返回候选，不冒充字面命中。
+          const layerRaw = args?.layers?.length ? args.layers : args?.layer;
+          const allLayers = !layerRaw || layerRaw === "all" || (Array.isArray(layerRaw) && layerRaw.length === 1 && layerRaw[0] === "all");
+          if (typeof res === "string" && res.trim().startsWith("没有找到") && allLayers
+              && !args?.since && !args?.until && args?.includeVoided !== true) {
+            try {
+              const scfg = loadConfig()?.semanticRecall || {};
+              if (scfg.enabled === true) {
+                const sm = await import("./semantic-recall.js");
+                let serr = "";
+                const hit = await sm.semanticRecallForTurn({
+                  memDir: MEM_DIR,
+                  text: String(args?.query || ""),
+                  cfg: scfg,
+                  onError: (err) => { serr = String(err?.message || err); },
+                });
+                if (hit && hit.block) res = res.trimEnd() + "\n\n" + hit.block;
+                else if (serr) res = res.trimEnd() + "\n\n（向量补盲没跑成：" + serr + "）";
+                else res = res.trimEnd() + "\n\n（字面没有；语义向量也试了，没有过阈值的候选。）";
+              }
+            } catch (err) {
+              res = res.trimEnd() + "\n\n（向量补盲没跑成：" + (err?.message || err) + "）";
+            }
+          }
           return lex.hint && typeof res === "string" ? `${lex.hint}\n${res}` : res;
         } catch (err) {
           return `检索失败：${err?.message || err}`;
@@ -15782,7 +15808,7 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
+        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；字面没找到且开语义召回时，会再补 1 条向量候选（只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
