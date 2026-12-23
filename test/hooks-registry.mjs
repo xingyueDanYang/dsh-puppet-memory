@@ -5,7 +5,7 @@ import path from "node:path";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-hookreg-"));
 fs.mkdirSync(path.join(TMP, "deep"), { recursive: true });
-const { createHookRegistry, HOOK_KINDS } = await import(new URL("../hooks.js", import.meta.url).href);
+const { createHookRegistry, HOOK_KINDS } = await import(new URL("../lib/hooks.js", import.meta.url).href);
 const reg = createHookRegistry({ dir: TMP });
 let pass = 0; const fails = [];
 const ok = (n, c, e = "") => { if (c) pass += 1; else fails.push(n + (e ? `（${e}）` : "")); };

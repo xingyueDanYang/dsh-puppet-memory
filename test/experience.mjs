@@ -10,7 +10,7 @@ fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, 
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { writeMemory, searchMemory, locateMemory, buildRecallInjection } = mod;
-import { buildPaths } from "../layout.js";
+import { buildPaths } from "../lib/layout.js";
 const expFile = path.join(TMP, "deep", "experiences.jsonl");
 const rows = () => (fs.existsSync(expFile) ? fs.readFileSync(expFile, "utf8").trim().split("\n").filter(Boolean).map((l) => JSON.parse(l)) : []);
 

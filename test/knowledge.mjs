@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { addKnowledge, findKnowledge } from "../knowledge.js";
+import { addKnowledge, findKnowledge } from "../lib/knowledge.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 const mem = fs.mkdtempSync(path.join(os.tmpdir(), "kn-"));
 t("原名必须给", () => { assert.equal(addKnowledge(mem, { conclusion: "x" }).ok, false); });

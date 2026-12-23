@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { normalizePersonaHint, personaHintLine, personaHintDefaults } from "../persona-hint.js";
+import { normalizePersonaHint, personaHintLine, personaHintDefaults } from "../lib/persona-hint.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 
 console.log("默认与归一");

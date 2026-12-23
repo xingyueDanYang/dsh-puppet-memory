@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { stripCardSources, countCardSources } from "../cards.js";
+import { stripCardSources, countCardSources } from "../lib/cards.js";
 
 test("圆括号出处被剥掉，正文保留", () => {
   const t = "【对外】发出的东西记日志〔出处：丹阳 2026-12-09〕\n【范围】只改被要求的那一处";

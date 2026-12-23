@@ -10,7 +10,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createCloudBackup, defaultCloudDir } from "../cloudbackup.js";
+import { createCloudBackup, defaultCloudDir } from "../lib/cloudbackup.js";
 
 const home = os.homedir();
 const cfgPath = path.join(home, ".dsh", "memory", "config.json");

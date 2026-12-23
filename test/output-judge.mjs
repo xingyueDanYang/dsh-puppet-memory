@@ -8,7 +8,7 @@ process.env.DSH_MEMORY_DIR = TMP;
 fs.mkdirSync(path.join(TMP, "behavior"), { recursive: true });
 fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, inject: { maxChars: 1600, mode: "first-step" }, backup: { enabled: false } }), "utf8");
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const oj = await import(new URL("../output-judge.js", import.meta.url).href);
+const oj = await import(new URL("../lib/output-judge.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => { if (cond) pass += 1; else fails.push(name + (extra ? `（${extra}）` : "")); };
 const exp = mod.writeMemory({ layer: "experience", situation: "总结三十分钟以上的长视频时", judgment: "先核对原始字幕和时间点，别直接照着摘要下结论", basis: "测试：只读摘要漏过时间点", boundary: "短视频闲聊不适用", triggers: ["长视频总结"], state: "done", proof: "测试" });

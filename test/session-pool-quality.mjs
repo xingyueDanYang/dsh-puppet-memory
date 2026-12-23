@@ -1,7 +1,7 @@
 // 回归：49 条被人判死的候选，新规则必须一条都不再收（2026-11-20 S3 判据）
 import fs from 'node:fs'
 import path from 'node:path'
-import { classifySentence } from '../session-digest.js'
+import { classifySentence } from '../lib/session-digest.js'
 
 const HOME = process.env.USERPROFILE || process.env.HOME || ''
 const file = path.join(HOME, '.dsh', 'memory', 'deep', 'session-candidates.jsonl')

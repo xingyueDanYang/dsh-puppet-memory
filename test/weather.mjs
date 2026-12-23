@@ -6,7 +6,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-weather-"));
 process.env.DSH_MEMORY_DIR = TMP;
 for (const d of ["behavior", "deep", "state", "array"]) fs.mkdirSync(path.join(TMP, d), { recursive: true });
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const wm = await import(new URL("../weather.js", import.meta.url).href);
+const wm = await import(new URL("../lib/weather.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => (cond ? (pass += 1) : fails.push(name + (extra ? "（" + extra + "）" : "")));
 const cfg = { opening: { enabled: true }, weather: { enabled: true, name: "示例市", lat: 30.0, lon: 120.0, timeoutMs: 2000 } };

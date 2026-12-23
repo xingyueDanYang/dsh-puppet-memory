@@ -15,8 +15,8 @@ fs.writeFileSync(imgPath, "fake-png-bytes");
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { writeMemory, searchMemory, buildVisionTriggerText, loadConfig } = mod;
-const vt = await import(new URL("../vision-trigger.js", import.meta.url).href);
-const { lastUserText } = await import(new URL("../state.js", import.meta.url).href);
+const vt = await import(new URL("../lib/vision-trigger.js", import.meta.url).href);
+const { lastUserText } = await import(new URL("../lib/state.js", import.meta.url).href);
 
 let pass = 0;
 const fails = [];

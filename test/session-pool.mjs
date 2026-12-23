@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { appendCandidates, readPool, splitByLegacy } from "../session-pool.js";
+import { appendCandidates, readPool, splitByLegacy } from "../lib/session-pool.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 const tmp = path.join(os.tmpdir(), "pool2-" + Date.now() + ".jsonl");
 t("早于机制线的候选标 legacy", () => {

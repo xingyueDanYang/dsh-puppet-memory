@@ -8,7 +8,7 @@ for (const d of ["behavior", "behavior/archive", "deep", "state", "user", "memo"
   fs.mkdirSync(path.join(TMP, d), { recursive: true });
 }
 
-const { createSelfLayer, hashSelfEntry, normalizeSelfEntry, SELF_KINDS } = await import(new URL("../self-layer.js", import.meta.url).href);
+const { createSelfLayer, hashSelfEntry, normalizeSelfEntry, SELF_KINDS } = await import(new URL("../lib/self-layer.js", import.meta.url).href);
 
 let pass = 0;
 const fails = [];

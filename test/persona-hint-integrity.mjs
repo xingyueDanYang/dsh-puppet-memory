@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { personaHintLine } from "../persona-hint.js";
+import { personaHintLine } from "../lib/persona-hint.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 t("完整时只在首轮/25 轮给数字锚", () => {
   assert.equal(/^\d+\/\d+$/.test(personaHintLine({ mode: "on" }, 25, { integrity: "intact" })), true);

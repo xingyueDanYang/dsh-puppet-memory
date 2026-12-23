@@ -5,7 +5,7 @@ import os from "node:os";
 import path from "node:path";
 import { execFileSync } from "node:child_process";
 
-const { collectEntries, createCloudBackup, decryptBuffer, defaultCloudDir, encryptBuffer, listCloudPacks, pruneCloudPacks, verifyCloudBackup } = await import("../cloudbackup.js");
+const { collectEntries, createCloudBackup, decryptBuffer, defaultCloudDir, encryptBuffer, listCloudPacks, pruneCloudPacks, verifyCloudBackup } = await import("../lib/cloudbackup.js");
 
 let pass = 0;
 const fails = [];

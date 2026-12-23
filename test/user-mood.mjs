@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { moodTick, newMoodState, scoreMoodText, markMoodInjected, renderMoodLine, loadMoodLexicon, towardZero } from "../mood.js";
+import { moodTick, newMoodState, scoreMoodText, markMoodInjected, renderMoodLine, loadMoodLexicon, towardZero } from "../lib/mood.js";
 
 let pass = 0; const fails = [];
 const ok = (n, c, x = "") => { if (c) pass += 1; else fails.push(n + (x ? "（" + x + "）" : "")); };

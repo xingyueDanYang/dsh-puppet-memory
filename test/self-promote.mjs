@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { auditSelf, contradictory, coveredBy, similarity } from "../self-promote.js";
+import { auditSelf, contradictory, coveredBy, similarity } from "../lib/self-promote.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 t("被卡片覆盖能查出来", () => {
   const hit = coveredBy("被冷落先问一句再自己找台阶", ["情绪有先后：被冷落先问一句再自己找台阶"]);

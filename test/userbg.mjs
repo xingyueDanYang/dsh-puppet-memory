@@ -7,7 +7,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-userbg-"));
 fs.mkdirSync(path.join(TMP, "behavior"), { recursive: true });
 
 const { readUserBackground, renderUserBackgroundBlock, userBgPathOf, USER_BG_DISPLAY_MAX } = await import(
-  new URL("../userbg.js", import.meta.url).href
+  new URL("../lib/userbg.js", import.meta.url).href
 );
 
 let pass = 0;

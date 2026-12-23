@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { decayCheck, harvestCandidates } from "../self-promote.js";
+import { decayCheck, harvestCandidates } from "../lib/self-promote.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 t("能捞出教训句", () => {
   const got = harvestCandidates("这次错了。下次别信重启动作本身，先查加载的那份文件。别的都还好。");

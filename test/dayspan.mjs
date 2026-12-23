@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { parseDaySpans, eventGrams, hitGrams, buildDayBlock } from "../dayspan.js";
+import { parseDaySpans, eventGrams, hitGrams, buildDayBlock } from "../lib/dayspan.js";
 
 let pass = 0; const fails = [];
 const ok = (name, cond, extra = "") => { if (cond) pass += 1; else fails.push(name + (extra ? "（" + extra + "）" : "")); };

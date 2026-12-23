@@ -3,7 +3,7 @@ import http from 'node:http'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { judgePending, parseVerdicts, buildPrompt } from '../session-pool-judge.js'
+import { judgePending, parseVerdicts, buildPrompt } from '../lib/session-pool-judge.js'
 
 let pass = 0, fail = 0
 const ok = (name, cond) => { if (cond) pass++; else { fail++; console.log('  x ' + name) } }

@@ -29,17 +29,17 @@
 
 import { createHash, randomUUID } from "node:crypto";
 // v0.43（B-103）：时间词 → 日期窗口检索（「昨天/前几天」按天翻）
-import { parseDaySpans, buildDayBlock, effectiveDayStart, dayKey } from "./dayspan.js";
+import { parseDaySpans, buildDayBlock, effectiveDayStart, dayKey } from "./lib/dayspan.js";
 import fs from "node:fs";
 import { isIP } from "node:net";
 import os from "node:os";
 import path from "node:path";
 import zlib from "node:zlib";
-import { createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths } from "./social.js";
-import { lastAssistantTextId, lastUserText } from "./state.js";
-import { normalizePersonaHint, personaHintLine } from "./persona-hint.js";
+import { createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths } from "./lib/social.js";
+import { lastAssistantTextId, lastUserText } from "./lib/state.js";
+import { normalizePersonaHint, personaHintLine } from "./lib/persona-hint.js";
 // 2026-12-23：用户情绪值（反向情绪）——插件按词表猜用户的心情，模型只读。
-import { moodTick, renderMoodLine, markMoodInjected, MOOD_DEFAULTS } from "./mood.js";
+import { moodTick, renderMoodLine, markMoodInjected, MOOD_DEFAULTS } from "./lib/mood.js";
 // 2026-12-23：「看过的图片」并入木偶记忆，原独立插件（viewed-images）的 host 半边照搬过来
 import { apply as applyViewedImages } from "./viewed-images/index.js";
 
@@ -102,36 +102,36 @@ export function nextPhaseTurn(prev, userKey) {
     isNew,
   };
 }
-import { harvestTodo } from "./self-promote.js";
-import { pickCandidates } from "./session-digest.js";
-import { appendCandidates } from "./session-pool.js";
-import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./todos.js";
-import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lexicon.js";
-import { renderUserBackgroundBlock } from "./userbg.js";
-import { judgePending as judgePoolPending } from "./session-pool-judge.js";
-import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./weather.js";
-import { shouldExtract, buildExtractPrompt, parseExtracted } from "./relation-extract.js";
-import { loadCalendar, resolveAll } from "./when.js";
-import { judgePromiseDue } from "./promise-due.js";
-import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint, hasAgreementCue } from "./agreement-watch.js";
-import { judgeInbox as judgeAgreementInbox } from "./agreement-judge.js";
-import { readKnowledge, addKnowledge } from "./knowledge.js";
-import { createSessionMemory, isSpecialKey, normalizeSessionId, sessionMemoryPaths } from "./sessionmem.js";
-import { createLearn, coreLock, checkAbsurd } from "./learn.js";
-import { createConflictChecker, conflictDefaults } from "./conflict.js";
-import { createLorebook, loreDefaults } from "./lorebook.js";
-import { createHookRegistry, HOOK_KINDS } from "./hooks.js";
-import { buildPaths, layoutNameOf, toLogicalPath, toPhysicalPath } from "./layout.js";
-import { stripCardSources, countCardSources } from "./cards.js";
-import { createCircles, circleDefaults } from "./circle.js";
-import { bigramsOf, createCuePrompter, selfEchoOf, stripInjected, verdictOf, worthCueing } from "./cueprompt.js";
-import { createRules, formatRuleRow, parseRulesMarkdown, rulesDefaults } from "./rules.js";
-import { createGrants, formatGrantRow, grantOfEntry, grantsDefaults, grantsStats, GRANT_ACTIONS } from "./grants.js";
-import { createSelfLayer, SELF_KINDS, selfDefaults } from "./self-layer.js";
-import { createCloudBackup, defaultCloudDir, listCloudPacks, pruneCloudPacks, verifyCloudBackup } from "./cloudbackup.js";
-import { imageAttachmentsOfLastUser, normalizeVisionQuery, meaningfulCharCount, attachmentObjectPath, ocrImageWithWindows } from "./vision-trigger.js";
-import { applyTextEdits, judgeOutputStream, outputTextOfChunks } from "./output-judge.js";
-import { beijingDayOf, dialogueIdOf, dialogueHashOf, makeDialogueRecord } from "./dialogue.js";
+import { harvestTodo } from "./lib/self-promote.js";
+import { pickCandidates } from "./lib/session-digest.js";
+import { appendCandidates } from "./lib/session-pool.js";
+import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
+import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
+import { renderUserBackgroundBlock } from "./lib/userbg.js";
+import { judgePending as judgePoolPending } from "./lib/session-pool-judge.js";
+import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./lib/weather.js";
+import { shouldExtract, buildExtractPrompt, parseExtracted } from "./lib/relation-extract.js";
+import { loadCalendar, resolveAll } from "./lib/when.js";
+import { judgePromiseDue } from "./lib/promise-due.js";
+import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint, hasAgreementCue } from "./lib/agreement-watch.js";
+import { judgeInbox as judgeAgreementInbox } from "./lib/agreement-judge.js";
+import { readKnowledge, addKnowledge } from "./lib/knowledge.js";
+import { createSessionMemory, isSpecialKey, normalizeSessionId, sessionMemoryPaths } from "./lib/sessionmem.js";
+import { createLearn, coreLock, checkAbsurd } from "./lib/learn.js";
+import { createConflictChecker, conflictDefaults } from "./lib/conflict.js";
+import { createLorebook, loreDefaults } from "./lib/lorebook.js";
+import { createHookRegistry, HOOK_KINDS } from "./lib/hooks.js";
+import { buildPaths, layoutNameOf, toLogicalPath, toPhysicalPath } from "./lib/layout.js";
+import { stripCardSources, countCardSources } from "./lib/cards.js";
+import { createCircles, circleDefaults } from "./lib/circle.js";
+import { bigramsOf, createCuePrompter, selfEchoOf, stripInjected, verdictOf, worthCueing } from "./lib/cueprompt.js";
+import { createRules, formatRuleRow, parseRulesMarkdown, rulesDefaults } from "./lib/rules.js";
+import { createGrants, formatGrantRow, grantOfEntry, grantsDefaults, grantsStats, GRANT_ACTIONS } from "./lib/grants.js";
+import { createSelfLayer, SELF_KINDS, selfDefaults } from "./lib/self-layer.js";
+import { createCloudBackup, defaultCloudDir, listCloudPacks, pruneCloudPacks, verifyCloudBackup } from "./lib/cloudbackup.js";
+import { imageAttachmentsOfLastUser, normalizeVisionQuery, meaningfulCharCount, attachmentObjectPath, ocrImageWithWindows } from "./lib/vision-trigger.js";
+import { applyTextEdits, judgeOutputStream, outputTextOfChunks } from "./lib/output-judge.js";
+import { beijingDayOf, dialogueIdOf, dialogueHashOf, makeDialogueRecord } from "./lib/dialogue.js";
 
 const PLUGIN_NAME = "dsh-puppet-memory";
 const DISPLAY_NAME = "木偶记忆";

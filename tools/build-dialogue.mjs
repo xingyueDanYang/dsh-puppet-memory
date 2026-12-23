@@ -8,7 +8,7 @@ import path from "node:path";
 import os from "node:os";
 import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
-import { beijingDayOf, makeDialogueRecord } from "../dialogue.js";
+import { beijingDayOf, makeDialogueRecord } from "../lib/dialogue.js";
 
 const MEM = process.env.DSH_MEMORY_DIR || path.join(os.homedir(), ".dsh", "memory");
 const DIARY_DIR = path.join(MEM, "behavior", "diary");

@@ -3,7 +3,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const { buildPaths, toLogicalPath, toPhysicalPath, layoutNameOf, LAYOUTS } = await import(new URL("../layout.js", import.meta.url).href);
+const { buildPaths, toLogicalPath, toPhysicalPath, layoutNameOf, LAYOUTS } = await import(new URL("../lib/layout.js", import.meta.url).href);
 const MEM = path.join(os.tmpdir(), "dsh-mem-layout");
 let pass = 0; const fails = [];
 const ok = (n, c, e = "") => { if (c) pass += 1; else fails.push(n + (e ? `（${e}）` : "")); };

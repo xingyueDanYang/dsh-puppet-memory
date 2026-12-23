@@ -11,7 +11,7 @@ for (const d of ["behavior", "behavior/diary", "deep", "deep/workbook", "array",
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { phaseOf, nextPhaseTurn } = mod;
-const { personaHintDefaults } = await import(new URL("../persona-hint.js", import.meta.url).href);
+const { personaHintDefaults } = await import(new URL("../lib/persona-hint.js", import.meta.url).href);
 
 let pass = 0;
 const fails = [];

@@ -5,7 +5,7 @@ import path from "node:path";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-lorevoid-"));
 fs.mkdirSync(path.join(TMP, "deep"), { recursive: true });
-const { createLorebook } = await import(new URL("../lorebook.js", import.meta.url).href);
+const { createLorebook } = await import(new URL("../lib/lorebook.js", import.meta.url).href);
 const lb = createLorebook({ dir: TMP });
 let pass = 0; const fails = [];
 const ok = (n, c, e = "") => { if (c) pass += 1; else fails.push(n + (e ? `（${e}）` : "")); };

@@ -5,7 +5,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 
-const { segment, termsOf, weakBigramsOf, matchScore, sharedTerms, wordCount, isStopword } = await import("../words.js");
+const { segment, termsOf, weakBigramsOf, matchScore, sharedTerms, wordCount, isStopword } = await import("../lib/words.js");
 
 let pass = 0;
 const fails = [];

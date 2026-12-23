@@ -6,7 +6,7 @@ import path from "node:path";
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-lore-locked-"));
 fs.mkdirSync(path.join(TMP, "deep"), { recursive: true });
 
-const { createLorebook, loreDefaults } = await import(new URL("../lorebook.js", import.meta.url).href);
+const { createLorebook, loreDefaults } = await import(new URL("../lib/lorebook.js", import.meta.url).href);
 const lb = createLorebook({ dir: TMP });
 
 let pass = 0;

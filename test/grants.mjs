@@ -31,7 +31,7 @@ writeFile("behavior/diary/2026-11.jsonl", JSON.stringify({ hash: "fff66666ffffff
 writeFile("behavior/user.jsonl", JSON.stringify({ hash: "99977777", kind: "user", text: "用户档案", ts: "2026-11-01T03:00:00.000Z" }) + "\n");
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const direct = await import(new URL("../grants.js", import.meta.url).href);
+const direct = await import(new URL("../lib/grants.js", import.meta.url).href);
 const { grantOfEntry, buildGrants, grantsStats, createGrants, sourceStrength, GRANT_ACTIONS, formatGrantRow } = direct;
 
 let pass = 0;

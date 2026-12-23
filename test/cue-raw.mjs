@@ -14,7 +14,7 @@ fs.writeFileSync(path.join(diary, "2026-11.jsonl"), j([
   { kind: "turn", ts: "2026-11-25T10:00:00+08:00", hash: "h3aaaaaaaa", user: long, assistant: "这次 scan 只花了 5ms。" },
   { kind: "turn", ts: "2026-11-26T10:00:00+08:00", hash: "h4aaaaaaaa", user: "https://www.bilibili.com/video/BV1xx411c7mD?spm_id_from=333", assistant: "看了。" },
 ]));
-const mod = await import(new URL("../cueprompt.js", import.meta.url).href);
+const mod = await import(new URL("../lib/cueprompt.js", import.meta.url).href);
 const { zhOnly, zhGrams, zhContain, createCuePrompter } = mod;
 let pass = 0; const fails = [];
 const ok = (n, c, e = "") => { if (c) pass += 1; else fails.push(n + (e ? `（${e}）` : "")); };

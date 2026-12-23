@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { pickCandidates } from "../session-digest.js";
+import { pickCandidates } from "../lib/session-digest.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 t("含「以后/别再」的句子能被筛出", () => {
   const got = pickCandidates([{ role: "user", text: "以后发文前先查一遍 issue，别再漏了" }]);

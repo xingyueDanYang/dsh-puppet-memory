@@ -1,5 +1,5 @@
 import fs from "node:fs";
-import { loadCalendar, resolveWhen, resolveAll } from "../when.js";
+import { loadCalendar, resolveWhen, resolveAll } from "../lib/when.js";
 
 const table = loadCalendar(new URL("../calendar-table.json", import.meta.url));
 const now = new Date(2026, 10, 23, 18, 55).getTime(); // 2026-11-23 周一

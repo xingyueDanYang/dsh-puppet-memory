@@ -1,5 +1,5 @@
 // 活日记小模型整理：判约定 / 荒诞（2026-11-20 丹阳：「有小模型用小模型处理，没有才是你」）
-import { buildPrompt, parseVerdicts, judgeInbox } from '../agreement-judge.js'
+import { buildPrompt, parseVerdicts, judgeInbox } from '../lib/agreement-judge.js'
 
 let pass = 0, fail = 0
 const ok = (n, c) => { if (c) pass++; else { fail++; console.log('  x ' + n) } }

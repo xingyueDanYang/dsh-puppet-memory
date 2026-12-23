@@ -14,7 +14,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import readline from "node:readline/promises";
 import { execFileSync } from "node:child_process";
-import { decryptBuffer } from "../cloudbackup.js";
+import { decryptBuffer } from "../lib/cloudbackup.js";
 
 function usage(code = 1) {
   console.log('用法: node tools/cloud-restore.mjs <包.tar.pmb> [--to <目录>] [--password <密码>]');

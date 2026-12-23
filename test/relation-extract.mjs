@@ -1,4 +1,4 @@
-import { shouldExtract, buildExtractPrompt, parseExtracted } from "../relation-extract.js";
+import { shouldExtract, buildExtractPrompt, parseExtracted } from "../lib/relation-extract.js";
 
 let pass = 0, fail = 0;
 const eq = (name, got, want) => {

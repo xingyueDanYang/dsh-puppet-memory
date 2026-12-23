@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { harvestTodo } from "../self-promote.js";
+import { harvestTodo } from "../lib/self-promote.js";
 let n = 0; const t = (name, fn) => { fn(); n += 1; console.log("  ✓ " + name); };
 t("能捞出用户说的待办", () => {
   const got = harvestTodo("先这样。待办：GitHub 令牌 11-22 到期，记得换。");

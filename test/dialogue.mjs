@@ -9,7 +9,7 @@ fs.mkdirSync(path.join(TMP, "behavior", "diary"), { recursive: true });
 fs.mkdirSync(path.join(TMP, "deep"), { recursive: true });
 fs.writeFileSync(path.join(TMP, "config.json"), JSON.stringify({ enabled: true, diary: { fullText: true, maxChars: 200000 }, backup: { enabled: false } }), "utf8");
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const dlg = await import(new URL("../dialogue.js", import.meta.url).href);
+const dlg = await import(new URL("../lib/dialogue.js", import.meta.url).href);
 let pass = 0; const fails = [];
 const ok = (n, c, e = "") => { if (c) pass += 1; else fails.push(n + (e ? "（" + e + "）" : "")); };
 

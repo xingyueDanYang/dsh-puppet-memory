@@ -7,7 +7,7 @@ const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-todos-"));
 fs.mkdirSync(path.join(TMP, "behavior"), { recursive: true });
 
 const { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock, todoPathOf } = await import(
-  new URL("../todos.js", import.meta.url).href
+  new URL("../lib/todos.js", import.meta.url).href
 );
 
 let pass = 0;

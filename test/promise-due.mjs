@@ -1,4 +1,4 @@
-import { judgePromiseDue } from "../promise-due.js";
+import { judgePromiseDue } from "../lib/promise-due.js";
 
 const now = new Date(2026, 10, 15, 9, 0).getTime(); // 2026-11-15 周日
 let pass = 0, fail = 0;

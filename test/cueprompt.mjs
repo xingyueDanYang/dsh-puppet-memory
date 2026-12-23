@@ -2,7 +2,7 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { createCuePrompter, bigramsOf, selfEchoOf, stripInjected, verdictOf, worthCueing } from "../cueprompt.js";
+import { createCuePrompter, bigramsOf, selfEchoOf, stripInjected, verdictOf, worthCueing } from "../lib/cueprompt.js";
 
 const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-cueprompt-"));
 fs.mkdirSync(path.join(TMP, "deep"), { recursive: true });

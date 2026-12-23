@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { foldText, expandVariants, expandQueryText, parseLexiconLines, mergeGroups, SEED_GROUPS } from "../lexicon.js";
+import { foldText, expandVariants, expandQueryText, parseLexiconLines, mergeGroups, SEED_GROUPS } from "../lib/lexicon.js";
 
 let n = 0;
 const ok = (name, cond, extra = "") => { n++; if (!cond) { console.error("✗ " + name, extra); process.exitCode = 1; } else console.log("✓ " + name); };

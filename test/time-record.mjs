@@ -1,4 +1,4 @@
-import { parseExtracted } from "../relation-extract.js";
+import { parseExtracted } from "../lib/relation-extract.js";
 const rows = parseExtracted(JSON.stringify([
   { sub: "霜霜", attr: "借钱", state: "120元，月底前还", at: "2026-11-30", timeKind: "到期", certainty: "转述", source: "用户" },
   { sub: "高姐", attr: "生日", state: "十二号", at: "2026-12-12", timeKind: "发生" },

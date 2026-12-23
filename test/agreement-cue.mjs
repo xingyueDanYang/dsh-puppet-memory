@@ -1,5 +1,5 @@
 // 2026-12-08：活日记入口闸（丹阳：「这个的判定范围有些宽了」）
-import { hasAgreementCue } from "../agreement-watch.js";
+import { hasAgreementCue } from "../lib/agreement-watch.js";
 
 let pass = 0;
 const fails = [];

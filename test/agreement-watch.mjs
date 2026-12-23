@@ -2,8 +2,8 @@
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { createLorebook } from '../lorebook.js'
-import { extractAgreements, keywordsOf, scanTurn, summarize, promote, hitsKnown, collectNonWork, renderInbox, classifyTurn, dangerHint, absurdHint, parseWhen } from '../agreement-watch.js'
+import { createLorebook } from '../lib/lorebook.js'
+import { extractAgreements, keywordsOf, scanTurn, summarize, promote, hitsKnown, collectNonWork, renderInbox, classifyTurn, dangerHint, absurdHint, parseWhen } from '../lib/agreement-watch.js'
 
 let pass = 0, fail = 0
 const ok = (n, c) => { if (c) pass++; else { fail++; console.log('  x ' + n) } }

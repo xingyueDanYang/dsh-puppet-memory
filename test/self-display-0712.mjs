@@ -35,7 +35,7 @@ try {
   ok("全文段仍不注入", !second.includes("不该进注入的全文"));
 
   // 0.71.4：只改 self 的 experience、其它注入内容不变时，digest 也要变，不能「内容未变」挡回去。
-  const { createSelfLayer } = await import(new URL("../self-layer.js", import.meta.url).href);
+  const { createSelfLayer } = await import(new URL("../lib/self-layer.js", import.meta.url).href);
   const sl = createSelfLayer({ memDir: TMP });
   sl.write({ kind: "habit", text: "只改习惯也能被看见", importance: 3 });
   const third = await run("第三轮普通消息");

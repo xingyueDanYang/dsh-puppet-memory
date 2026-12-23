@@ -18,7 +18,12 @@ if (!fs.existsSync(repo) || !fs.existsSync(prof)) {
   process.exit(2)
 }
 const md5 = (p) => crypto.createHash("md5").update(fs.readFileSync(p)).digest("hex")
-const listJs = (d) => fs.readdirSync(d).filter((f) => f.endsWith(".js") && fs.statSync(path.join(d, f)).isFile()).sort()
+const listJs = (d) => {
+  const top = fs.readdirSync(d).filter((f) => f.endsWith(".js") && fs.statSync(path.join(d, f)).isFile())
+  const libDir = path.join(d, "lib")
+  const lib = fs.existsSync(libDir) ? fs.readdirSync(libDir).filter((f) => f.endsWith(".js") && fs.statSync(path.join(libDir, f)).isFile()).map((f) => "lib/" + f) : []
+  return [...top, ...lib].sort()
+}
 
 const repoFiles = new Set(listJs(repo))
 const profFiles = new Set(listJs(prof))
@@ -55,7 +60,9 @@ if (!APPLY) {
   process.exit(need ? 1 : 0)
 }
 for (const f of [...onlyRepo, ...changed.map((c) => c.f)]) {
-  fs.copyFileSync(path.join(repo, f), path.join(prof, f))
+  const dest = path.join(prof, f)
+  fs.mkdirSync(path.dirname(dest), { recursive: true })
+  fs.copyFileSync(path.join(repo, f), dest)
   console.log("  ✓ 已拷 " + f)
 }
 console.log("\n同步完成。**要重启 DSH 才生效**（插件是启动时加载的）。")
