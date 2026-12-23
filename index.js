@@ -14517,7 +14517,7 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "写长期记忆。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法），有看图条件就写 visual（≤120 字）；先候选，验证过才 maturity=confirmed。",
+        "【手动·写记忆】写长期记忆（layer 必填）。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法）；有看图条件就写 visual（≤120 字）；先 candidate，验证过才 confirmed。",
       parameters: {
         type: "object",
         properties: {
@@ -14664,7 +14664,7 @@ function apply(ctx) {
 
       name: "memory_rules",
       description:
-        "规则册只读视图（源 deep/workbook/10-规则册.md，派生索引 deep/rules.jsonl 自动重建，只读）：list（默认）/ get 按编号看全文（如 R-12）/ search 按关键词查。〔绑定：xxx〕规则仅对应工具启用时出现，all=true 看全部。",
+        "【手动查·索引自动】规则册只读视图（源 deep/workbook/10-规则册.md；派生 deep/rules.jsonl 随读自动重建）：list（默认）/ get 按编号看全文（如 R-12）/ search 按关键词查。带〔绑定：xxx〕的规则仅对应工具启用时出现；all=true 看全部。",
       parameters: {
         type: "object",
         properties: {
@@ -14746,7 +14746,7 @@ function apply(ctx) {
 
       name: "memory_grants",
       description:
-        "记忆条目授权索引（只读，deep/grants.jsonl）：read/inject/cite/share 四项判据。出处强（hash/本地资产）/ 弱（外链，仅转述）/ 无（听说或无出处，不可引用）；share 只认强出处+原文照抄，config.writeGuard.requireStrongForShare 可放宽。list/check/stats/shadow；shadow 无写入点、恒为 0，不代表无误伤。",
+        "【手动查】授权索引（只读，deep/grants.jsonl）：按出处算 read / inject / cite / share 四项判定。出处强（hash/本地资产）/ 弱（外链，仅转述）/ 无（听说或无出处，不可引用）；share 只认强出处+原文照抄（config.writeGuard.requireStrongForShare 可放宽）。list（默认）/ check / stats / shadow；shadow 无写入点、恒为 0，不代表无误伤。",
       parameters: {
         type: "object",
         properties: {
@@ -14828,7 +14828,7 @@ function apply(ctx) {
 
       name: "memory_self",
       description:
-        "自我层：记我主动记住的 style/habit/fact/lesson，独立 3000 字预算，不占核心卡；只有 kind=experience 的经历进显示，其它条目照旧存但不显示。带镜像+指纹，每几段话自动核对（config.self.audit.everyN/fixPerTurn）。write / list（默认）/ audit 只查不补 / repair 从镜像按 id 修回 / void 标废 / stats。",
+        "【手动写·审计自动】自我层：记我主动记住的 style/habit/fact/lesson；另有 experience 经历。独立 3000 字预算，不占核心卡；只有 kind=experience 进「我的经历」显示。带镜像+指纹，每几段话自动核对（config.self.audit.everyN/fixPerTurn）。write / list（默认）/ audit 只查不补 / repair 从镜像按 id 修回 / void 标废 / stats。",
 
       parameters: {
         type: "object",
@@ -14909,7 +14909,7 @@ function apply(ctx) {
 
       name: "memory_todo",
       description:
-        "待办区：首轮注入必现，每条带 hash。add 记一条（text 必填）/ list（默认）未完成 / done 划掉 / drop 放弃（reason）；别写进核心卡或自我层。",
+        "【手动·首轮自动注入】待办区：有未完成的待办首轮自动注入，每条带 hash。add 记一条（text 必填）/ list（默认，只列未完成）/ done 划掉 / drop 放弃（reason）；别写进核心卡或自我层。",
       parameters: {
         type: "object",
         properties: {
@@ -14951,7 +14951,7 @@ function apply(ctx) {
 
       name: "memory_opening",
       description:
-        "开幕表：特殊日子/一次性提醒，每天首次打开 DSH 读一次（非每轮注入），写入项也进 deep 层检索。list（默认）/ add 用 inDays 或 date（到期提示一次后删），每年用 repeat=yearly 或 lunar（如 09-16）/ remove 按 hash 或 label 删。",
+        "【手动写·到期自动提醒】开幕表：特殊日子/一次性提醒——每天第一次打开 DSH 自动读一次（非每轮注入），到期也会提醒；写入项也进 deep 层检索。list（默认）/ add（inDays 或 date，到期提示一次后删；每年用 repeat=yearly 或 lunar 如 09-16）/ remove 按 hash 或 label 删。",
       parameters: {
         type: "object",
         properties: {
@@ -15145,11 +15145,11 @@ function apply(ctx) {
     register({
       name: "memory_core",
       description:
-        "核心记忆三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）。注入：首轮+每 100 轮（压缩后相位归零），改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
+        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["get", "set", "append", "clear", "reset"] },
+          action: { type: "string", enum: ["get", "set", "append", "clear", "reset"], description: "默认 get。get 读卡；set/append/clear 改卡；reset 只归零本会话注入相位" },
           target: { type: "string", enum: ["core", "rules", "state"], description: "core 我是谁 / rules 怎么办事 / state 主线进度待办" },
           text: { type: "string", description: "set 全文覆盖 / append 追加一行 / reset 仅本会话临时约束" },
           owner: { type: "boolean", description: "append：标成主人行（受保护）" },
@@ -15260,7 +15260,7 @@ function apply(ctx) {
     register({
       name: "memory_learn",
       description:
-        "学习层（不进核心卡）：habit-add 习惯（forbid/require 需 pattern 正则，note 只记录），每轮核对，连对 8 轮毕业、反弹复活；habit-list/habit-track/habit-stats/habit-remove（删除归档不丢）；feedback kind=helpful/harmful 给常言加减分，3 次负反馈停用。",
+        "【手动管·每轮自动核对】学习层（不进核心卡）：habit-add 习惯（forbid/require 需 pattern 正则，note 只记录），每轮自动核对，连对 8 轮毕业、反弹复活；habit-list / habit-track / habit-stats / habit-remove（删除归档不丢）；feedback kind=helpful/harmful 给常言加减分，3 次负反馈停用。",
       parameters: {
         type: "object",
         properties: {
@@ -15332,11 +15332,11 @@ function apply(ctx) {
     register({
       name: "memory_lorebook",
       description:
-        "约定书签：跨会话约定/口径/禁令挂关键词，命中才注入；不是规则册（R 编号才是规则源），不放背景设定。一条=一个事件，同事件只存一条；换 state 用 update。add/update/remove/list/check；locked=true 不占 30 条上限；注入正文限 200 字，超了标原字数提示用 list 看全文，长文另存笔记。",
+        "【手动写·命中自动注入】约定书签：跨会话约定/口径/禁令挂关键词，关键词命中才注入（不是规则册；规则看 memory_rules）；不放背景设定。一条=一个事件，同事件只存一条；换 state 用 update。add/update/remove/list/check；locked=true 不占 30 条上限；注入正文限 200 字，超了标原字数提示用 list 看全文，长文另存笔记。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["add", "update", "remove", "list", "check"] },
+          action: { type: "string", enum: ["add", "update", "remove", "list", "check"], description: "默认 list；add 新增 / update 改 / remove 删 / list 列 / check 试命中" },
           id: { type: "string", description: "update/remove：条目 id（前缀即可）" },
           name: { type: "string", description: "add 必填：事件名" },
           keywords: { type: "string", description: "触发关键词，逗号/顿号分隔；always=true 可省" },
@@ -15404,7 +15404,7 @@ function apply(ctx) {
     register({
       name: "memory_hook",
       description:
-        "钩子注册表：link 两边 / file 改动文件 / procedure 步骤序列；每条=≥2 锚点（回合门牌/条目 hash/文件路径/命令）+ 是什么 + 为什么。编号 H1/H2 永久，append-only，作废用 void（留理由）。默认关（config.hookRegistry.enabled），关着只读不写。",
+        "【手动】钩子注册表（config.hookRegistry.enabled 默认关，关着只读不写）：link 两边 / file 改动文件 / procedure 步骤序列；每条=≥2 锚点（回合门牌/条目 hash/文件路径/命令）+ 是什么 + 为什么。编号 H1/H2 永久，append-only，作废用 void（留理由）。schema 看字段 / kinds 看种类 / list / read / add / void / rebuild。",
       parameters: {
         type: "object",
         properties: {
@@ -15536,7 +15536,7 @@ function apply(ctx) {
     register({
       name: "memory_forget",
       description:
-        "管理当前会话记忆片段（turn 日记/自动摘要）：list（默认）片段与屏蔽表 / suppress 屏蔽（hashes 或 core/state/social/persona）/ unsuppress 解除（省略=全部）/ delete 真删一条并归档 behavior/archive（可找回；笔记也可真删）/ overview 状态 / memo-clear 清空便签 / void、unvoid 标废/恢复。屏蔽只影响注入；delete 破坏性：先说明删哪条、为什么并确认后再动。",
+        "【手动】管理当前会话记忆片段（turn 日记/自动摘要）：list（默认）片段与屏蔽表 / suppress 屏蔽（hashes 或 core/state/social/persona）/ unsuppress 解除（省略=全部）/ delete 真删一条并归档 behavior/archive（可找回；笔记也可真删）/ overview 状态 / memo-clear 清空便签 / void、unvoid 标废/恢复。屏蔽只影响注入；delete 破坏性：先说明删哪条、为什么并确认后再动。",
       parameters: {
         type: "object",
         properties: {
@@ -15837,7 +15837,7 @@ function apply(ctx) {
 
       name: "memory_admin",
       description:
-        "记忆运维。status（默认）规模/开关/最近备份；doctor 自检；enable/disable 开关记忆（scope 默认 session）；summary 开关自动摘要；summarize 立刻摘要本会话未摘要回合（写日记层，仅检索可见）；inject 切注入频率；recall 看/改「顺手取回」（下轮生效）；text 统计字数或重复文本（见参数）。同内容块每会话只发一次（核心卡、人设、书签、复位等白名单除外）。",
+        "【手动】记忆运维：status（默认）规模/开关/最近备份；doctor 环境自检；enable/disable 开关记忆（scope 默认 session）；summary 开关自动摘要；summarize 立刻摘要本会话未摘要回合（写日记层，仅检索可见）；inject 切注入频率；recall 看/改「顺手取回」（下轮生效）；text 统计字数或重复文本（见参数）。自动跑的（注入/日记/自动摘要/引导/备份等，见手册「自动功能」）不用调本工具。",
       parameters: {
         type: "object",
         properties: {
@@ -15880,7 +15880,7 @@ function apply(ctx) {
 
       name: "memory_facts",
       description:
-        "从自动摘要提炼稳定事实候选，默认只提案不写记忆。list（默认）待确认 / extract 立刻提炼（写 deep/fact-candidates.jsonl）/ accept 写入对应记忆层（唯一写 user/relation/saying 的入口，需人明确调用）/ reject 拒绝；id = fc-xxxx。",
+        "【手动·规则扫描已自动】事实候选：每轮用户原话的规则扫描已自动写候选（deep/fact-candidates.jsonl）；这里只是处理。list（默认）待确认 / extract 调一次模型从自动摘要提炼候选（仍只写候选）/ accept 写入对应记忆层（唯一写 user/relation/saying 的入口，需人明确调用）/ reject 拒绝；id=fc-xxxx。",
       parameters: {
         type: "object",
         properties: {
@@ -15931,7 +15931,7 @@ function apply(ctx) {
 
       name: "memory_backup",
       description:
-        "备份/导出/归档：local 本机快照（默认）/ export 导出档案 / archive 归档会话原文 / cloud 加密云包（须同时给 mode=cloud）。含深层/阵列/行为/资产/配置与已归档原始会话；自动备份每天最多一次、留 30 天，手动不限；config.backup.work 开启时手动备份带 work-<时间>/（不进记忆库/检索/每日轮转，保留 keepArchives 份；work=true 强制）。cloud 用 AES-256-GCM，默认输出本机路径；密码只走参数或 DSH_MEMORY_BACKUP_PASS（不落配置/脚本/文档/记忆）；恢复先解到独立目录、核对 sha256 再覆盖，不要直接解到原位。",
+        "【手动·每日自动备份已开】备份/导出/归档：local 本机快照（默认）/ export 导出档案 / archive 归档会话原文 / cloud 加密云包（须同时给 mode=cloud）。含深层/阵列/行为/资产/配置与已归档原始会话；自动备份每天最多一次、留 30 天，手动不限；config.backup.work 开启时手动备份带 work-<时间>/（不进记忆库/检索/每日轮转，保留 keepArchives 份；work=true 强制）。cloud 用 AES-256-GCM，默认输出本机路径；密码只走参数或 DSH_MEMORY_BACKUP_PASS（不落配置/脚本/文档/记忆）；恢复先解到独立目录、核对 sha256 再覆盖，不要直接解到原位。",
       parameters: {
         type: "object",
         properties: {
@@ -15971,7 +15971,7 @@ function apply(ctx) {
 
       name: "memory_image",
       description:
-        "管理记忆资产（图片/音频）：list（默认）列文件名/大小/哈希（音频含分类/时长/转写摘要、出处；可按 kind 筛）/ meta 详情 / index 重建 assets/音频索引.md / rename 改名（同步引用与出处）/ source-add/list/find/stats 记出处。音频分类四值：dialog/monolog/music/ambient（环境，含原 mixed）。",
+        "【手动】管理记忆资产（图片/音频）：list（默认）列文件名/大小/哈希（音频含分类/时长/转写摘要、出处；可按 kind 筛）/ meta 详情 / index 重建 assets/音频索引.md / rename 改名（同步引用与出处）/ source-add/list/find/stats 记出处。音频分类四值：dialog/monolog/music/ambient（环境，含原 mixed）。图片页（看过的图片）自动列资产，不用调这里。",
       parameters: {
         type: "object",
         properties: {
@@ -16036,7 +16036,7 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；search 还可带 contentType / subtype / direction：先用 deep/timeline.jsonl 的标签条目缩圈，只查已标对话原文，没命中回退普通检索（标签是预筛不是门槛）；字面没找到、只有字面兜底、或只捞到已标废旧版时，若开语义召回，会再补 1 条向量候选（手动阈值最高 0.75；只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
+        "【手动】读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；search 还可带 contentType / subtype / direction：先用 deep/timeline.jsonl 的标签条目缩圈，只查已标对话原文，没命中回退普通检索（标签是预筛不是门槛）；字面没找到、只有字面兜底、或只捞到已标废旧版时，若开语义召回，会再补 1 条向量候选（手动阈值最高 0.75；只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
@@ -16074,7 +16074,7 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_handoff",
       description:
-        "工作台移交：把做不完的事交给下一张桌子。send 留结构化交接（summary 可省；可带 next_steps/blockers/files/target，target 默认 any）/ pull 取走一条并标 taken，不会重复取 / list（默认）全部（可筛 status=open/taken）。",
+        "【手动·open 纸条自动注入】工作台移交：把做不完的事交给下一张桌子。send 留结构化交接（summary 可省；可带 next_steps/blockers/files/target，target 默认 any）/ pull 取走一条并标 taken，不会重复取 / list（默认）全部（可筛 status=open/taken）。",
       parameters: {
         type: "object",
         properties: {
@@ -16107,7 +16107,7 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_guide",
       description:
-        "引导索引：rebuild（默认）重建「线索→条目」映射（标签/cue/时间邻近/替代链，保留溢出转存条目）/ stats 概况与孤立节点 / links 查关联/被引用/替代链 / tags 冷门标签卡；cue-* 取词器/提词器动作。",
+        "【自动为主】引导索引：turn-stopping 每 10 分钟自动 rebuild 一次（标签/cue/时间邻近/替代链），平时不用调。查看才用：stats 概况与孤立节点 / links 查关联/被引用/替代链 / tags 冷门标签卡；rebuild 只用来立刻重建；cue-* 取词器/提词器动作。",
       parameters: {
         type: "object",
         properties: {

@@ -1,0 +1,24 @@
+// 2026-12-23：工具说明按「手动 / 自动」整理后，保证 19 个 memory_* 都带标签、参数说明不漏。
+import fs from "node:fs"; import os from "node:os"; import path from "node:path";
+process.env.MEMORY_TOOLSET = "full";
+const TMP = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-mood-tools-"));
+process.env.DSH_MEMORY_DIR = TMP;
+for (const d of ["behavior","behavior/diary","deep","deep/workbook","array","state"]) fs.mkdirSync(path.join(TMP,d),{recursive:true});
+fs.writeFileSync(path.join(TMP,"config.json"), JSON.stringify({enabled:true, backup:{enabled:false}}));
+const mod = await import(new URL("../index.js", import.meta.url).href);
+const tools=[]; const ctx={ on(){return ()=>{};}, tools:{ register(d){tools.push(d);} }, effect(fn){try{fn()}catch{}}, get:()=>null, inject(){} };
+mod.apply(ctx);
+let pass=0; const fails=[]; const ok=(n,c,x="")=>{ if(c) pass++; else fails.push(n+(x?"（"+x+"）":"")); };
+ok("19 个工具", tools.length===19, String(tools.length));
+const unlabeled = tools.filter(t=>!/^【(手动|自动)/.test(String(t.description||""))).map(t=>t.name);
+ok("每个工具开头都有【手动】或【自动】标签", unlabeled.length===0, unlabeled.join("、"));
+const noDescParam = []; for (const t of tools) for (const [k,v] of Object.entries(t.parameters?.properties||{})) if (!String(v?.description||"").trim()) noDescParam.push(t.name+"."+k);
+ok("每个参数都有说明", noDescParam.length===0, noDescParam.join("、"));
+const total = tools.reduce((n,t)=>n+t.description.length+Object.values(t.parameters?.properties||{}).reduce((a,v)=>a+String(v?.description||"").length,0),0);
+ok("说明总字数 12k 以内", total < 12000, String(total));
+const guide = tools.find(t=>t.name==="memory_guide");
+ok("guide 标【自动为主】并说 rebuild 自动", /^【自动为主】/.test(guide?.description||"") && guide.description.includes("自动 rebuild"));
+const backup = tools.find(t=>t.name==="memory_backup");
+ok("backup 标手动并说每日自动备份已开", /^【手动/.test(backup?.description||"") && backup.description.includes("每日自动备份已开"));
+console.log(fails.length ? "❌ tool-desc-labels：" + pass + " 过，" + fails.length + " 失败\n   - " + fails.join("\n   - ") : "✅ tool-desc-labels：" + pass + " 项全过");
+if (fails.length) process.exit(1);

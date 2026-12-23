@@ -1146,7 +1146,7 @@ export function registerSocialTools(register, output, social, extra = {}) {
   register({
     name: "memory_social",
     description:
-      "社交记忆总入口，kind 必填：person=多人记忆（identity-* 身份归一，合并绝不自动）/ group=群档案与分区（visibility-* 可见性，visible 筛分区）/ circle=圈子印象。action 默认 list（动作见 action 参数）；旧工具名不再注册，people 名片进关系层。",
+      "【手动】社交记忆总入口，kind 必填：person=多人记忆（identity-* 身份归一，合并绝不自动）/ group=群档案与分区（visibility-* 可见性，visible 筛分区）/ circle=圈子印象。action 默认 list（动作见 action 参数）；旧工具名不再注册，people 名片进关系层。",
     parameters: {
       type: "object",
       properties: {
