@@ -86,7 +86,13 @@
     "docs/手册.md",
     "docs/维护与抢修.md",
     "docs/验收台账.md",
-    "docs/README.md"
+    "docs/README.md",
+    "viewed-images/index.js",
+    "viewed-images/lib/viewed-images.js",
+    "viewed-images/lib/image-pool.js",
+    "viewed-images/lib/memory-provenance.js",
+    "viewed-images/lib/provenance-api.js",
+    "docs/看过的图片.md"
   ],
   "dsh": {
     "bundle": {
@@ -96,9 +102,15 @@
       "inject": [
         "@deepseek-ai/dsh-client-runtime",
         "@deepseek-ai/dsh-client-connection",
-        "@deepseek-ai/dsh-client-ui-settings"
+        "@deepseek-ai/dsh-client-ui-settings",
+        "@deepseek-ai/dsh-api-session-controller",
+        "@deepseek-ai/dsh-client-locale",
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-ui-renderer",
+        "@deepseek-ai/dsh-client-ui-session"
       ],
-      "platform": "web"
+      "platform": "web",
+      "immediately": true
     }
   },
   "engines": {

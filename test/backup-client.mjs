@@ -114,7 +114,7 @@ check("entry.factory 是函数", typeof entry.factory === "function");
 const module = entry.factory ? entry.factory((n) => sandbox.require(n)) : null;
 check("factory 返回 exports", !!module);
 check("exports.apply 是函数", typeof module?.apply === "function");
-check("exports.inject = ['slots']", JSON.stringify(module?.inject) === JSON.stringify(["slots"]), JSON.stringify(module?.inject));
+check("exports.inject = ['slots', 'locale', 'uiConversation']", JSON.stringify(module?.inject) === JSON.stringify(["slots", "locale", "uiConversation"]), JSON.stringify(module?.inject));
 
 if (module?.apply) {
   try {

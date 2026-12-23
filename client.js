@@ -1802,6 +1802,1253 @@ window.__ModuleLoader__.load({
         row(mine.pinned ? '值班台：收进「更多」' : '值班台：固定到侧栏', togglePin))
     }
 
+    var __viewedImagesExtension = (function (require) {
+    var React = require('react')
+    var h = React.createElement
+    var useCallback = React.useCallback
+    var useEffect = React.useEffect
+    var useMemo = React.useMemo
+    var useRef = React.useRef
+    var useState = React.useState
+
+    var PACKAGE_NAME = '@dsh-local/view-176b31a0-c2e8-4bd1-9834-6e55f0ffa642'
+    var VIEW_ID = PACKAGE_NAME + '/viewed-images'
+    var NS = 'viewedImages176b31a0'
+    var PROJECTION_KEY = 'view176b31a0ViewedImages'
+    var EMPTY_LIST = []
+    var EMPTY_PROVENANCE = {}
+    var PROVENANCE_API = '/dsh-viewed-images-api'
+    var SOURCE_FILTER_OPTIONS = [
+      { value: 'all', label: 'filter.all' },
+      { value: 'attachment', label: 'card.source.attachment' },
+      { value: 'read_image', label: 'card.source.read_image' },
+    ]
+    var PROVENANCE_FILTER_OPTIONS = [
+      { value: 'all', label: 'filter.all' },
+      { value: 'with', label: 'filter.provenance.with' },
+      { value: 'none', label: 'filter.provenance.none' },
+    ]
+    var QUOTE_FILTER_OPTIONS = [
+      { value: 'all', label: 'filter.all' },
+      { value: 'verbatim', label: 'filter.quote.verbatim' },
+      { value: 'paraphrase', label: 'filter.quote.paraphrase' },
+    ]
+
+    var zh = {
+      'view.label': '看过的图片',
+      'page.title': '看过的图片',
+      'page.count': '共 {count} 张',
+      'page.hint': '仅此会话 · 按时间倒序 · 来自你发送的图片附件和 AI 读图看过的本地图片 · 出处取木偶记忆的图片记录 · 临时池上限 5000 张 / 2GB，超了清最旧；主动记忆另算',
+      'page.emptyTitle': '还没有看过的图片',
+      'page.emptyText': '在此会话发送图片附件，或让助手读一张本地图片，它就会出现在这里。',
+      'page.loading': '正在读取此会话的图片记录…',
+      'filter.source': '来源',
+      'filter.all': '全部',
+      'filter.emptyTitle': '没有符合条件的图片',
+      'filter.emptyText': '换个筛选，或点「全部」看回去。',
+      'filter.clear': '看全部',
+      'filter.provenance': '出处',
+      'filter.provenance.with': '已记入木偶记忆',
+      'filter.provenance.none': '未记入',
+      'filter.quote': '引用',
+      'filter.quote.verbatim': '原文',
+      'filter.quote.paraphrase': '转述',
+      'provenance.none': '未记入木偶记忆',
+      'provenance.loadFailed': '木偶记忆出处没读到：',
+      'image.alt': '{name} 的缩略图',
+      'card.open': '查看大图',
+      'card.openNamed': '查看大图：{name}',
+      'card.source.attachment': '对话附件',
+      'card.source.read_image': '读图',
+      'card.unnamed': '未命名图片',
+      'card.loading': '加载中…',
+      'card.loadFailed': '加载失败，点击重试',
+      'lightbox.dialog': '图片预览：{name}',
+      'lightbox.close': '关闭预览',
+      'lightbox.previous': '上一张',
+      'lightbox.next': '下一张',
+      'lightbox.position': '{index} / {total}',
+      'lightbox.loading': '正在加载大图…',
+      'lightbox.loadFailed': '大图加载失败',
+      'lightbox.retry': '重试',
+      'lightbox.imageAlt': '{name} 的大图',
+    }
+
+    var en = {
+      'view.label': 'Viewed images',
+      'page.title': 'Viewed images',
+      'page.count': 'Total: {count}',
+      'page.hint': 'This session only · Newest first · Image attachments you sent and local images read with read_image · Provenance comes from Puppet Memory image records · Temporary pool cap: 5000 images / 2GB, oldest evicted first; memory assets are not counted',
+      'page.emptyTitle': 'No viewed images yet',
+      'page.emptyText': 'Send an image attachment in this session, or have the assistant view a local image with read_image, and it will appear here.',
+      'page.loading': 'Loading this session’s image history…',
+      'filter.source': 'Source',
+      'filter.all': 'All',
+      'filter.emptyTitle': 'No matching images',
+      'filter.emptyText': 'Pick another filter, or choose All to go back.',
+      'filter.clear': 'Show all',
+      'filter.provenance': 'Provenance',
+      'filter.provenance.with': 'In Puppet Memory',
+      'filter.provenance.none': 'Not recorded',
+      'filter.quote': 'Quote',
+      'filter.quote.verbatim': 'Verbatim',
+      'filter.quote.paraphrase': 'Paraphrase',
+      'provenance.none': 'Not in Puppet Memory',
+      'provenance.loadFailed': 'Puppet Memory provenance unavailable: ',
+      'image.alt': 'Thumbnail of {name}',
+      'card.open': 'View full image',
+      'card.openNamed': 'View full image: {name}',
+      'card.source.attachment': 'Attachment',
+      'card.source.read_image': 'read_image',
+      'card.unnamed': 'Unnamed image',
+      'card.loading': 'Loading…',
+      'card.loadFailed': 'Could not load · Click to retry',
+      'lightbox.dialog': 'Image preview: {name}',
+      'lightbox.close': 'Close preview',
+      'lightbox.previous': 'Previous image',
+      'lightbox.next': 'Next image',
+      'lightbox.position': '{index} / {total}',
+      'lightbox.loading': 'Loading full image…',
+      'lightbox.loadFailed': 'Could not load the full image',
+      'lightbox.retry': 'Retry',
+      'lightbox.imageAlt': 'Full view of {name}',
+    }
+
+    var CSS = `
+.dsh-viw-root {
+  --dsh-viw-clearance: calc(var(--dsh-composer-height, 152px) + 24px);
+  isolation: isolate;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  box-sizing: border-box;
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  font-family: inherit;
+}
+.dsh-viw-root *,
+.dsh-viw-root *::before,
+.dsh-viw-root *::after,
+.dsh-viw-lightbox,
+.dsh-viw-lightbox *,
+.dsh-viw-lightbox *::before,
+.dsh-viw-lightbox *::after {
+  box-sizing: border-box;
+}
+.dsh-viw-scroller {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-x: hidden;
+  overflow-y: auto;
+  padding: 0 0 var(--dsh-viw-clearance);
+  background: var(--dsw-alias-bg-layer-1);
+}
+.dsh-viw-page {
+  width: 100%;
+  max-width: 1120px;
+  margin: 0 auto;
+  padding: 24px clamp(16px, 3vw, 32px) 40px;
+}
+.dsh-viw-header {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  margin-bottom: 20px;
+}
+.dsh-viw-headingRow {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  gap: 10px;
+}
+.dsh-viw-title {
+  margin: 0;
+  font-size: 18px;
+  line-height: 1.3;
+  font-weight: 600;
+  letter-spacing: -0.01em;
+  color: var(--dsw-alias-label-primary);
+}
+.dsh-viw-count {
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 20px;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dsh-viw-hint {
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.6;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-viw-filters {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  margin-top: 12px;
+}
+.dsh-viw-filterRow {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+}
+.dsh-viw-filterLabel {
+  flex: 0 0 auto;
+  min-width: 30px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+}
+.dsh-viw-chip {
+  -webkit-appearance: none;
+  appearance: none;
+  padding: 2px 9px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-layer-2);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 11.5px;
+  line-height: 1.55;
+  cursor: pointer;
+  white-space: nowrap;
+}
+.dsh-viw-chip:hover {
+  border-color: var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-primary);
+}
+.dsh-viw-chip[aria-pressed='true'] {
+  border-color: var(--dsw-alias-brand-primary);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 12%, var(--dsw-alias-bg-layer-2));
+  color: var(--dsw-alias-label-primary);
+}
+.dsh-viw-chipCount {
+  margin-left: 3px;
+  color: var(--dsw-alias-label-secondary);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+}
+.dsh-viw-provenance {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 3px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.45;
+  word-break: break-word;
+}
+.dsh-viw-provenanceTag {
+  display: block;
+}
+.dsh-viw-provenanceNone {
+  opacity: 0.72;
+}
+.dsh-viw-provenanceNotice {
+  margin: 0;
+  color: var(--dsw-alias-state-error-primary, #d94841);
+  font-size: 11.5px;
+  line-height: 1.5;
+  word-break: break-word;
+}
+.dsh-viw-filterEmpty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 48px 20px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.6;
+  text-align: center;
+}
+.dsh-viw-filterEmptyTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 500;
+}
+.dsh-viw-filterEmptyText {
+  margin: 0;
+}
+.dsh-viw-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(190px, 1fr));
+  gap: 16px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.dsh-viw-item {
+  display: flex;
+  min-width: 0;
+}
+.dsh-viw-card {
+  display: flex;
+  flex: 1 1 auto;
+  flex-direction: column;
+  gap: 10px;
+  width: 100%;
+  min-width: 0;
+  padding: 10px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 14px;
+  background: var(--dsw-alias-bg-layer-2);
+  transition: border-color 120ms ease, background-color 120ms ease;
+}
+.dsh-viw-card:hover {
+  border-color: var(--dsw-alias-border-l2);
+}
+.dsh-viw-thumb {
+  display: grid;
+  place-items: center;
+  -webkit-appearance: none;
+  appearance: none;
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  border-radius: 10px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font: inherit;
+  font-size: 12px;
+  cursor: zoom-in;
+}
+.dsh-viw-thumb:disabled {
+  cursor: default;
+  opacity: 1;
+}
+.dsh-viw-thumb[data-state='failed'] {
+  cursor: pointer;
+}
+.dsh-viw-thumbImage {
+  display: block;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  transition: transform 160ms ease;
+}
+@media (hover: hover) {
+  .dsh-viw-thumb[data-state='ready']:hover .dsh-viw-thumbImage {
+    transform: scale(1.025);
+  }
+}
+.dsh-viw-placeholder {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  width: 100%;
+  height: 100%;
+  padding: 12px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 1.5;
+  text-align: center;
+}
+.dsh-viw-thumb[data-state='failed'] .dsh-viw-placeholder {
+  color: var(--dsw-alias-state-error-primary);
+}
+.dsh-viw-spinner {
+  display: inline-block;
+  width: 18px;
+  height: 18px;
+  flex: 0 0 auto;
+  border: 2px solid var(--dsw-alias-border-l2);
+  border-top-color: var(--dsw-alias-brand-primary);
+  border-radius: 50%;
+  animation: dsh-viw-spin 0.8s linear infinite;
+}
+@keyframes dsh-viw-spin {
+  to { transform: rotate(360deg); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dsh-viw-spinner { animation: none; }
+  .dsh-viw-thumbImage { transition: none; }
+}
+.dsh-viw-info {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  padding: 0 2px 2px;
+}
+.dsh-viw-nameButton {
+  align-self: flex-start;
+  -webkit-appearance: none;
+  appearance: none;
+  max-width: 100%;
+  margin: 0;
+  padding: 0;
+  overflow: hidden;
+  border: 0;
+  background: none;
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.4;
+  text-align: left;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.dsh-viw-nameButton:hover {
+  color: var(--dsw-alias-brand-primary);
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.dsh-viw-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.dsh-viw-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 999px;
+  background: var(--dsw-alias-bg-base);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 17px;
+  white-space: nowrap;
+}
+.dsh-viw-badge[data-kind='read_image'] {
+  border-color: color-mix(in srgb, var(--dsw-alias-brand-primary) 28%, transparent);
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, transparent);
+  color: var(--dsw-alias-brand-primary);
+}
+.dsh-viw-time {
+  white-space: nowrap;
+  font-variant-numeric: tabular-nums;
+}
+.dsh-viw-path {
+  overflow: hidden;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.5;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.dsh-viw-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  padding: 64px 24px;
+  color: var(--dsw-alias-label-secondary);
+  text-align: center;
+}
+.dsh-viw-emptyIcon {
+  display: block;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 2px;
+  color: var(--dsw-alias-label-secondary);
+}
+.dsh-viw-emptyTitle {
+  margin: 0;
+  color: var(--dsw-alias-label-primary);
+  font-size: 14px;
+  font-weight: 500;
+  line-height: 1.4;
+}
+.dsh-viw-emptyText {
+  max-width: 380px;
+  margin: 0;
+  font-size: 12px;
+  line-height: 1.7;
+}
+.dsh-viw-root button:focus-visible,
+.dsh-viw-lightbox button:focus-visible {
+  outline: 2px solid var(--dsw-alias-brand-primary);
+  outline-offset: 2px;
+}
+.dsh-viw-lightbox {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  color: var(--dsw-alias-label-primary);
+  font-family: inherit;
+}
+.dsh-viw-lightboxStage {
+  position: absolute;
+  inset: var(--dsh-frame-chrome-top, 0px) 0 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 40px 56px;
+}
+.dsh-viw-lightboxMask {
+  position: absolute;
+  inset: 0;
+  background: var(--dsw-alias-bg-mask-1, color-mix(in srgb, var(--dsw-alias-bg-base) 78%, transparent));
+  -webkit-backdrop-filter: blur(6px);
+  backdrop-filter: blur(6px);
+}
+.dsh-viw-lightboxFigure {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 12px;
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  margin: 0;
+  pointer-events: none;
+}
+.dsh-viw-lightboxImage {
+  display: block;
+  width: auto;
+  height: auto;
+  max-width: min(92vw, 1600px);
+  max-height: calc(100vh - 200px);
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-layer-1);
+  object-fit: contain;
+  pointer-events: auto;
+}
+.dsh-viw-lightboxCaption {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
+  max-width: min(90vw, 900px);
+  max-height: 140px;
+  padding: 10px 16px;
+  overflow: auto;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+  text-align: center;
+  pointer-events: auto;
+}
+.dsh-viw-lightboxName {
+  max-width: 100%;
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.4;
+  word-break: break-word;
+}
+.dsh-viw-lightboxMeta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 8px;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11.5px;
+  line-height: 1.5;
+}
+.dsh-viw-lightboxCounter {
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.dsh-viw-lightboxPath {
+  max-width: 100%;
+  color: var(--dsw-alias-label-secondary);
+  font-size: 11px;
+  line-height: 1.4;
+  word-break: break-all;
+}
+.dsh-viw-lightboxStatus {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  padding: 24px 32px;
+  border: 1px solid var(--dsw-alias-border-l1);
+  border-radius: 12px;
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+  font-size: 13px;
+  line-height: 1.5;
+  text-align: center;
+  pointer-events: auto;
+}
+.dsh-viw-button {
+  padding: 6px 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 8px;
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  font: inherit;
+  font-size: 12px;
+  line-height: 1.4;
+  cursor: pointer;
+}
+.dsh-viw-button:hover {
+  background: color-mix(in srgb, var(--dsw-alias-brand-primary) 8%, var(--dsw-alias-bg-layer-1));
+}
+.dsh-viw-lightboxClose {
+  position: absolute;
+  top: 20px;
+  right: 20px;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+}
+.dsh-viw-lightboxNav {
+  position: absolute;
+  top: 50%;
+  z-index: 2;
+  display: grid;
+  place-items: center;
+  width: 40px;
+  height: 40px;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 50%;
+  background: var(--dsw-alias-bg-overlay);
+  color: var(--dsw-alias-label-primary);
+  cursor: pointer;
+  transform: translateY(-50%);
+}
+.dsh-viw-lightboxNav:hover {
+  border-color: var(--dsw-alias-brand-primary);
+}
+.dsh-viw-lightboxNav[data-dir='prev'] { left: 16px; }
+.dsh-viw-lightboxNav[data-dir='next'] { right: 16px; }
+.dsh-viw-lightboxClose:hover {
+  border-color: var(--dsw-alias-brand-primary);
+}
+@media (max-width: 560px) {
+  .dsh-viw-grid { grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 12px; }
+  .dsh-viw-page { padding-top: 18px; }
+  .dsh-viw-lightboxStage { padding: 52px 12px 76px; }
+  .dsh-viw-lightboxNav { top: auto; bottom: 18px; transform: none; }
+  .dsh-viw-lightboxNav[data-dir='prev'] { left: calc(50% - 52px); }
+  .dsh-viw-lightboxNav[data-dir='next'] { right: calc(50% - 52px); }
+  .dsh-viw-lightboxImage { max-height: calc(100vh - 250px); }
+  .dsh-viw-lightboxClose { top: 12px; right: 12px; }
+}
+`
+
+    function pad2(value) {
+      return value < 10 ? '0' + value : String(value)
+    }
+
+    function formatTime(ms) {
+      var date = new Date(ms)
+      if (Number.isNaN(date.getTime())) return ''
+      return date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate())
+        + ' ' + pad2(date.getHours()) + ':' + pad2(date.getMinutes())
+    }
+
+    function basenameOf(path) {
+      if (typeof path !== 'string') return ''
+      var trimmed = path.replace(/[\\/]+$/, '')
+      var index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'))
+      return index >= 0 ? trimmed.slice(index + 1) : trimmed
+    }
+
+    function displayNameOf(entry, t) {
+      var name = entry.attachment && entry.attachment.name
+      if (typeof name === 'string' && name.trim() !== '') return name
+      var fallback = basenameOf(entry.path)
+      return fallback !== '' ? fallback : t('card.unnamed')
+    }
+
+    function sourceLabelOf(kind, t) {
+      return t(kind === 'attachment' ? 'card.source.attachment' : 'card.source.read_image')
+    }
+
+    function orderEntries(entries) {
+      if (!Array.isArray(entries)) return EMPTY_LIST
+      var list = entries.slice()
+      list.sort(function (left, right) {
+        return (right.time - left.time)
+          || (right.seq - left.seq)
+          || (left.index - right.index)
+      })
+      return list
+    }
+
+    function provenanceKeyOf(entry) {
+      var id = entry && entry.attachment && typeof entry.attachment.attachmentId === 'string' ? entry.attachment.attachmentId : ''
+      return id.indexOf('sha256:') === 0 ? id.slice(7).toLowerCase() : id.toLowerCase()
+    }
+
+    function provenanceOfEntry(entry, provenance) {
+      var key = provenanceKeyOf(entry)
+      if (key === '' || !provenance || !Object.prototype.hasOwnProperty.call(provenance, key)) return EMPTY_LIST
+      var list = provenance[key]
+      return Array.isArray(list) ? list : EMPTY_LIST
+    }
+
+    function CloseIcon() {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 16, height: 16, fill: 'none', stroke: 'currentColor',
+        strokeWidth: 1.8, strokeLinecap: 'round', 'aria-hidden': 'true', focusable: 'false',
+      }, h('path', { d: 'M6 6l12 12M18 6L6 18' }))
+    }
+
+    function ChevronIcon(props) {
+      return h('svg', {
+        viewBox: '0 0 24 24', width: 20, height: 20, fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', focusable: 'false',
+      }, h('path', { d: props.direction === 'prev' ? 'M14.5 5.5L8 12l6.5 6.5' : 'M9.5 5.5L16 12l-6.5 6.5' }))
+    }
+
+    function EmptyIcon() {
+      return h('svg', {
+        className: 'dsh-viw-emptyIcon', viewBox: '0 0 48 48', fill: 'none', stroke: 'currentColor',
+        strokeWidth: 2, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': 'true', focusable: 'false',
+      },
+      h('rect', { x: 7, y: 10, width: 34, height: 28, rx: 5 }),
+      h('circle', { cx: 17, cy: 19, r: 3, fill: 'currentColor', stroke: 'none' }),
+      h('path', { d: 'M10 33l9-9 8 7 5-4 6 6' }))
+    }
+
+    /** Observe one element once and remember when it first enters the viewport. */
+    function useOnScreen() {
+      var state = useState(false)
+      var seen = state[0]
+      var setSeen = state[1]
+      var ref = useRef(null)
+      useEffect(function () {
+        if (seen) return undefined
+        var node = ref.current
+        if (node === null) return undefined
+        if (typeof IntersectionObserver !== 'function') {
+          setSeen(true)
+          return undefined
+        }
+        var observer = new IntersectionObserver(function (records) {
+          for (var i = 0; i < records.length; i += 1) {
+            if (records[i].isIntersecting) {
+              setSeen(true)
+              observer.disconnect()
+              break
+            }
+          }
+        }, { rootMargin: '240px 0px' })
+        observer.observe(node)
+        return function () { observer.disconnect() }
+      }, [seen])
+      return [ref, seen]
+    }
+
+    /**
+     * Resolve one durable attachment through the Conversation's per-Session,
+     * Gateway-authorized image URL cache. Loading starts only while `active`.
+     */
+    function useAttachmentUrl(attachment, loadImage, active) {
+      var attachmentId = attachment.attachmentId
+      var statePair = useState(function () {
+        var initialUrl = null
+        if (active && loadImage && typeof loadImage.peek === 'function') {
+          try {
+            initialUrl = loadImage.peek(attachment) || null
+          } catch (error) {
+            initialUrl = null
+          }
+        }
+        return { id: attachmentId, loader: loadImage, url: initialUrl, failed: false }
+      })
+      var state = statePair[0]
+      var setState = statePair[1]
+      var attemptPair = useState(0)
+      var attempt = attemptPair[0]
+      var setAttempt = attemptPair[1]
+
+      useEffect(function () {
+        if (!active) return undefined
+        var live = true
+        var peeked = null
+        if (loadImage && typeof loadImage.peek === 'function') {
+          try {
+            peeked = loadImage.peek(attachment) || null
+          } catch (error) {
+            peeked = null
+          }
+        }
+        setState(function (previous) {
+          if (previous.id === attachmentId && previous.loader === loadImage && previous.url === peeked && previous.failed === false) return previous
+          return { id: attachmentId, loader: loadImage, url: peeked, failed: false }
+        })
+        if (peeked !== null) return function () { live = false }
+        if (typeof loadImage !== 'function') {
+          setState({ id: attachmentId, loader: loadImage, url: null, failed: true })
+          return function () { live = false }
+        }
+        Promise.resolve().then(function () {
+          return loadImage(attachment)
+        }).then(function (url) {
+          if (live) setState({ id: attachmentId, loader: loadImage, url: url, failed: false })
+        }, function () {
+          if (live) setState({ id: attachmentId, loader: loadImage, url: null, failed: true })
+        })
+        return function () { live = false }
+      }, [active, attachmentId, loadImage, attempt])
+
+      var retry = useCallback(function () {
+        setAttempt(function (value) { return value + 1 })
+      }, [])
+
+      if (state.id !== attachmentId || state.loader !== loadImage) return { url: null, failed: false, retry: retry }
+      return { url: state.url, failed: state.failed, retry: retry }
+    }
+
+    function ImageCard(props) {
+      var entry = props.entry
+      var loadImage = props.loadImage
+      var t = props.t
+      var onOpen = props.onOpen
+      var provenance = props.provenance
+      var screenPair = useOnScreen()
+      var ref = screenPair[0]
+      var onScreen = screenPair[1]
+      var image = useAttachmentUrl(entry.attachment, loadImage, onScreen)
+      var url = image.url
+      var failed = image.failed
+      var name = displayNameOf(entry, t)
+
+      var placeholder
+      if (failed) {
+        placeholder = h('span', { className: 'dsh-viw-placeholder' }, h('span', null, t('card.loadFailed')))
+      } else if (url === null) {
+        placeholder = h('span', { className: 'dsh-viw-placeholder' },
+          h('span', { className: 'dsh-viw-spinner', 'aria-hidden': 'true' }),
+          h('span', null, t('card.loading')))
+      }
+
+      var thumbState = url !== null ? 'ready' : failed ? 'failed' : 'loading'
+      return h('article', { className: 'dsh-viw-card' },
+        h('button', {
+          ref: ref,
+          type: 'button',
+          className: 'dsh-viw-thumb',
+          'data-state': thumbState,
+          disabled: url === null && !failed,
+          onClick: function () {
+            if (url !== null) onOpen(entry.id)
+            else if (failed) image.retry()
+          },
+          'aria-label': url !== null ? t('card.openNamed', { name: name }) : failed ? t('card.loadFailed') : t('card.loading'),
+          title: url !== null ? t('card.open') : failed ? t('card.loadFailed') : undefined,
+        }, url !== null
+          ? h('img', { className: 'dsh-viw-thumbImage', src: url, alt: '', draggable: false })
+          : placeholder),
+        h('div', { className: 'dsh-viw-info' },
+          h('button', {
+            type: 'button',
+            className: 'dsh-viw-nameButton',
+            title: name,
+            onClick: function () { onOpen(entry.id) },
+          }, name),
+          h('div', { className: 'dsh-viw-meta' },
+            h('span', { className: 'dsh-viw-badge', 'data-kind': entry.kind }, sourceLabelOf(entry.kind, t)),
+            h('time', { className: 'dsh-viw-time', dateTime: new Date(entry.time).toISOString() }, formatTime(entry.time))),
+          entry.kind === 'read_image' && typeof entry.path === 'string' && entry.path !== ''
+            ? h('div', { className: 'dsh-viw-path', title: entry.path }, entry.path)
+            : null,
+          provenance === null
+            ? null
+            : provenance.length > 0
+              ? h('div', { className: 'dsh-viw-provenance' },
+                provenance.map(function (item, index) {
+                  return h('span', {
+                    key: index,
+                    className: 'dsh-viw-provenanceTag',
+                    title: item.note || item.title || item.url || undefined,
+                  }, item.tag)
+                }))
+              : h('div', { className: 'dsh-viw-provenance dsh-viw-provenanceNone' }, t('provenance.none'))))
+    }
+
+    function Lightbox(props) {
+      var entry = props.entry
+      var loadImage = props.loadImage
+      var t = props.t
+      var onClose = props.onClose
+      var onPrev = props.onPrev
+      var onNext = props.onNext
+      var position = props.position
+      var total = props.total
+      var closeRef = useRef(null)
+      var image = useAttachmentUrl(entry.attachment, loadImage, true)
+      var url = image.url
+      var failed = image.failed
+      var name = displayNameOf(entry, t)
+
+      useEffect(function () {
+        var previous = document.activeElement
+        if (closeRef.current !== null) closeRef.current.focus()
+        return function () {
+          if (previous && typeof previous.focus === 'function') previous.focus()
+        }
+      }, [])
+
+      useEffect(function () {
+        function onKeyDown(event) {
+          if (event.defaultPrevented) return
+          if (event.key === 'Escape') {
+            event.preventDefault()
+            event.stopPropagation()
+            onClose()
+            return
+          }
+          if (event.key === 'ArrowLeft' && total > 1) {
+            event.preventDefault()
+            onPrev()
+            return
+          }
+          if (event.key === 'ArrowRight' && total > 1) {
+            event.preventDefault()
+            onNext()
+            return
+          }
+          if (event.key === 'Tab') {
+            event.preventDefault()
+            if (closeRef.current !== null) closeRef.current.focus()
+          }
+        }
+        window.addEventListener('keydown', onKeyDown, true)
+        return function () { window.removeEventListener('keydown', onKeyDown, true) }
+      }, [onClose, onPrev, onNext, total])
+
+      var media
+      if (url !== null) {
+        media = h('img', { className: 'dsh-viw-lightboxImage', src: url, alt: t('lightbox.imageAlt', { name: name }), draggable: false })
+      } else if (failed) {
+        media = h('div', { className: 'dsh-viw-lightboxStatus' },
+          h('span', null, t('lightbox.loadFailed')),
+          h('button', { type: 'button', className: 'dsh-viw-button', onClick: image.retry }, t('lightbox.retry')))
+      } else {
+        media = h('div', { className: 'dsh-viw-lightboxStatus', role: 'status' },
+          h('span', { className: 'dsh-viw-spinner', 'aria-hidden': 'true' }),
+          h('span', null, t('lightbox.loading')))
+      }
+
+      return h('div', {
+        className: 'dsh-viw-lightbox',
+        role: 'dialog',
+        'aria-modal': 'true',
+        'aria-label': t('lightbox.dialog', { name: name }),
+      },
+      h('div', { className: 'dsh-viw-lightboxStage' },
+        h('div', { className: 'dsh-viw-lightboxMask', 'aria-hidden': 'true', onMouseDown: onClose }),
+        h('figure', { className: 'dsh-viw-lightboxFigure' },
+          media,
+          h('figcaption', { className: 'dsh-viw-lightboxCaption' },
+            h('span', { className: 'dsh-viw-lightboxName' }, name),
+            h('span', { className: 'dsh-viw-lightboxMeta' },
+              h('span', { className: 'dsh-viw-badge', 'data-kind': entry.kind }, sourceLabelOf(entry.kind, t)),
+              h('time', { dateTime: new Date(entry.time).toISOString() }, formatTime(entry.time)),
+              h('span', { className: 'dsh-viw-lightboxCounter' }, t('lightbox.position', { index: position + 1, total: total }))),
+            entry.kind === 'read_image' && typeof entry.path === 'string' && entry.path !== ''
+              ? h('span', { className: 'dsh-viw-lightboxPath' }, entry.path)
+              : null)),
+        h('button', {
+          ref: closeRef,
+          type: 'button',
+          className: 'dsh-viw-lightboxClose',
+          'aria-label': t('lightbox.close'),
+          title: t('lightbox.close'),
+          onClick: onClose,
+        }, h(CloseIcon)),
+        total > 1 ? h('button', {
+          type: 'button',
+          className: 'dsh-viw-lightboxNav',
+          'data-dir': 'prev',
+          'aria-label': t('lightbox.previous'),
+          title: t('lightbox.previous'),
+          tabIndex: -1,
+          onClick: onPrev,
+        }, h(ChevronIcon, { direction: 'prev' })) : null,
+        total > 1 ? h('button', {
+          type: 'button',
+          className: 'dsh-viw-lightboxNav',
+          'data-dir': 'next',
+          'aria-label': t('lightbox.next'),
+          title: t('lightbox.next'),
+          tabIndex: -1,
+          onClick: onNext,
+        }, h(ChevronIcon, { direction: 'next' })) : null))
+    }
+
+    function LoadingState(props) {
+      return h('div', { className: 'dsh-viw-empty', role: 'status' },
+        h('span', { className: 'dsh-viw-spinner', 'aria-hidden': 'true' }),
+        h('p', { className: 'dsh-viw-emptyText' }, props.t('page.loading')))
+    }
+
+    function EmptyState(props) {
+      return h('div', { className: 'dsh-viw-empty' },
+        h(EmptyIcon),
+        h('p', { className: 'dsh-viw-emptyTitle' }, props.t('page.emptyTitle')),
+        h('p', { className: 'dsh-viw-emptyText' }, props.t('page.emptyText')))
+    }
+
+    function ViewedImagesGallery(props) {
+      var useProjection = props.useProjection
+      var useDocumentPortal = props.useDocumentPortal
+      var loadImage = props.loadImage
+      var t = props.t
+      var entries = useProjection(PROJECTION_KEY)
+      var Portal = useDocumentPortal ? useDocumentPortal() : null
+      var loaded = Array.isArray(entries)
+      var list = useMemo(function () {
+        return loaded ? orderEntries(entries) : EMPTY_LIST
+      }, [entries, loaded])
+
+      var provenancePair = useState(null)
+      var provenance = provenancePair[0]
+      var setProvenance = provenancePair[1]
+      var provenanceNoticePair = useState('')
+      var provenanceNotice = provenanceNoticePair[0]
+      var setProvenanceNotice = provenanceNoticePair[1]
+      var sourceFilterPair = useState('all')
+      var sourceFilter = sourceFilterPair[0]
+      var setSourceFilter = sourceFilterPair[1]
+      var provenanceFilterPair = useState('all')
+      var provenanceFilter = provenanceFilterPair[0]
+      var setProvenanceFilter = provenanceFilterPair[1]
+      var quoteFilterPair = useState('all')
+      var quoteFilter = quoteFilterPair[0]
+      var setQuoteFilter = quoteFilterPair[1]
+
+      useEffect(function () {
+        var live = true
+        if (typeof fetch !== 'function') return undefined
+        fetch(PROVENANCE_API, { method: 'GET', credentials: 'same-origin', cache: 'no-store' })
+          .then(function (response) {
+            return response.text().then(function (text) {
+              var data = null
+              try { data = JSON.parse(text) } catch (error) {}
+              return { status: response.status, data: data }
+            })
+          })
+          .then(function (outcome) {
+            if (!live) return
+            if (outcome.data && outcome.data.ok === true && outcome.data.provenance && typeof outcome.data.provenance === 'object') {
+              setProvenance(outcome.data.provenance)
+              setProvenanceNotice('')
+            } else {
+              setProvenanceNotice(t('provenance.loadFailed') + 'HTTP ' + outcome.status)
+            }
+          })
+          .catch(function (error) {
+            if (live) setProvenanceNotice(t('provenance.loadFailed') + (error && error.message ? error.message : String(error)))
+          })
+        return function () { live = false }
+      }, [])
+
+      var sourceCounts = { all: list.length, attachment: 0, read_image: 0 }
+      for (var countIndex = 0; countIndex < list.length; countIndex += 1) {
+        var counted = list[countIndex]
+        if (counted.kind === 'attachment' || counted.kind === 'read_image') sourceCounts[counted.kind] += 1
+      }
+      var provenanceCounts = { all: list.length, with: 0, none: 0 }
+      var quoteCounts = { all: list.length, verbatim: 0, paraphrase: 0 }
+      if (provenance !== null) {
+        for (var pvIndex = 0; pvIndex < list.length; pvIndex += 1) {
+          var pvRows = provenanceOfEntry(list[pvIndex], provenance) || EMPTY_LIST
+          if (pvRows.length > 0) provenanceCounts.with += 1
+          else provenanceCounts.none += 1
+          if (pvRows.some(function (x) { return x && x.quote === 'verbatim' })) quoteCounts.verbatim += 1
+          if (pvRows.some(function (x) { return x && x.quote === 'paraphrase' })) quoteCounts.paraphrase += 1
+        }
+      }
+
+      var visibleList = useMemo(function () {
+        if (!loaded) return EMPTY_LIST
+        return list.filter(function (entry) {
+          if (sourceFilter !== 'all' && entry.kind !== sourceFilter) return false
+          if (provenanceFilter !== 'all' || quoteFilter !== 'all') {
+            var pvRows = provenance === null ? EMPTY_LIST : (provenanceOfEntry(entry, provenance) || EMPTY_LIST)
+            if (provenanceFilter === 'with' && pvRows.length === 0) return false
+            if (provenanceFilter === 'none' && pvRows.length > 0) return false
+            if (quoteFilter === 'verbatim' && !pvRows.some(function (x) { return x && x.quote === 'verbatim' })) return false
+            if (quoteFilter === 'paraphrase' && !pvRows.some(function (x) { return x && x.quote === 'paraphrase' })) return false
+          }
+          return true
+        })
+      }, [list, loaded, sourceFilter, provenance, provenanceFilter, quoteFilter])
+
+      var selectedPair = useState(null)
+      var selectedId = selectedPair[0]
+      var setSelectedId = selectedPair[1]
+
+      var selectedIndex = -1
+      if (selectedId !== null) {
+        for (var i = 0; i < visibleList.length; i += 1) {
+          if (visibleList[i].id === selectedId) {
+            selectedIndex = i
+            break
+          }
+        }
+      }
+      var selectedEntry = selectedIndex >= 0 ? visibleList[selectedIndex] : null
+
+      var openEntry = useCallback(function (id) { setSelectedId(id) }, [])
+      var closeLightbox = useCallback(function () { setSelectedId(null) }, [])
+      var step = useCallback(function (delta) {
+        setSelectedId(function (current) {
+          if (current === null || visibleList.length === 0) return null
+          var index = -1
+          for (var j = 0; j < visibleList.length; j += 1) {
+            if (visibleList[j].id === current) { index = j; break }
+          }
+          if (index < 0) return null
+          return visibleList[(index + delta + visibleList.length) % visibleList.length].id
+        })
+      }, [visibleList])
+      var goPrev = useCallback(function () { step(-1) }, [step])
+      var goNext = useCallback(function () { step(1) }, [step])
+
+      var filterControls = null
+      if (loaded && list.length > 0) {
+        var makeFilterRow = function (labelKey, options, activeValue, setValue, counts) {
+          return h('div', { className: 'dsh-viw-filterRow', role: 'group', 'aria-label': t(labelKey) },
+            h('span', { className: 'dsh-viw-filterLabel' }, t(labelKey)),
+            options.map(function (option) {
+              return h('button', {
+                key: option.value,
+                type: 'button',
+                className: 'dsh-viw-chip',
+                'aria-pressed': activeValue === option.value,
+                onClick: function () { setValue(option.value) },
+              }, t(option.label), h('span', { className: 'dsh-viw-chipCount' }, String(counts[option.value] || 0)))
+            }))
+        }
+        filterControls = h('div', { className: 'dsh-viw-filters' },
+          makeFilterRow('filter.source', SOURCE_FILTER_OPTIONS, sourceFilter, setSourceFilter, sourceCounts),
+          provenance === null ? null : makeFilterRow('filter.provenance', PROVENANCE_FILTER_OPTIONS, provenanceFilter, setProvenanceFilter, provenanceCounts),
+          provenance === null ? null : makeFilterRow('filter.quote', QUOTE_FILTER_OPTIONS, quoteFilter, setQuoteFilter, quoteCounts))
+      }
+
+      var body
+      if (!loaded) {
+        body = h(LoadingState, { t: t })
+      } else if (list.length === 0) {
+        body = h(EmptyState, { t: t })
+      } else if (visibleList.length === 0) {
+        body = h('div', { className: 'dsh-viw-filterEmpty' },
+          h('p', { className: 'dsh-viw-filterEmptyTitle' }, t('filter.emptyTitle')),
+          h('p', { className: 'dsh-viw-filterEmptyText' }, t('filter.emptyText')),
+          h('button', {
+            type: 'button',
+            className: 'dsh-viw-button',
+            onClick: function () { setSourceFilter('all'); setProvenanceFilter('all'); setQuoteFilter('all') },
+          }, t('filter.clear')))
+      } else {
+        body = h('ul', { className: 'dsh-viw-grid' },
+          visibleList.map(function (entry, index) {
+            return h('li', { key: entry.id, className: 'dsh-viw-item' },
+              h(ImageCard, {
+                entry: entry,
+                index: index,
+                loadImage: loadImage,
+                t: t,
+                onOpen: openEntry,
+                provenance: provenance === null ? null : provenanceOfEntry(entry, provenance),
+              }))
+          }))
+      }
+
+      var root = h('div', { className: 'dsh-viw-root', 'data-conversation-composer-overlay': '' },
+        h('div', { className: 'dsh-viw-scroller' },
+          h('div', { className: 'dsh-viw-page' },
+            h('header', { className: 'dsh-viw-header' },
+              h('div', { className: 'dsh-viw-headingRow' },
+                h('h2', { className: 'dsh-viw-title' }, t('page.title')),
+                loaded
+                  ? h('span', { className: 'dsh-viw-count', 'aria-live': 'polite' }, t('page.count', { count: list.length }))
+                  : null),
+              h('p', { className: 'dsh-viw-hint' }, t('page.hint')),
+              provenanceNotice ? h('p', { className: 'dsh-viw-provenanceNotice' }, provenanceNotice) : null),
+            filterControls,
+            body)))
+      var lightbox = null
+      if (selectedEntry !== null) {
+        var dialog = h(Lightbox, {
+          entry: selectedEntry,
+          loadImage: loadImage,
+          t: t,
+          onClose: closeLightbox,
+          onPrev: goPrev,
+          onNext: goNext,
+          position: selectedIndex,
+          total: visibleList.length,
+        })
+        lightbox = Portal ? h(Portal, null, dialog) : dialog
+      }
+
+      return h(React.Fragment, null, h('style', null, CSS), root, lightbox)
+    }
+
+    /**
+     * Remount the gallery for each Session binding: a Session switch must drop
+     * pending loaded URLs, the open lightbox and keyboard listeners of the old
+     * Session, while the scoped useProjection hook reads the new Session.
+     */
+    function ViewedImagesView(props) {
+      return h(ViewedImagesGallery, Object.assign({}, props, { key: props.sessionId }))
+    }
+
+    function apply(ctx) {
+      ctx.effect(function () {
+        return ctx.locale.register(NS, { zh: zh, en: en })
+      }, 'viewed-images: locale dictionaries')
+
+      var t = ctx.locale.bind(NS)
+      ctx.slots.inject('conversation.view', function () {
+        return ctx.slots.register({
+          name: 'conversation.view',
+          id: VIEW_ID,
+          order: 15,
+          locale: NS,
+          label: function () { return t('view.label') },
+          inject: function (sessionId) {
+            var loadImage = function (attachment) {
+              return ctx.uiConversation.imageUrl(sessionId, attachment)
+            }
+            loadImage.peek = function (attachment) {
+              return ctx.uiConversation.peekImageUrl(sessionId, attachment)
+            }
+            return { loadImage: loadImage }
+          },
+        }, ViewedImagesView)
+      })
+    }
+
+      return { apply: apply, inject: ['slots', 'locale', 'uiConversation'] }
+    })(require)
+
     function apply(ctx) {
       if (typeof document !== 'undefined') {
         const style = document.createElement('style')
@@ -1846,10 +3093,11 @@ window.__ModuleLoader__.load({
           ))
         })
       })
+      try { if (ctx.locale && typeof ctx.locale.bind === 'function' && ctx.uiConversation) __viewedImagesExtension.apply(ctx) } catch (err) { console.error('[dsh-puppet-memory] viewed-images client 挂载失败:', err) }
     }
 
     exports.apply = apply
-    exports.inject = ['slots']
+    exports.inject = ['slots', 'locale', 'uiConversation']
     return module.exports
   },
 })

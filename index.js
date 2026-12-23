@@ -38,6 +38,8 @@ import zlib from "node:zlib";
 import { createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths } from "./social.js";
 import { lastAssistantTextId, lastUserText } from "./state.js";
 import { normalizePersonaHint, personaHintLine } from "./persona-hint.js";
+// 2026-12-23：「看过的图片」并入木偶记忆，原独立插件（viewed-images）的 host 半边照搬过来
+import { apply as applyViewedImages } from "./viewed-images/index.js";
 
 // 注入相位（2026-11-21 定，2026-11-22 清理）：会话首轮 / 压缩后首轮 / 每 100 轮 = 全量注入，其余不注入。
 // 原来还有个 "2–5 轮固定弱注入" 的档位，11-21 起 decide() 只返回 strong/skip，那条分支再没走过，已删。
@@ -16154,6 +16156,23 @@ function apply(ctx) {
       diag("备份策略 API 跳过：宿主没有 webServer");
     }
   })();
+
+  // 2026-12-23：原独立「看过的图片」插件的 host 半边并入。它需要 sessionProjections（可选注入，
+  // 没有也不能挡住主插件）。挂上后：注册投影、临时图片池裁剪、出处 API 一起走。
+  try {
+    const startViewed = (scope) => {
+      try {
+        const p = applyViewedImages(scope);
+        if (p && typeof p.catch === "function") p.catch((err) => diag(`看过的图片挂载失败：${err?.message || err}`));
+      } catch (err) { diag(`看过的图片挂载失败：${err?.message || err}`); }
+    };
+    let direct = null;
+    try { direct = ctx.sessionProjections; } catch {}
+    if (direct && typeof direct.register === "function") startViewed(ctx);
+    else if (typeof ctx.inject === "function") {
+      try { ctx.inject(["sessionProjections"], (sub) => startViewed(sub)); } catch (err) { diag(`看过的图片注入失败：${err?.message || err}`); }
+    }
+  } catch (err) { diag(`看过的图片挂载失败：${err?.message || err}`); }
 
   if (ctx.tools?.register) {
     diag("apply：直接使用 ctx.tools");
