@@ -98,7 +98,7 @@ function listFiles() {
 // 扫它等于「检查员抓自己手里的名单」——2026-11-06 发 0.41.0 时就是卡在这一条。
 // 注意：它只被跳过「自己这一份」，号码出现在别的任何文件里照样报。
 const SELF = new Set(['脱敏检查.mjs', '脱敏检查.mjs.bak', '脱敏私有规则.json'])
-const files = listFiles().filter((f) => TEXT_EXT.test(f) && !SELF.has(f))
+const files = listFiles().filter((f) => TEXT_EXT.test(f) && !SELF.has(f) && !SELF.has(path.basename(f)))
 const hits = []
 const unreadable = []
 
