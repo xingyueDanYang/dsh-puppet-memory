@@ -8,6 +8,6 @@
 | `状态.mjs` | 状态板读写口（list / get / set / check） | 板不用了，没有东西可读写 |
 | `检查.mjs` | 状态板的「判据执行器」：标 done 前跑对应判据，exit 0 才放行 | 同上；而且现在真判据已经落在 `test/*.mjs`（136 套）和 `release/preflight.mjs` 里，跑那些就是跑判据 |
 
-**现在核对进度用**：`node test-all.mjs` + `node release/preflight.mjs` + 代码地图里的「坑 / 约定」，外加外部评审（小狐狸）。
+**现在核对进度用**：`node tools/test-all.mjs` + `node release/preflight.mjs` + 代码地图里的「坑 / 约定」，外加外部评审（小狐狸）。
 
 **为什么留着而不是删**：板里记了 0.48–0.58 那段的取舍理由（比如 S9「主/次记忆审计脚本删了」、S10「授权索引误伤率不补」），事后想查「当时为什么不做」还翻得到。

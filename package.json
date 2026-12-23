@@ -140,8 +140,8 @@
   ],
   "icon": "./icon.png",
   "scripts": {
-    "check:privacy": "node 脱敏检查.mjs",
-    "test:all": "node test-all.mjs",
+    "check:privacy": "node tools/脱敏检查.mjs",
+    "test:all": "node tools/test-all.mjs",
     "test": "node test/smoke.mjs && node test/backup-client.mjs && node test/tools-toggle-contract.mjs"
   }
 }
