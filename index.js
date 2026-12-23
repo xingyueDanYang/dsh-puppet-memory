@@ -2816,6 +2816,41 @@ function runIdleConsolidation({ now = Date.now(), force = false } = {}) {
   return { ok: true, stats, summary };
 }
 
+// 2026-12-23：记忆保质期扫描——只报「到点没核实」的条目，不自动删除、不改原文。
+function reviewDueStateFile() { return path.join(PATHS.stateDir, "review-due.json"); }
+function readReviewDueState() { try { return JSON.parse(readText(reviewDueStateFile())) || {}; } catch { return {}; } }
+function writeReviewDueState(s) { fs.mkdirSync(PATHS.stateDir, { recursive: true }); fs.writeFileSync(reviewDueStateFile(), JSON.stringify(s, null, 2), "utf8"); }
+function collectReviewDue(now = Date.now()) {
+  const sources = [["relation", PATHS.relations], ["user", PATHS.user], ["note", PATHS.notes], ["memo", PATHS.memo], ["saying", PATHS.sayings], ["experience", PATHS.experiences]];
+  const out = [];
+  for (const [layer, file] of sources) {
+    let rows = []; try { rows = readJsonl(file); } catch { continue; }
+    for (const e of rows) {
+      if (!e || e.voided) continue;
+      const ri = reviewDueInfoOf(e, now);
+      if (!ri) continue;
+      out.push({ layer, hash: String(e.hash || ""), dueAt: ri.at, verifiedAt: ri.verifiedAt, reviewAfterDays: ri.reviewAfterDays, overdueDays: Math.max(0, Math.floor((now - Date.parse(ri.at)) / 86400000)), preview: clip(displayTextOf(e).replace(/\s+/g, " ").trim(), 60) });
+    }
+  }
+  out.sort((a, b) => Date.parse(a.dueAt) - Date.parse(b.dueAt));
+  return out;
+}
+function scanReviewDue(now = Date.now()) {
+  const items = collectReviewDue(now);
+  const s = { at: new Date(now).toISOString(), total: items.length, items: items.slice(0, 200), truncated: items.length > 200, pending: items.length > 0 };
+  writeReviewDueState(s);
+  if (items.length) diag(`待复核扫描：${items.length} 条到点未核实`);
+  return s;
+}
+function takeReviewDueCue() {
+  const s = readReviewDueState();
+  if (!s || s.pending !== true || !(Number(s.total) > 0)) return "";
+  const items = Array.isArray(s.items) ? s.items : [];
+  s.pending = false; s.cueAt = nowISO(); writeReviewDueState(s);
+  const lines = items.slice(0, 6).map((x) => `${x.layer} #${String(x.hash || "").slice(0, 8)}「${clip(x.preview || "", 42)}」过 ${x.overdueDays || 0} 天`);
+  return `【记忆·待复核】${s.total} 条到点没核实（默认注入/检索不带出，原文还在）：${lines.join("；")}${s.total > lines.length ? `；…还有 ${s.total - lines.length} 条，见 state/review-due.json` : ""}。核实后对同条 memory_write 带 reviewAfterDays 续期；不对就 memory_forget 标废。`;
+}
+
 // 2026-12-23：旧标签条目的「来源」回填。链接从对话原文抽，图片从「看过的图片」的
 // session projection 缓存里按同一 session 的 seq 范围对回去。和空闲整理共用同一个
 // idle 定时器，水位单独存在 state/timeline-source.json——只碰 timeline，不动记忆层。
@@ -3770,7 +3805,7 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
   const isWorkLog = (n) => /^【工作日志/.test(String(n?.text || ""));
   const excludeNotes = opts.excludeNoteHashes instanceof Set ? opts.excludeNoteHashes : null;
   const notes = tailJsonl(PATHS.notes, 24)
-    .filter((n) => !suppressed.has(String(n?.hash || "")) && !n?.voided && !isWorkLog(n) && !(excludeNotes && excludeNotes.has(String(n?.hash || ""))))
+    .filter((n) => !suppressed.has(String(n?.hash || "")) && !n?.voided && !reviewDueInfoOf(n, nowMs) && !isWorkLog(n) && !(excludeNotes && excludeNotes.has(String(n?.hash || ""))))
     .slice(-6);
   // 2026-12-11 丹阳：笔记默认不再进注入（绝大多数用不上；要看直接读文件或 memory_read）。
   // 需要旧行为时在 config.json 写 inject.notes = true。
@@ -3803,11 +3838,13 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
   if (!compact && (cfg?.idleConsolidate?.summary !== false)) {
     const csum = takeConsolidationSummary();
     if (csum) parts.push(`【记忆·整理】${csum}`);
+    const rdue = takeReviewDueCue();
+    if (rdue) parts.push(rdue);
   }
 
   // v0.23：工作取向时把最近一条便签（工作交接/待办）提前给出来，别让模型抓瞎
   if (primary === "work" && want("memo")) {
-    const memoTail = tailJsonl(PATHS.memo, 1).find((m) => !suppressed.has(String(m?.hash || "")));
+    const memoTail = tailJsonl(PATHS.memo, 1).find((m) => !suppressed.has(String(m?.hash || "")) && !m?.voided && !reviewDueInfoOf(m, nowMs));
     if (memoTail && memoTail.text) parts.push(`【最近便签】${clip(memoTail.text, 220)}`);
   }
 
@@ -3816,7 +3853,7 @@ function buildInjectionText(cfg, coreUsed = 0, lines = null, opts = {}) {
   const diaryFiles = opts.skipDiary || !want("diary") ? [] : dirJsonl(PATHS.diaryDir);
   // 2026-11-20：日记层里 turn 占 98.6%，注入「最近日记」时不能把"刚才说过的话"当日记再喂一遍
   const recentDiaries = (diaryFiles.length ? tailJsonl(diaryFiles[diaryFiles.length - 1], 200) : []).filter(
-    (d) => !suppressed.has(String(d?.hash || "")) && !d?.voided && String(d?.kind || "") !== "turn",
+    (d) => !suppressed.has(String(d?.hash || "")) && !d?.voided && !reviewDueInfoOf(d, nowMs) && String(d?.kind || "") !== "turn",
   );
   const pickedDiaries = [];
   for (let i = recentDiaries.length - 1; i >= 0 && pickedDiaries.length < 2; i -= 1) {
@@ -6564,11 +6601,25 @@ function searchIndexSignature(files) {
 //      （写入侧暂时不产生 until，是给计划类条目留的口子）
 // 为什么不学「语义判断」那一套：那要模型去猜「我嗓子好了」是否等于「感冒不再成立」，猜错就误关；
 // 我们宁可笨一点——只有「我明说了取代」和「时间到了」两种结束。
+// 2026-12-23：可选「记忆保质期」——写入时给 reviewAfterDays，到 verifiedAt+天数 就读作待复核。
+// 只读时推导，不改库；没有这两个字段的旧条目永远不过期（零迁移）。
+function reviewDueInfoOf(entry, now = Date.now()) {
+  const days = Number(entry?.reviewAfterDays);
+  if (!Number.isFinite(days) || days <= 0) return null;
+  const v = Date.parse(String(entry?.verifiedAt || ""));
+  if (!Number.isFinite(v)) return null;
+  const due = v + days * 86400000;
+  if (!(now >= due)) return null;
+  return { reason: "待复核", at: new Date(due).toISOString(), by: "", verifiedAt: new Date(v).toISOString(), reviewAfterDays: days };
+}
+
 function endedInfoOf(entry, supersededBy, now = Date.now()) {
   const hash = entry?.hash ? String(entry.hash) : "";
   if (hash && supersededBy.has(hash)) return supersededBy.get(hash);
   const until = entry?.until ? Date.parse(String(entry.until)) : NaN;
   if (Number.isFinite(until) && until < now) return { reason: "到期", at: new Date(until).toISOString(), by: "" };
+  const review = reviewDueInfoOf(entry, now);
+  if (review) return review;
   return null;
 }
 
@@ -6870,7 +6921,7 @@ function formatSearchHit(doc, srcIdx) {
   // v0.37（B-74）：已结束的条目照样能查回，但必须标出来——「真但过期」不是「假的」
   // 2026-12-12：失效时间优先——记了 invalidFrom 就显示「X 起失效」，否则回落到登记日
   const endedWhen = doc.ended?.invalidFrom ? ` · ${localDayOf(doc.ended.invalidFrom)} 起失效` : doc.ended?.at ? ` · ${String(doc.ended.at).slice(0, 10)}` : "";
-  const endedMark = doc.ended ? `〔已结束：${clip(String(doc.ended.reason || ""), 30)}${endedWhen}〕` : "";
+  const endedMark = doc.ended ? (doc.ended.reason === "待复核" ? `〔待复核到点${endedWhen}〕` : `〔已结束：${clip(String(doc.ended.reason || ""), 30)}${endedWhen}〕`) : "";
   // 2026-11-25 关系往来：主册命中时附最近几条往来（副册只给摘要行，不整篇注入）
   const ledgerTail = entry?.ledger ? ledgerTailLines(entry, LEDGER_TAIL_SHOWN) : [];
   const ledgerPart = ledgerTail.length ? `\n    ${ledgerLabelOf(entry)}： ${ledgerTail.join(" ｜ ")}` : "";
@@ -9741,8 +9792,9 @@ function buildStats() {
     const idx = ensureSearchIndex();
     const endedDocs = idx.docs.filter((d) => d && d.ended);
     const byReplaced = endedDocs.filter((d) => String(d.ended.reason || "").startsWith("被")).length;
-    const byExpire = endedDocs.length - byReplaced;
-    let line = `已结束（读时推导）：${endedDocs.length} 条（被取代 ${byReplaced} / 到期 ${byExpire}）——默认不进检索与注入，用 includeEnded 可查回`;
+    const byReview = endedDocs.filter((d) => d.ended?.reason === "待复核").length;
+    const byExpire = endedDocs.length - byReplaced - byReview;
+    let line = `已结束（读时推导）：${endedDocs.length} 条（被取代 ${byReplaced} / 到期 ${byExpire} / 待复核 ${byReview}）——默认不进检索与注入，用 includeEnded 可查回`;
     if (idx.danglingSupersedes && idx.danglingSupersedes.length) {
       line += `；⚠ supersedes 指向不存在的 hash ${idx.danglingSupersedes.length} 个（${idx.danglingSupersedes.slice(0, 3).join("、")}）——这条链是断的，去修`;
     }
@@ -11246,6 +11298,26 @@ function writeMemoryCore(args) {
     if (Number.isNaN(untilMs)) return `until 不是合法日期：「${untilRaw}」。用 YYYY-MM-DD 或带时区的 ISO。`;
     untilISO = new Date(untilMs).toISOString();
   }
+  // 2026-12-23：可选「记忆保质期」——reviewAfterDays 只在写入/续期那刻给；0=取消复核。
+  const reviewRaw = args.reviewAfterDays;
+  const reviewGiven = reviewRaw !== undefined && reviewRaw !== null && String(reviewRaw).trim() !== "";
+  let reviewAfterDays = 0;
+  if (reviewGiven) {
+    const n = Number(reviewRaw);
+    if (!Number.isInteger(n) || n < 0 || n > 3650) return `reviewAfterDays 必须是 0–3650 的整数天（收到「${String(reviewRaw)}」）。`;
+    reviewAfterDays = n;
+  }
+  const applyReview = (entry, old = null) => {
+    if (reviewGiven) {
+      if (reviewAfterDays > 0) { entry.verifiedAt = ts; entry.reviewAfterDays = reviewAfterDays; }
+      else { delete entry.verifiedAt; delete entry.reviewAfterDays; }
+    } else if (old && Number(old.reviewAfterDays) > 0) {
+      entry.verifiedAt = old.verifiedAt;
+      entry.reviewAfterDays = old.reviewAfterDays;
+    }
+    return entry;
+  };
+
   // 2026-12-12：取代的失效时间与变更类型（只在「取代」那条路上落库，其它写法忽略）
   const invalidFromRaw = String(args.invalidFrom || "").trim();
   let invalidFromISO = "";
@@ -11263,6 +11335,7 @@ function writeMemoryCore(args) {
     const proof = String(args.proof || "").trim();
     if (proof) entry.proof = clip(proof, 160);
     if (untilISO) entry.until = untilISO;
+    applyReview(entry);
     return entry;
   };
 
@@ -11358,6 +11431,7 @@ function writeMemoryCore(args) {
     if (sourceKind) entry.source_kind = sourceKind;
     if (tags.length) entry.tags = tags;
     if (supersedes.length) entry.supersedes = supersedes;
+    applyReview(entry, old);
     if (at >= 0) { entry.updatedAt = ts; rows[at] = entry; writeJsonl(PATHS.experiences, rows); }
     else appendJsonl(PATHS.experiences, entry);
     const matLabel = maturity === "confirmed" ? "已验证" : "候选";
@@ -11398,6 +11472,7 @@ function writeMemoryCore(args) {
     const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
+      applyReview(entry, old);
       {
         const oldVal = slotValueOf("relation", old);
         if (oldVal && normSlotValue(oldVal) !== normSlotValue(meaning)) {
@@ -11475,6 +11550,7 @@ function writeMemoryCore(args) {
     const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
+      applyReview(entry, old);
       {
         const oldVal = slotValueOf("user", old);
         if (oldVal && normSlotValue(oldVal) !== normSlotValue(text)) {
@@ -11564,7 +11640,9 @@ function writeMemoryCore(args) {
       const at = rows.findIndex((r) => String(r.hash || "").toLowerCase().startsWith(editHash));
       if (at < 0) return `没找到要改的笔记（hash ${editHash}）；先用 memory_read mode=locate 定位。`;
       const old = rows[at];
-      rows[at] = { ...old, text, keywords: keywordsOf(text), editedAt: ts };
+      const edited = { ...old, text, keywords: keywordsOf(text), editedAt: ts };
+      applyReview(edited, old);
+      rows[at] = edited;
       writeJsonl(PATHS.notes, rows);
       return `已修改笔记 #${String(old.hash || "").slice(0, 8)}（原地改，没另起版本）`;
     }
@@ -11637,6 +11715,7 @@ function writeMemoryCore(args) {
     const conflictMode = conflictModeOf(args.conflict);
     if (at >= 0) {
       const old = rows[at];
+      applyReview(entry, old);
       {
         const oldVal = slotValueOf("saying", old);
         if (oldVal && normSlotValue(oldVal) !== normSlotValue(meaning)) {
@@ -14317,6 +14396,7 @@ function apply(ctx) {
             idleConsolidationTimers.delete(sessionId);
             if (Date.now() - (lastActiveAt.get(sessionId) || 0) < ic.idleMinutes * 60000) return;
             safe("空闲整理", () => runIdleConsolidation());
+            safe("待复核到期扫描", () => scanReviewDue());
             safe("空闲来源回填", () => runIdleTimelineSourceBackfill());
           }, Math.max(1, Number(ic.idleMinutes) || 30) * 60000);
           if (timer.unref) timer.unref();
@@ -14516,7 +14596,7 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "【手动·写记忆】写长期记忆（layer 必填）。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法）；有看图条件就写 visual（≤120 字）；先 candidate，验证过才 confirmed。",
+        "【手动·写记忆】写长期记忆（layer 必填）。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法）；有看图条件就写 visual（≤120 字）；先 candidate，验证过才 confirmed。。可选 reviewAfterDays 给这条设复核期：到点读作待复核，默认注入/检索不再带出（原文还在）。",
       parameters: {
         type: "object",
         properties: {
@@ -14565,6 +14645,7 @@ function apply(ctx) {
           visual: { type: "string", description: "experience：看图条件（≤120 字）——图里出现什么画面时该想起这张卡；无字图靠它让模型对照图片判断" },
           triggers: { type: "array", items: { type: "string" }, description: "experience：以后可能触发的说法（≤6 个，每个≤24 字）" },
           maturity: { type: "string", enum: ["candidate", "confirmed"], description: "experience：candidate 候选（默认）/ confirmed 经验证" },
+          reviewAfterDays: { type: "number", description: "可选：复核期（天，1–3650；0=取消）。写入时记 verifiedAt=现在；到 verifiedAt+天数后这条读作待复核，默认注入/检索不再带出（原文还在，memory_read includeEnded 或 mode=locate 可看回）。续期=对同条再 memory_write 并带 reviewAfterDays。" },
         },
         required: [],
       },
@@ -16155,7 +16236,7 @@ const plugin = {
   apply,
 };
 
-export { hardDeleteNote, clipHeadTail, runIdleConsolidation, runIdleTimelineSourceBackfill, extractSourceUrls, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, searchMemoryWithTimelineFilter, timelineFilterOf, timelineFilterData, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export {hardDeleteNote, clipHeadTail, runIdleConsolidation, runIdleTimelineSourceBackfill, extractSourceUrls, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, searchMemoryWithTimelineFilter, timelineFilterOf, timelineFilterData, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows, reviewDueInfoOf, collectReviewDue, scanReviewDue, takeReviewDueCue, readReviewDueState };
 export default plugin;
 
 
