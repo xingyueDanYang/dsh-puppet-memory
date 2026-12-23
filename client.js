@@ -1822,6 +1822,7 @@ window.__ModuleLoader__.load({
       { value: 'all', label: 'filter.all' },
       { value: 'attachment', label: 'card.source.attachment' },
       { value: 'read_image', label: 'card.source.read_image' },
+      { value: 'memory', label: 'card.source.memory' },
     ]
     var PROVENANCE_FILTER_OPTIONS = [
       { value: 'all', label: 'filter.all' },
@@ -1835,13 +1836,13 @@ window.__ModuleLoader__.load({
     ]
 
     var zh = {
-      'view.label': '看过的图片',
-      'page.title': '看过的图片',
+      'view.label': '图片',
+      'page.title': '图片',
       'page.count': '共 {count} 张',
-      'page.hint': '仅此会话 · 按时间倒序 · 来自你发送的图片附件和 AI 读图看过的本地图片 · 出处取木偶记忆的图片记录 · 临时池上限 5000 张 / 2GB，超了清最旧；主动记忆另算',
-      'page.emptyTitle': '还没有看过的图片',
-      'page.emptyText': '在此会话发送图片附件，或让助手读一张本地图片，它就会出现在这里。',
-      'page.loading': '正在读取此会话的图片记录…',
+      'page.hint': '本会话看过的图片 + 木偶记忆记下的图片 · 按时间倒序 · 出处取木偶记忆的图片记录 · 临时池上限 5000 张 / 2GB，超了清最旧',
+      'page.emptyTitle': '还没有图片',
+      'page.emptyText': '在此会话发送图片附件，或让助手读一张本地图片；木偶记忆记下的图片也会自动出现在这里。',
+      'page.loading': '正在读取图片记录…',
       'filter.source': '来源',
       'filter.all': '全部',
       'filter.emptyTitle': '没有符合条件的图片',
@@ -1860,6 +1861,7 @@ window.__ModuleLoader__.load({
       'card.openNamed': '查看大图：{name}',
       'card.source.attachment': '对话附件',
       'card.source.read_image': '读图',
+      'card.source.memory': '记忆库',
       'card.unnamed': '未命名图片',
       'card.loading': '加载中…',
       'card.loadFailed': '加载失败，点击重试',
@@ -1875,10 +1877,10 @@ window.__ModuleLoader__.load({
     }
 
     var en = {
-      'view.label': 'Viewed images',
-      'page.title': 'Viewed images',
+      'view.label': 'Images',
+      'page.title': 'Images',
       'page.count': 'Total: {count}',
-      'page.hint': 'This session only · Newest first · Image attachments you sent and local images read with read_image · Provenance comes from Puppet Memory image records · Temporary pool cap: 5000 images / 2GB, oldest evicted first; memory assets are not counted',
+      'page.hint': 'Images viewed in this session + images saved in Puppet Memory · Newest first · Provenance comes from Puppet Memory image records · Temporary pool cap: 5000 images / 2GB, oldest evicted first',
       'page.emptyTitle': 'No viewed images yet',
       'page.emptyText': 'Send an image attachment in this session, or have the assistant view a local image with read_image, and it will appear here.',
       'page.loading': 'Loading this session’s image history…',
@@ -1900,6 +1902,7 @@ window.__ModuleLoader__.load({
       'card.openNamed': 'View full image: {name}',
       'card.source.attachment': 'Attachment',
       'card.source.read_image': 'read_image',
+      'card.source.memory': 'Memory library',
       'card.unnamed': 'Unnamed image',
       'card.loading': 'Loading…',
       'card.loadFailed': 'Could not load · Click to retry',
@@ -2482,7 +2485,7 @@ window.__ModuleLoader__.load({
     }
 
     function sourceLabelOf(kind, t) {
-      return t(kind === 'attachment' ? 'card.source.attachment' : 'card.source.read_image')
+      return t(kind === 'attachment' ? 'card.source.attachment' : kind === 'memory' ? 'card.source.memory' : 'card.source.read_image')
     }
 
     function orderEntries(entries) {
@@ -2821,7 +2824,7 @@ window.__ModuleLoader__.load({
       var entries = useProjection(PROJECTION_KEY)
       var Portal = useDocumentPortal ? useDocumentPortal() : null
       var loaded = Array.isArray(entries)
-      var list = useMemo(function () {
+      var sessionList = useMemo(function () {
         return loaded ? orderEntries(entries) : EMPTY_LIST
       }, [entries, loaded])
 
@@ -2840,6 +2843,60 @@ window.__ModuleLoader__.load({
       var quoteFilterPair = useState('all')
       var quoteFilter = quoteFilterPair[0]
       var setQuoteFilter = quoteFilterPair[1]
+      var memoryImagesPair = useState(null)
+      var memoryImages = memoryImagesPair[0]
+      var setMemoryImages = memoryImagesPair[1]
+
+      var memoryShas = useMemo(function () {
+        var map = {}
+        var items = Array.isArray(memoryImages) ? memoryImages : EMPTY_LIST
+        for (var mi = 0; mi < items.length; mi += 1) {
+          var key = String(items[mi].sha256 || items[mi].id || '').toLowerCase()
+          if (/^[0-9a-f]{64}$/.test(key)) map[key] = true
+        }
+        return map
+      }, [memoryImages])
+
+      var list = useMemo(function () {
+        if (!loaded) return EMPTY_LIST
+        var combined = sessionList.slice()
+        var items = Array.isArray(memoryImages) ? memoryImages : EMPTY_LIST
+        if (items.length === 0) return combined
+        for (var i = 0; i < combined.length; i += 1) {
+          var existing = provenanceKeyOf(combined[i])
+          if (existing && memoryShas[existing]) combined[i] = Object.assign({}, combined[i], { inMemory: true })
+        }
+        var seen = {}
+        for (var si = 0; si < combined.length; si += 1) {
+          var key = provenanceKeyOf(combined[si])
+          if (key) seen[key] = true
+        }
+        for (var m = 0; m < items.length; m += 1) {
+          var item = items[m]
+          var sha = String(item.sha256 || item.id || '').toLowerCase()
+          if (!/^[0-9a-f]{64}$/.test(sha) || seen[sha]) continue
+          seen[sha] = true
+          var when = Number(item.time)
+          if (!Number.isFinite(when)) when = Date.parse(item.addedAt) || 0
+          combined.push({
+            id: 'memory:' + sha,
+            kind: 'memory',
+            time: when,
+            seq: 0,
+            index: 0,
+            path: String(item.name || item.file || sha),
+            attachment: {
+              attachmentId: 'sha256:' + sha,
+              name: String(item.name || item.file || sha),
+              bytes: Number(item.bytes) || 0,
+              width: 0, height: 0,
+              mediaType: 'image/*',
+              memoryAsset: true,
+            },
+          })
+        }
+        return orderEntries(combined)
+      }, [sessionList, loaded, memoryImages, memoryShas])
 
       useEffect(function () {
         var live = true
@@ -2856,6 +2913,7 @@ window.__ModuleLoader__.load({
             if (!live) return
             if (outcome.data && outcome.data.ok === true && outcome.data.provenance && typeof outcome.data.provenance === 'object') {
               setProvenance(outcome.data.provenance)
+              setMemoryImages(Array.isArray(outcome.data.memoryImages) ? outcome.data.memoryImages : EMPTY_LIST)
               setProvenanceNotice('')
             } else {
               setProvenanceNotice(t('provenance.loadFailed') + 'HTTP ' + outcome.status)
@@ -2867,7 +2925,7 @@ window.__ModuleLoader__.load({
         return function () { live = false }
       }, [])
 
-      var sourceCounts = { all: list.length, attachment: 0, read_image: 0 }
+      var sourceCounts = { all: list.length, attachment: 0, read_image: 0, memory: Array.isArray(memoryImages) ? memoryImages.length : 0 }
       for (var countIndex = 0; countIndex < list.length; countIndex += 1) {
         var counted = list[countIndex]
         if (counted.kind === 'attachment' || counted.kind === 'read_image') sourceCounts[counted.kind] += 1
@@ -2887,7 +2945,8 @@ window.__ModuleLoader__.load({
       var visibleList = useMemo(function () {
         if (!loaded) return EMPTY_LIST
         return list.filter(function (entry) {
-          if (sourceFilter !== 'all' && entry.kind !== sourceFilter) return false
+          if (sourceFilter === 'memory') { if (!memoryShas[provenanceKeyOf(entry)]) return false }
+          else if (sourceFilter !== 'all' && entry.kind !== sourceFilter) return false
           if (provenanceFilter !== 'all' || quoteFilter !== 'all') {
             var pvRows = provenance === null ? EMPTY_LIST : (provenanceOfEntry(entry, provenance) || EMPTY_LIST)
             if (provenanceFilter === 'with' && pvRows.length === 0) return false
@@ -2897,7 +2956,7 @@ window.__ModuleLoader__.load({
           }
           return true
         })
-      }, [list, loaded, sourceFilter, provenance, provenanceFilter, quoteFilter])
+      }, [list, loaded, sourceFilter, provenance, provenanceFilter, quoteFilter, memoryShas])
 
       var selectedPair = useState(null)
       var selectedId = selectedPair[0]
@@ -3034,10 +3093,16 @@ window.__ModuleLoader__.load({
           locale: NS,
           label: function () { return t('view.label') },
           inject: function (sessionId) {
+            var memoryImageUrl = function (attachment) {
+              var sha = String(attachment && attachment.attachmentId || '').replace(/^sha256:/, '').toLowerCase()
+              return PROVENANCE_API + '?image=' + encodeURIComponent(sha)
+            }
             var loadImage = function (attachment) {
+              if (attachment && attachment.memoryAsset) return Promise.resolve(memoryImageUrl(attachment))
               return ctx.uiConversation.imageUrl(sessionId, attachment)
             }
             loadImage.peek = function (attachment) {
+              if (attachment && attachment.memoryAsset) return memoryImageUrl(attachment)
               return ctx.uiConversation.peekImageUrl(sessionId, attachment)
             }
             return { loadImage: loadImage }

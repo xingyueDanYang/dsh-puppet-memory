@@ -16,11 +16,12 @@ const ctx={get(n){return n==="slots"?slots:undefined},slots,effect(fn){return fn
 mod.apply(ctx);
 const view=registered.find(x=>x.spec?.name==="conversation.view");
 ok("注册了看过的图片标签",!!view,JSON.stringify(registered.map(x=>x.spec?.name)));
-ok("标签中文名",view?.spec?.label?.()==="看过的图片",view?.spec?.label?.());
+ok("标签中文名已改成语义更全的「图片」",view?.spec?.label?.()==="图片",view?.spec?.label?.());
 const dict=dictionaries[view?.spec?.locale];
 ok("中文读图筛选标签",dict?.zh?.["card.source.read_image"]==="读图",dict?.zh?.["card.source.read_image"]);
 ok("新增出处筛选文案",dict?.zh?.["filter.provenance"]==="出处"&&dict?.zh?.["filter.provenance.with"]==="已记入木偶记忆",JSON.stringify(dict?.zh).slice(0,200));
 ok("新增引用筛选文案",dict?.zh?.["filter.quote"]==="引用"&&dict?.zh?.["filter.quote.verbatim"]==="原文"&&dict?.zh?.["filter.quote.paraphrase"]==="转述");
+ok("记忆库来源译文",dict?.zh?.["card.source.memory"]==="记忆库",dict?.zh?.["card.source.memory"]);
 ok("中文词典不再有 read_image 文案",!Object.values(dict?.zh||{}).includes("read_image"));
 ok("中文词典键与英文一致",JSON.stringify(Object.keys(dict?.zh||{}).sort())===JSON.stringify(Object.keys(dict?.en||{}).sort()));
 ok("client 里有出处/引用的 state 与过滤",/provenanceFilter/.test(src)&&/quoteFilter/.test(src)&&/PROVENANCE_FILTER_OPTIONS/.test(src));
