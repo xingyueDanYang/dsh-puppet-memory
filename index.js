@@ -7350,6 +7350,65 @@ export async function buildVisionTriggerText(messages, opts = {}) {
   lines.push("拿不准就先写一句你看到的画面，再 memory_read mode=search layer=experience query=<那句里最具体的两个词>。");
   return lines.join("\n").slice(0, 1200);
 }
+// 2026-12-23：标签条目 → memory_read 的可选预筛（只做「先缩圈」，不替代字面轴）。
+// 传 contentType / subtype / direction 才启用；只查打过标签的对话原文。没有命中就回退
+// 普通检索——标签只覆盖一部分轮次（当前 1167/8454），不能当硬门槛。
+const TL_FILTER_CANON = ["工作", "学习", "日常", "知识", "技术", "引用", "DSH"];
+const TL_FILTER_ALIASES = { 生活: ["日常"], 外部资料: ["引用"], 知识技术: ["知识", "技术"], "知识/技术": ["知识", "技术"] };
+const TL_FILTER_TYPES = ["日常", "工作", "学习", "知识技术", "其他", "未分类"];
+function timelineFilterOf(opts = {}) {
+  const type = String(opts.contentType ?? "").trim();
+  const subtype = String(opts.subtype ?? "").trim();
+  const dirs = new Set();
+  const raw = opts.direction;
+  for (const item of (Array.isArray(raw) ? raw : raw == null ? [] : [raw])) {
+    for (const tok of String(item).split(/[,，、\s]+/).filter(Boolean)) {
+      if (TL_FILTER_CANON.includes(tok)) dirs.add(tok);
+      else if (TL_FILTER_ALIASES[tok]) for (const d of TL_FILTER_ALIASES[tok]) dirs.add(d);
+      else return { error: `direction 不认识「${tok}」（可用：${TL_FILTER_CANON.join("/")}；别名：生活、外部资料、知识技术）` };
+    }
+  }
+  if (type && !TL_FILTER_TYPES.includes(type)) return { error: `contentType 只能是：${TL_FILTER_TYPES.join("/")}` };
+  if (!type && !subtype && !dirs.size) return null;
+  const layers = Array.isArray(opts.layers) ? opts.layers : String(opts.layer || "").split(",").map((x) => x.trim()).filter(Boolean);
+  if (layers.length && !layers.includes("all") && !layers.includes("dialogue")) {
+    return { error: "标签筛选只作用于对话原文层：layer 请用 dialogue 或 all，或去掉标签筛" };
+  }
+  return { type: type || null, subtype: subtype || null, dirs: [...dirs] };
+}
+function timelineFilterData(f) {
+  let rows;
+  try { rows = fs.readFileSync(path.join(PATHS.deep, "timeline.jsonl"), "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l)); } catch { return null; }
+  const keys = new Set(); let rounds = 0;
+  for (const e of rows) {
+    if (f.type && e?.content?.type !== f.type) continue;
+    if (f.subtype && e?.content?.subtype !== f.subtype) continue;
+    if (f.dirs.length && !f.dirs.some((d) => Array.isArray(e.labels) && e.labels.includes(d))) continue;
+    for (const r of e.rounds || []) {
+      if (r.hash) keys.add("h:" + r.hash);
+      if (r.where) keys.add("w:" + r.where);
+      rounds += 1;
+    }
+  }
+  return { keys, rounds };
+}
+function timelineFilterSummary(f) {
+  return [f.type ? "type=" + f.type : "", f.subtype ? "subtype=" + f.subtype : "", f.dirs.length ? "direction=" + f.dirs.join("+") : ""].filter(Boolean).join("、");
+}
+function searchMemoryWithTimelineFilter(query, opts = {}) {
+  const f = timelineFilterOf(opts);
+  if (f?.error) return f.error;
+  if (!f) return searchMemory(query, opts);
+  const data = timelineFilterData(f);
+  if (!data || !data.rounds) return searchMemory(query, opts) + `\n（标签筛：${timelineFilterSummary(f)} 没有可用的标签轮次；已走原检索）`;
+  const hit = searchMemory(query, { ...opts, _timelineKeys: data.keys });
+  if (typeof hit === "string" && hit.trim().startsWith("没有找到")) {
+    const plain = searchMemory(query, opts);
+    return plain + `\n（标签筛 ${timelineFilterSummary(f)} 命中 0 条（标签轮 ${data.rounds}）；已回退普通检索）`;
+  }
+  return `（标签筛：${timelineFilterSummary(f)}｜标签轮 ${data.rounds}）\n${hit}`;
+}
+
 function searchMemory(query, layer, limit, tag, includeVoided = false, minScore = 0, includeEnded = false, extra = {}) {
   // 兼容两种调用：旧的位置参数；新的 options 对象（memory_read 的 search 模式用后者）
   if (layer && typeof layer === "object") {
@@ -7470,6 +7529,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   }
   let dialogueAllowed = false;
   for (const df of allowed) if (rel(df).startsWith("deep/dialogue/")) { dialogueAllowed = true; break; }
+  const timelineKeys = opts._timelineKeys instanceof Set ? opts._timelineKeys : null;
 
   const candidates = [];
   // v0.40（B-98）：字面兜底。BM25 只要一个二元组都不重合就丢（"住几楼" 问、"住四楼" 写），
@@ -7515,6 +7575,12 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   if (sinceMs !== null || untilMs !== null) ageDecayOn = false;
   for (const doc of docsToScan) {
     if (!allowed.has(doc.file)) continue;
+    if (timelineKeys) {
+      const te = doc.entry || {};
+      if (te.kind !== "dialogue") continue;
+      const tlHit = (te.sourceHash && timelineKeys.has("h:" + te.sourceHash)) || (te.where && timelineKeys.has("w:" + te.where));
+      if (!tlHit) continue;
+    }
     if (diaryPre && diaryPre.size) {
       const relPath = rel(doc.file);
       if (relPath.startsWith("behavior/diary/") && !diaryPre.has(relPath)) continue;
@@ -14384,7 +14450,7 @@ function apply(ctx) {
         try {
           if (String(args?.scope || "") === "context") return searchSocialContext(social, args || {});
           const lex = lexiconExpand(args?.query, lexiconSpeakerOf(String(exec?.agent?.session?.header?.id || "")));
-          let res = await Promise.resolve(searchMemory(lex.query, {
+          let res = await Promise.resolve(searchMemoryWithTimelineFilter(lex.query, {
             contextSession: String(exec?.agent?.session?.header?.id || ""),
             layer: args?.layer,
             layers: args?.layers,
@@ -14399,6 +14465,9 @@ function apply(ctx) {
             asOf: args?.asOf,
             status: args?.status,
             kind: args?.kind,
+            contentType: args?.contentType,
+            subtype: args?.subtype,
+            direction: args?.direction,
           }));
           // 2026-12-22：手动 memory_read 检索也补盲——字面一条都没找到、没有
           // 时间/层/作废过滤、且 semanticRecall.enabled=true 时，才按向量在
@@ -15813,7 +15882,7 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；字面没找到、只有字面兜底、或只捞到已标废旧版时，若开语义召回，会再补 1 条向量候选（手动阈值最高 0.75；只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
+        "读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；search 还可带 contentType / subtype / direction：先用 deep/timeline.jsonl 的标签条目缩圈，只查已标对话原文，没命中回退普通检索（标签是预筛不是门槛）；字面没找到、只有字面兜底、或只捞到已标废旧版时，若开语义召回，会再补 1 条向量候选（手动阈值最高 0.75；只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
@@ -15825,6 +15894,9 @@ function apply(ctx) {
           until: { type: "string", description: "search：此时间之前，YYYY-MM-DD（含 23:59:59）或带时区 ISO" },
           limit: { type: "number", description: "search 最多条数（默认 20）；locate 每页字数（200–8000，默认 2000）；recall 最多条数（默认 30）" },
           includeVoided: { type: "boolean", description: "search：连已标废也返回（默认不；行首标〔已标废〕）" },
+          contentType: { type: "string", description: "search：按标签条目的 content.type 预筛（日常/工作/学习/知识技术/其他）；只查已标对话原文，未命中回退普通检索" },
+          subtype: { type: "string", description: "search：按标签条目的 content.subtype 预筛（如 做计划/正在干/事后复盘/知识/技术/综合/打招呼/睡觉）" },
+          direction: { type: "string", description: "search：按方向标签预筛，可逗号分隔多个（任一命中）：工作/学习/日常/知识/技术/引用/DSH；别名 生活=日常、外部资料=引用、知识技术=知识+技术" },
           hash: { type: "string", description: "locate：条目 hash（前 8 位即可）" },
           keyword: { type: "string", description: "locate：关键词（子串，hash 备选）" },
           context: { type: "number", description: "locate：命中行前后行数（0–10，默认 0）" },
@@ -15985,7 +16057,7 @@ const plugin = {
   apply,
 };
 
-export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
+export { hardDeleteNote, clipHeadTail, runIdleConsolidation, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, searchMemoryWithTimelineFilter, timelineFilterOf, timelineFilterData, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows };
 export default plugin;
 
 
