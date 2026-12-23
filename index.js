@@ -38,6 +38,8 @@ import zlib from "node:zlib";
 import { createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths } from "./social.js";
 import { lastAssistantTextId, lastUserText } from "./state.js";
 import { normalizePersonaHint, personaHintLine } from "./persona-hint.js";
+// 2026-12-23：用户情绪值（反向情绪）——插件按词表猜用户的心情，模型只读。
+import { moodTick, renderMoodLine, markMoodInjected, MOOD_DEFAULTS } from "./mood.js";
 // 2026-12-23：「看过的图片」并入木偶记忆，原独立插件（viewed-images）的 host 半边照搬过来
 import { apply as applyViewedImages } from "./viewed-images/index.js";
 
@@ -1080,6 +1082,10 @@ function defaultConfig() {
     // 默认关。池子只收 auto-summary 和「不带工具调用」的纯对话轮（干活流水一律不进），
     // 抽过的 hash 记进 deep/daily-recall.jsonl，不再抽；minAgeDays 保证不捞最近几天的。
     dailyRecall: { enabled: false, perDay: 1, months: 2, maxChars: 120, minAgeDays: 7 },
+    // 2026-12-23 丹阳：反向情绪——猜的是用户的情绪，不是模型自己的。
+    // 单一情绪值 -10..+10，0=平静；词表算，模型只读。每小时往 0 回 1；睡醒（≥6h 没说话）向 0 挪 3；
+    // 隔 30 分钟或 10 轮（用户消息）才注入一次。
+    userMood: { enabled: true, min: -10, max: 10, decayMinutes: 60, wakeGapHours: 6, wakeShift: 3, injectMinutes: 30, injectTurns: 10, maxPerTurn: 2 },
     // 2026-12-06：记录册的「发言人」取值（平台无关，默认空表=关）。
     // 通道各不相同：QQ / 微信 / 钉钉 / 其他平台把发言人放在哪，由这里点路径告诉插件。
     //   kinds：只在这些 source.kind 上取（空=不限）；fields：依次尝试的点路径，空=用内置那串。
@@ -1324,6 +1330,7 @@ function loadConfig() {
   merged.search = { ...defaultConfig().search, ...(cfg.search || {}) };
   merged.cueprompt = { ...defaultConfig().cueprompt, ...(cfg.cueprompt || {}) };
   merged.semanticRecall = { ...defaultConfig().semanticRecall, ...(cfg.semanticRecall || {}) };
+  merged.userMood = { ...defaultConfig().userMood, ...(cfg.userMood || {}) };
   merged.social = { ...defaultConfig().social, ...(cfg.social || {}) };
   merged.social.sceneKeys = { ...defaultConfig().social.sceneKeys, ...((cfg.social && cfg.social.sceneKeys) || {}) };
   if (!Array.isArray(merged.sessions.disabled)) merged.sessions.disabled = [];
@@ -3935,7 +3942,7 @@ function mergeInjectionMessages(list) {
 // 压缩、复位、会话结束时清空：那些内容已经从上下文里消失，得允许重发。
 const sentBlockHashes = new Map(); // sessionId -> Set(sha1)
 const dedupeLogged = new Map(); // sessionId -> Set(块名)：同一个块只报一次「去重」回执
-const ALWAYS_SEND_BLOCKS = new Set(["reset", "rules", "core", "core_state", "persona"]);
+const ALWAYS_SEND_BLOCKS = new Set(["reset", "rules", "core", "core_state", "persona", "mood"]);
 
 function blockText(msg) {
   const c = msg && msg.content;
@@ -13360,6 +13367,22 @@ function apply(ctx) {
         phPhase.lastUserKey = phaseNext.lastUserKey;
         const isNewUserTurn = phaseNext.isNew;
         if (isNewUserTurn) plan.turn += 1;
+        // 2026-12-23 丹阳（反向情绪）：猜的是用户的情绪。只在新的用户消息上算一次；
+        // 数值由插件按词表算，模型只读；不进检索权重/重要度。
+        let moodText = "";
+        if (isNewUserTurn) {
+          try {
+            const mcfg = { ...MOOD_DEFAULTS, ...(((loadConfig() || {}).userMood) || {}) };
+            if (mcfg.enabled !== false) {
+              const moodFile = path.join(PATHS.stateDir, "mood.json");
+              const prevMood = readJson(moodFile, null) || {};
+              const moodTextIn = lastUserText(decision.messages || []).text || "";
+              const moodResult = moodTick(prevMood, moodTextIn, Date.now(), mcfg);
+              writeJson(moodFile, moodResult.state);
+              if (moodResult.due) moodText = renderMoodLine(moodResult.state);
+            }
+          } catch (err) { diag(`用户情绪更新失败：${err?.message || err}`); }
+        }
         // v1.9.1：**新会话第一轮也要强补充**——否则只给弱提示，模型要等到第 5 轮才看得见核心卡
         const justStarted = plan.turn === 1 && !resumedPlan; // 0.72.4：热载后 phase=1 但从持久相位续上，不是新会话首轮
         if (sessionId) { phaseAll[sessionId] = phPhase; writeJson(phaseFile, phaseAll); }
@@ -13940,7 +13963,7 @@ function apply(ctx) {
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText) return decision;
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !moodText) return decision;
         const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
@@ -13964,7 +13987,7 @@ function apply(ctx) {
         try {
           diag(`注入门探针 userKey=${userKey ? userKey.slice(0, 8) : "(空)"} lastUser=${lastUserInjected.get(sessionId) ? String(lastUserInjected.get(sessionId)).slice(0, 8) : "(无)"} 内容变了=${lastInjected.get(sessionId) !== digest}`);
         } catch {}
-        if (lastInjected.get(sessionId) === digest) {
+        if (lastInjected.get(sessionId) === digest && !moodText) {
           if (injectMode === "first-step") injectedOnce.add(sessionId);
           diag("跳过注入：内容未变（指纹相同）");
           return decision;
@@ -14043,6 +14066,8 @@ function apply(ctx) {
         const handoffMessage = handoffText ? injectionMessage(handoffText) : null;
         const recallMessage = recallText ? injectionMessage(recallText) : null;
         const semanticMessage = semanticText ? injectionMessage(semanticText) : null;
+        // mood 不进 digest：到点就单独放行一次，lastInjected 仍记普通 digest，下一轮不会跟着重发别人。
+        const moodMessage = moodText ? injectionMessage(moodText) : null;
         const dueMessage = dueText ? injectionMessage(dueText) : null;
         const openingMessage = openingText ? injectionMessage(openingText) : null;
         const cueMessage = cueText ? injectionMessage(cueText) : null;
@@ -14162,6 +14187,14 @@ function apply(ctx) {
           diag(`待办区注入失败：${err?.message || err}`);
         }
         const todoMessage = todoText ? injectionMessage(todoText) : null;
+        // mood 确认要发出（走到这里才会真的发）→ 记下这一次注入时刻；值已经把这次该注入的信息给了。
+        if (moodText) {
+          try {
+            const moodFile = path.join(PATHS.stateDir, "mood.json");
+            const mstate = readJson(moodFile, null) || {};
+            writeJson(moodFile, markMoodInjected(mstate, Date.now()));
+          } catch (err) { diag(`用户情绪注入记账失败：${err?.message || err}`); }
+        }
         return {
           kind: "enter",
           messages: [...stripStaleInjections(decision.messages || []), ...mergeInjectionMessages(dedupeBlocks(sessionId, [
@@ -14177,6 +14210,7 @@ function apply(ctx) {
             ["handoff", handoffMessage],
             ["recall", recallMessage],
             ["semantic", semanticMessage],
+            ["mood", moodMessage],
             ["due", dueMessage],
             ["opening", openingMessage],
             ["cue", cueMessage],

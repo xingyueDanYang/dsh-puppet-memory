@@ -92,7 +92,10 @@
     "viewed-images/lib/image-pool.js",
     "viewed-images/lib/memory-provenance.js",
     "viewed-images/lib/provenance-api.js",
-    "docs/看过的图片.md"
+    "docs/看过的图片.md",
+    "mood.js",
+    "mood-lexicon.jsonl",
+    "docs/用户情绪.md"
   ],
   "dsh": {
     "bundle": {
