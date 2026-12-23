@@ -14596,7 +14596,7 @@ function apply(ctx) {
 
       name: "memory_write",
       description:
-        "【手动·写记忆】写长期记忆（layer 必填）。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法）；有看图条件就写 visual（≤120 字）；先 candidate，验证过才 confirmed。。可选 reviewAfterDays 给这条设复核期：到点读作待复核，默认注入/检索不再带出（原文还在）。",
+        "【手动·写记忆】写长期记忆（layer 必填）。关系层只放人和关系，不编造；无证据结论标 state=heard 并在 proof 写谁说的；出处找不到留空。返回 hash 可给 memory_read mode=locate。经验卡：layer=experience，写 situation（情境）/ judgment（判断）/ basis（依据）/ boundary（边界）/ triggers（触发说法）；有看图条件就写 visual（≤120 字）；先 candidate，验证过才 confirmed。可选 reviewAfterDays 给这条设复核期：到点读作待复核，默认注入/检索不再带出（原文还在）。",
       parameters: {
         type: "object",
         properties: {
