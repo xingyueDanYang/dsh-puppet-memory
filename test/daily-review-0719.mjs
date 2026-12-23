@@ -15,12 +15,12 @@ try {
   ok("05:00 起算新一天", b.today === "2026-12-20" && b.yesterday === "2026-12-19", JSON.stringify(b));
   const now1 = new Date("2026-12-19T18:00:00+08:00").getTime();
   const c1 = mod.buildDailyReviewCue(now1);
-  ok("没有昨日大概 → 出改卡提示", c1.includes("【记忆·每日改卡】") && c1.includes("2026-12-18 昨日大概") && c1.includes("memory_self"), c1.slice(0, 200));
+  ok("每天一开的提示改成积累+修正习惯", c1.includes("【记忆·每日习惯】") && c1.includes("2026-12-18") && c1.includes("memory_self") && c1.includes("kind=habit") && c1.includes("action=void") && c1.includes("旧习惯该改"), c1.slice(0, 300));
   mod.commitPendingSideEffects();
   ok("同一天只提醒一次（状态写盘）", mod.buildDailyReviewCue(now1) === "");
   const now2 = new Date("2026-12-20T18:00:00+08:00").getTime();
   fs.appendFileSync(path.join(TMP, "behavior", "self.jsonl"), JSON.stringify({ id: "e1", kind: "experience", text: "2026-12-19 昨日大概：昨天做了事", importance: 3, created: "", updated: "", source: "" }) + "\n", "utf8");
-  ok("昨日 already 有经历 → 不提醒", mod.buildDailyReviewCue(now2) === "");
+  ok("旧的 experience 不再挡今天的习惯提示", mod.buildDailyReviewCue(now2).includes("【记忆·每日习惯】"), String(mod.buildDailyReviewCue(now2)).slice(0, 120));
 } catch (err) { fails.push("异常：" + (err?.stack || err)); }
 if (fails.length) { console.log(`✗ daily-review-0719: ${pass} 通过，${fails.length} 失败`); for (const f of fails) console.log("  - " + f); process.exit(1); }
 console.log(`✓ daily-review-0719: ${pass} 项全部通过`);

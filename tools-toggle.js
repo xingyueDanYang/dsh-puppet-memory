@@ -57,7 +57,6 @@ const 记忆长尾 = [
   'memory_hook',
   'memory_image',
   'memory_lorebook',
-  'memory_learn',
   'memory_opening',
   'memory_grants',
   'memory_handoff',

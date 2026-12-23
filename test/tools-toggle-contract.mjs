@@ -86,6 +86,7 @@ const 定义 = [
   { name: "memory_forget" },
   { name: "memory_social" },
   { name: "memory_learn" },
+  { name: "memory_lorebook" },
   { name: "tools_toggle" },
 ];
 const 遮罩 = [];
@@ -141,10 +142,10 @@ ok("assemble 继续执行", nextRan && out3?.ok === 1);
 const r4 = await 开关2.execute({ mode: "memory-tail" }, exec);
 const deny4 = 遮罩[遮罩.length - 1];
 ok("memory-tail 返回 ok", r4.ok === true && r4.mode === "memory-tail", JSON.stringify(r4));
-ok("memory-tail 只挡低频记忆长尾，不挡核心", deny4.includes("memory_social") && deny4.includes("memory_learn") && !deny4.includes("memory_read") && !deny4.includes("memory_write") && !deny4.includes("tools_toggle"), JSON.stringify(deny4));
+ok("memory-tail 只挡低频记忆长尾，不挡核心", deny4.includes("memory_social") && deny4.includes("memory_lorebook") && !deny4.includes("memory_read") && !deny4.includes("memory_write") && !deny4.includes("tools_toggle"), JSON.stringify(deny4));
 ok("memory-tail 说明可 open 放回", String(r4.message).includes("open") && String(r4.message).includes("memory_read"), String(r4.message).slice(0, 200));
 const r5 = await 开关2.execute({ mode: "open", names: "memory_social" }, exec);
-ok("open 后 memory_social 放回，memory_learn 仍挡", r5.ok === true && 遮罩[遮罩.length - 1].join(",") === "memory_learn", JSON.stringify(r5));
+ok("open 后 memory_social 放回，memory_lorebook 仍挡", r5.ok === true && 遮罩[遮罩.length - 1].join(",") === "memory_lorebook", JSON.stringify(r5));
 let st = null; try { st = JSON.parse(fs.readFileSync(path.join(TMP, "tools-toggle.json"), "utf8")); } catch {}
 ok("open 后状态仍记 memory-tail（不是 chat）", st && st.mode === "memory-tail" && st.hidden === 1, JSON.stringify(st));
 

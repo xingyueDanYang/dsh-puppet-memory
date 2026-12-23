@@ -9,7 +9,7 @@ const mod = await import(new URL("../index.js", import.meta.url).href);
 const tools=[]; const ctx={ on(){return ()=>{};}, tools:{ register(d){tools.push(d);} }, effect(fn){try{fn()}catch{}}, get:()=>null, inject(){} };
 mod.apply(ctx);
 let pass=0; const fails=[]; const ok=(n,c,x="")=>{ if(c) pass++; else fails.push(n+(x?"（"+x+"）":"")); };
-ok("19 个工具", tools.length===19, String(tools.length));
+ok("18 个工具（memory_learn 2026-12-23 撤下）", tools.length===18, String(tools.length));
 const unlabeled = tools.filter(t=>!/^【(手动|自动)/.test(String(t.description||""))).map(t=>t.name);
 ok("每个工具开头都有【手动】或【自动】标签", unlabeled.length===0, unlabeled.join("、"));
 const noDescParam = []; for (const t of tools) for (const [k,v] of Object.entries(t.parameters?.properties||{})) if (!String(v?.description||"").trim()) noDescParam.push(t.name+"."+k);

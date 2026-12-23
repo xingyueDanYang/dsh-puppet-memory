@@ -3643,13 +3643,12 @@ export function buildDailyReviewCue(nowMs = Date.now()) {
     const stPath = path.join(PATHS.stateDir, "daily-review.json");
     const st = readJson(stPath, {}) || {};
     if (String(st.lastPromptedDate || "") === today) return "";
-    const exists = selfLayer().entries().some((e) => e && !e.voided && e.kind === "experience" && String(e.text || "").includes(yesterday + " 昨日大概"));
-    if (exists) return "";
     deferSideEffect(() => { try { writeJson(stPath, { ...st, lastPromptedDate: today, lastPromptedAt: new Date(nowMs).toISOString() }); } catch {} });
+    // 2026-12-23 丹阳：每天一开的自我层积累，从「昨日大概」改成「积累和修正习惯」。
     return [
-      "【记忆·每日改卡】",
-      "今天是 " + today + "；昨天（" + yesterday + "）的「昨日大概」还没写。",
-      "先翻昨天的工作日志/日记，挑 2-4 件和一条判断，用 memory_self action=write kind=experience 写一条，开头写「" + yesterday + " 昨日大概：…」。第二轮会显示。",
+      "【记忆·每日习惯】",
+      "今天是 " + today + "。翻一眼昨天（" + yesterday + "）的日记/工作日志：有哪些做法该留成习惯、哪些旧习惯该改？",
+      "先 memory_self action=list kind=habit 看已有的（别重复）。该留的用 memory_self action=write kind=habit text=… 写一句可照做的；旧习惯要改：先 action=void id=… reason=…，再写新的。没有值得留的就不写，别硬造。第二轮会显示「我的习惯」。",
     ].join("\n");
   } catch { return ""; }
 }
@@ -13950,7 +13949,7 @@ function apply(ctx) {
           const injectOnProbe = scProbe.enabled !== false && !(scProbe.inject && scProbe.inject.enabled === false);
           if (injectOnProbe) {
             const selfBudgetProbe = Math.min(Number((scProbe.inject && scProbe.inject.maxChars) || 3000) || 3000, 3000);
-            const selfFullProbe = selfLayer().injectText(selfBudgetProbe, { kinds: ["experience"] });
+            const selfFullProbe = selfLayer().injectText(selfBudgetProbe, { kinds: ["habit"] });
             const selfHashProbe = sha1(String(selfFullProbe || ""));
             const prevSelfProbe = lastSelfHash.get(sessionId);
             const selfChangedProbe = Boolean(prevSelfProbe) && prevSelfProbe !== selfHashProbe;
@@ -14124,11 +14123,11 @@ function apply(ctx) {
               if (t && (t.audited || (t.repaired && t.repaired.length))) diag(`自我层节奏：${JSON.stringify(t)}`);
             }
             // 2026-11-22：自我层跟三卡同一节奏（旧「每 5 轮按缺口补」已删，见 docs/三卡注入设计史.md）
-            // 2026-12-18 丹阳：自我卡做「我的经历」的显示位，3000 字；只显示 kind=experience，其它自我条目照旧存、不显示。
+            // 2026-12-23 丹阳：自我卡改「我的习惯」显示位，3000 字；只显示 kind=habit（旧的 experience 仍存、不再显示）。
             const selfBudget = Math.min(Number((sc.inject && sc.inject.maxChars) || 3000) || 3000, 3000);
             // injectText 自己会按条目边界截断并写「另有 N 条」——别再按字符硬切，
             // 否则截在半句上、还会叠出两个「用 memory_self action=list」（2026-11-22 实测踩到）。
-            const selfFull = selfLayer().injectText(selfBudget, { kinds: ["experience"] });
+            const selfFull = selfLayer().injectText(selfBudget, { kinds: ["habit"] });
             const selfHash = sha1(String(selfFull || ""));
             const prevSelf = lastSelfHash.get(sessionId);
             const selfChanged = Boolean(prevSelf) && prevSelf !== selfHash;
@@ -14161,11 +14160,11 @@ function apply(ctx) {
         // 0.71.4：3000 字快满（≥2700）时在自我卡末尾直接提醒整合，免得明天新写的被「另有 N 条」挤掉。
         let selfNearFull = "";
         if (selfText && selfText.length >= 2700) {
-          selfNearFull = "\n（经历已显示 " + selfText.length + " / 3000 字，快满了：写新的「昨日大概」前，先把旧经历并成一段时间线，别让它被挤掉。）";
+          selfNearFull = "\n（习惯已显示 " + selfText.length + " / 3000 字，快满了：写新习惯前先把旧的合并、标废，别被挤掉。）";
         }
         const selfMessage = selfText
           ? injectionMessage(
-              ["【记忆·我的经历】以下是" + DISPLAY_NAME + "从过去攒下来的经历大概（不是硬规则；与事实冲突就查原文）：", selfText + selfNearFull].join("\n"),
+              ["【记忆·我的习惯】以下是" + DISPLAY_NAME + "攒下来的习惯（下次该怎么做；不是硬规则；与事实冲突就查原文）：", selfText + selfNearFull].join("\n"),
             )
           : null;
         // 0.62（2026-12-08 丹阳）：用户背景只跟自我卡同一轮露一次——
@@ -14828,13 +14827,13 @@ function apply(ctx) {
 
       name: "memory_self",
       description:
-        "【手动写·审计自动】自我层：记我主动记住的 style/habit/fact/lesson；另有 experience 经历。独立 3000 字预算，不占核心卡；只有 kind=experience 进「我的经历」显示。带镜像+指纹，每几段话自动核对（config.self.audit.everyN/fixPerTurn）。write / list（默认）/ audit 只查不补 / repair 从镜像按 id 修回 / void 标废 / stats。",
+        "【手动写·审计自动】自我层：记我主动记住的 style/habit/fact/lesson；另有 experience 经历。独立 3000 字预算，不占核心卡；只有 kind=habit 进「我的习惯」显示。带镜像+指纹，每几段话自动核对（config.self.audit.everyN/fixPerTurn）。write / list（默认）/ audit 只查不补 / repair 从镜像按 id 修回 / void 标废 / stats。",
 
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["write", "list", "audit", "repair", "void", "stats"], description: "默认 list" },
-          kind: { type: "string", enum: SELF_KINDS, description: "write/list：style 风格 / habit 习惯 / fact 事情 / lesson 教训 / other 其它 / experience 经历（只它进自我卡 3000 字显示）" },
+          kind: { type: "string", enum: SELF_KINDS, description: "write/list：style 风格 / habit 习惯（只它进自我卡「我的习惯」3000 字显示）/ fact 事情 / lesson 教训 / other 其它 / experience 经历" },
           text: { type: "string", description: "write：一句话（写具体的）" },
           importance: { type: "number", description: "write：0–3，默认 1；注入按它排序" },
           id: { type: "string", description: "repair/void：条目 id（前缀即可）" },
@@ -15253,78 +15252,6 @@ function apply(ctx) {
           return `已写入${label}：${shownBody}/${budget} 字${shownBody > budget ? "（超预算，注入时会截断）" : ""}`;
         } catch (err) {
           return `核心记忆操作失败：${err?.message || err}`;
-        }
-      },
-    });
-
-    register({
-      name: "memory_learn",
-      description:
-        "【手动管·每轮自动核对】学习层（不进核心卡）：habit-add 习惯（forbid/require 需 pattern 正则，note 只记录），每轮自动核对，连对 8 轮毕业、反弹复活；habit-list / habit-track / habit-stats / habit-remove（删除归档不丢）；feedback kind=helpful/harmful 给常言加减分，3 次负反馈停用。",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: ["habit-add", "habit-list", "habit-track", "habit-stats", "habit-remove", "feedback"], description: "必填：要做什么" },
-          text: { type: "string", description: "habit-add：习惯内容" },
-          pattern: { type: "string", description: "habit-add：核对正则" },
-          mode: { type: "string", enum: ["forbid", "require", "note"], description: "habit-add：forbid 命中即违例（默认）/ require 必须命中 / note 只记录" },
-          id: { type: "string", description: "habit-track/habit-remove：习惯 id（前缀即可）" },
-          ok: { type: "boolean", description: "habit-track：本轮做到没做到" },
-          kind: { type: "string", enum: ["helpful", "harmful"], description: "feedback：helpful 有用 / harmful 有害" },
-          hash: { type: "string", description: "feedback：常言条目 hash（前缀即可）" },
-          keyword: { type: "string", description: "feedback：常言关键词（hash 找不到时）" },
-          includeInactive: { type: "boolean", description: "habit-list：连已毕业/停用也列" },
-          force: { type: "boolean", description: "荒诞习惯默认拒，用户当场要求才用 force；危险线永远拒" },
-          limit: { type: "number", description: "habit-list：最多条数，默认 50" },
-        },
-        required: ["action"],
-      },
-      output,
-      async execute(args) {
-        try {
-          const engine = learnLayer();
-          const action = String(args?.action || "");
-          if (action === "habit-add") {
-            // 2026-11-24：习惯也走同一条荒诞判据（force 只放行荒诞线）
-            const habitGate = guardWrite({ kind: "habit", text: String(args?.text ?? ""), meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
-            if (!habitGate.ok) {
-              return "拒绝：" + habitGate.reason + "要真记，带 force=true 重来。";
-            }
-            const r = engine.addHabit({ text: args?.text, pattern: args?.pattern, mode: args?.mode });
-            if (!r.ok) return `加不了：${r.error}`;
-            return `已加习惯 ${r.row.id}〔${r.row.mode}${r.row.pattern ? `｜${r.row.pattern}` : ""}〕：${r.row.text}\n（每轮自动核对；连对 ${engine.config.graduateStreak} 轮毕业，反弹复活）`;
-          }
-          if (action === "habit-list") {
-            const rows = engine.listHabits({ includeInactive: args?.includeInactive, limit: args?.limit });
-            if (!rows.length) return "还没有习惯（用 action=habit-add 加一条）。";
-            return [
-              `习惯 ${rows.filter((r) => r.active).length} 条活跃 / 共 ${rows.length}：`,
-              ...rows.map((r) => `${r.id}〔${r.active ? "活跃" : "已毕业"}·${r.mode}·连对 ${r.streak || 0}/最好 ${r.best || 0}·违例 ${r.violations || 0}〕${r.text}${r.pattern ? `  ← /${r.pattern}/` : ""}`),
-            ].join("\n");
-          }
-          if (action === "habit-track") {
-            const r = engine.trackHabit(String(args?.id || ""), args?.ok !== false);
-            if (!r.ok) return `记不了：${r.error}`;
-            return `已记：${r.row.id} 连对 ${r.row.streak}${r.row.active ? "" : "（已毕业退场）"}，违例 ${r.row.violations || 0}。`;
-          }
-          if (action === "habit-stats") {
-            const st = engine.habitStats();
-            return `习惯：活跃 ${st.active} 条、已毕业 ${st.graduated} 条、共 ${st.total} 条，最高连对 ${st.topStreak}。\n文件：${st.file}`;
-          }
-          if (action === "habit-remove") {
-            const r = engine.removeHabit(String(args?.id || ""));
-            if (!r.ok) return `删不了：${r.error}`;
-            return `已删除并归档：${r.row.id} ${r.row.text}`;
-          }
-          if (action === "feedback") {
-            const r = engine.feedback({ hash: args?.hash, keyword: args?.keyword, kind: args?.kind });
-            if (!r.ok) return `记不了：${r.error}`;
-            const row = r.row;
-            return `已记 ${args?.kind}：「${row.keyword || row.hash}」👍${row.helpful || 0} / 👎${row.harmful || 0}${row.ended ? `（已停用：${row.endedReason}）` : ""}`;
-          }
-          return "未知 action（habit-add / habit-list / habit-track / habit-stats / habit-remove / feedback）。";
-        } catch (err) {
-          return `学习层操作失败：${err?.message || err}`;
         }
       },
     });

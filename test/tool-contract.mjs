@@ -86,7 +86,7 @@ try {
   // 26 是经验预算不是宿主硬限（宿主对工具数没有上限），超了记在这里，不悄悄改。
   // 2026-12-09 工具开关 tools_toggle 是同一包的第二个组件（dsh-puppet-memory/toggle），
   // 由该组件自己注册，核心组件不注册 → 核心仍是 19；总工具数（两组件都开）20。
-  ok("注册数量 = 19", tools.length === 19, `实际 ${tools.length}`);
+  ok("注册数量 = 18（memory_learn 2026-12-23 撤下）", tools.length === 18, `实际 ${tools.length}`);
 
   const names = tools.map((t) => t.name);
   for (const want of ["memory_rules", "memory_grants", "memory_opening", "memory_read", "memory_write", "memory_handoff", "memory_backup", "memory_admin", "memory_social"]) {
