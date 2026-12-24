@@ -65,4 +65,20 @@ ok("关闭开关不出块", (await buildVisionTriggerText([msg], { cfg: { ...bas
 let out4 = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "s1", ocr: async () => ({ ok: true, text: "" }), llm: fakeLlm, modelSelection: { provider: "p", model: "m" } });
 ok("真实描述分支接线：描述→experience 命中", out4.includes(hash) && out4.includes("画面描述"), out4.slice(0, 200));
 
+// 2026-12-24：OCR 字 = 当轮触发文本（常言/书签/顺手取回等钩子共用）；只给 OCR 字，不给画面描述。
+let seenHook = "";
+let outHook = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "s1", ocr: async () => ({ ok: true, text: ocrSample, language: "zh-Hans-CN" }), onOcrText: (t) => { seenHook = t; } });
+ok("OCR 字回调给 pre-step 当触发文本", seenHook.includes("Qwen") && outHook.includes("【记忆·图触发（自动检索）】"), seenHook.slice(0, 60));
+
+let seenDescribeHook = "";
+let outHookDesc = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "s1", ocr: async () => ({ ok: true, text: "", language: "zh-Hans-CN" }), describe: async () => ({ ok: true, text: "一张聊天截图，有人说用 Qwen 7B 本地模型翻译了一整本书" }), onOcrText: (t) => { seenDescribeHook = t; } });
+ok("画面描述不当关键词触发文本（只给 OCR 字）", seenDescribeHook === "" && outHookDesc.includes("图触发"), seenDescribeHook.slice(0, 60));
+
+const expFile = path.join(TMP, "deep", "experiences.jsonl");
+const expBackup = fs.readFileSync(expFile, "utf8");
+fs.writeFileSync(expFile, "");
+let seenNoExp = "";
+const outNoExp = await buildVisionTriggerText([msg], { cfg: baseCfg, sessionId: "noexp", ocr: async () => ({ ok: true, text: ocrSample, language: "zh-Hans-CN" }), onOcrText: (t) => { seenNoExp = t; }, describe: async () => { throw new Error("describe should not run when OCR has text"); } });
+fs.writeFileSync(expFile, expBackup);
+ok("没有经验卡时也照跑 OCR 并把字交给钩子", seenNoExp.includes("Qwen") && outNoExp === "", JSON.stringify({ seen: seenNoExp.slice(0, 30), outNoExp: String(outNoExp).slice(0, 30) }));
 if (fails.length) { console.log(`失败 ${fails.length} 项：\n- ` + fails.join("\n- ")); process.exitCode = 1; } else { console.log(`通过 ${pass} 项，失败 0 项\n全部通过`); }

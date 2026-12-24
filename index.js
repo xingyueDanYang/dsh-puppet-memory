@@ -7472,9 +7472,9 @@ export async function buildVisionTriggerText(messages, opts = {}) {
   const refs = imageAttachmentsOfLastUser(messages).slice(0, Math.max(1, Number(vc.maxImages) || 2));
   if (!refs.length) return "";
   const active = activeExperienceEntries();
-  if (!active.length) return "";
   const hits = [];
   const attempts = [];
+  const ocrTexts = [];
   for (let i = 0; i < refs.length; i += 1) {
     const ref = refs[i];
     let query = "";
@@ -7502,15 +7502,23 @@ export async function buildVisionTriggerText(messages, opts = {}) {
     }
     if (!query) { attempts.push({ i, how: "no-text" }); continue; }
     attempts.push({ i, how, chars: meaningfulCharCount(query) });
+    if (how === "OCR") ocrTexts.push(query);
+    if (!active.length) continue; // 没有经验卡也照跑 OCR：字还要喂给常言/书签/顺手取回等关键词钩子
     const res = String(searchMemory(query, { layer: "experience", limit: Math.max(1, Number(vc.maxHits) || 2), charFallback: false }) || "");
     // 光靠 searchMemory 的 minScore 分不开：无关长截图可能拿「12 / 18」两个数字词撞上经验。这里要求 >=2 个非纯数字共有词。
     const gotHashes = new Set([...res.matchAll(/#([0-9a-f]{16})/g)].map((m) => m[1]));
     const sound = active.some((e) => gotHashes.has(String(e.hash || "")) && visionQueryOverlapCount(query, e) >= 2);
     if (sound) hits.push({ i, how, res });
   }
+  // 2026-12-24：OCR 字交给 pre-step → 当轮触发文本 hookText（常言/书签/顺手取回等）。
+  // 只给 OCR 的纸面字，不把「画面描述」（模型写的）当关键词源。
+  if (ocrTexts.length && typeof opts.onOcrText === "function") {
+    try { opts.onOcrText(ocrTexts.join("\n")); } catch { /* 回调坏了不影响主流程 */ }
+  }
   try {
     appendJsonl(path.join(PATHS.stateDir, "vision-trigger-log.jsonl"), { ts: nowISO(), session: String(opts.sessionId || ""), images: refs.length, attempts, hits: hits.map((h) => h.how) });
   } catch {}
+  if (!active.length) return "";
   if (hits.length) {
     const lines = ["【记忆·图触发（自动检索）】", "这轮有图。下面是用图里的字或画面找到的经验卡候选（不是定论）；先看图核对，能对上才用，别硬套。"];
     for (const h of hits.slice(0, 3)) lines.push(`〔第 ${h.i + 1} 张图 · ${h.how}〕`, h.res);
@@ -13548,6 +13556,7 @@ function apply(ctx) {
         // 0.70.0（视觉触发，本地实验）：这条新用户消息若有图且还没读过——OCR 有字先走 OCR；
         // 无字才调一次当前模型写很短的视觉描述；两者都只拿来 search experience 层。
         let visionTriggerText = "";
+        let visionOcrText = "";
         try {
           const vcfg = visionTriggerConfigOf(cfg);
           const vkey = sessionId + "\u0000" + String(lastUserText(decision.messages || []).key || "");
@@ -13555,11 +13564,14 @@ function apply(ctx) {
             visionTriggerSeen.add(vkey);
             const llmForVision = typeof ctx.get === "function" ? ctx.get("llm") : null;
             // claimed 的原始消息在 payload.messages 里；decision.messages 末尾可能多一条 runtime-context。
-            visionTriggerText = await buildVisionTriggerText(incomingMessages || decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: llmForVision });
+            visionTriggerText = await buildVisionTriggerText(incomingMessages || decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: llmForVision, onOcrText: (t) => { visionOcrText = t; } });
           }
         } catch (err) {
           diag(`视觉触发失败：${err?.message || err}`);
         }
+        // 2026-12-24：图里 OCR 出来的字 = 当轮「触发文本」的一部分。
+        // 常言 / 书签 / 圈子 / 顺手取回 / 关系主词 / 语义候选都用它；只用于触发，不改写 lastUserText，不写记忆。
+        const hookText = [userTextNow, visionOcrText].filter(Boolean).join("\n").trim() || userTextNow;
         // 2026-12-05：用户发来的附件先落盘到 assets/inbox（修“昨天的图今天就没了”）。
         // 默认开；config.attachments.inbox = false 可关。只留痕，不写记忆条目、不进检索。
         try {
@@ -13571,11 +13583,11 @@ function apply(ctx) {
         } catch (err) {
           diag(`附件收件箱异常：${err?.message || err}`);
         }
-        const queryForLayers = [userTextNow, ...linkTriggersOf(userTextNow)].join(" ");
+        const queryForLayers = [hookText, ...linkTriggersOf(hookText)].join(" ");
         // 关系主词提示：命中就一行（不注入整层）
         let relCueText = "";
         try {
-          if (!cardsOnly && !suppressed.has("relations")) relCueText = buildRelationCueWithCooldown(userTextNow, cfg);
+          if (!cardsOnly && !suppressed.has("relations")) relCueText = buildRelationCueWithCooldown(hookText, cfg);
         } catch {}
         // 0.71.4：每天第一次的新用户消息提醒「昨日大概」；issue=lastPromptedDate，且已有昨日的 experience 就不再提醒。
         let dailyReviewText = "";
@@ -13632,7 +13644,7 @@ function apply(ctx) {
             // 他发的话前面常挂着 <system-reminder>（注入块不是他说的），取词/召回前先剥掉
             const userText = stripInjected(lastUserText(decision.messages || []).text);
             const relHashes = [];
-            recallText = buildRecallInjection(cfgLive, userText, { collect: relHashes });
+            recallText = buildRecallInjection(cfgLive, hookText, { collect: relHashes });
             // 2026-12-04：这轮没勾起别的回忆（且是寒暄）时补一条空闲回想
             if (!recallText) {
               try { recallText = buildIdleRecallInjection(cfgLive, { userText, recallText, nowMs: Date.now() }); } catch {}
@@ -13662,7 +13674,7 @@ function apply(ctx) {
               if (lc.enabled !== false && !suppressed.has("lore")) {
                 // v1.8（2026-11-17 丹阳）：知识是死的——先查知识库、再看当前上下文有没有；
                 // 已有 ≥80% 就不补，缺得多才补（缺的正是缺口本身）。
-                const picked = loreLayer().pick(userText, lc);
+                const picked = loreLayer().pick(hookText, lc);
                 const ctxForLore = contextTextOf(decision.messages || []);
                 const need = picked.filter((h) => missingRatioOf(h.r.content, ctxForLore, 16) > 0.2);
                 if (need.length) {
@@ -13680,7 +13692,7 @@ function apply(ctx) {
               for (const r of readJsonl(PATHS.sayings)) {
                 if (!r || r.voided || r.enabled === false) continue;
                 const kw = String(r.keyword || "");
-                if (!kw || !sayingMatches(userText, kw)) continue;
+                if (!kw || !sayingMatches(hookText, kw)) continue;
                 if (r.until) {
                   const t = Date.parse(String(r.until));
                   if (Number.isFinite(t) && t < Date.now()) continue; // 过期的常言不再注入
@@ -13706,8 +13718,8 @@ function apply(ctx) {
             try {
               const cc = { ...circleDefaults, ...((cfgLive && cfgLive.circle) || {}) };
               if (cc.enabled !== false && !suppressed.has("circle")) {
-                const linkNames = linkTriggersOf(userText);
-                let picked = circleLayer().pick(userText, cc);
+                const linkNames = linkTriggersOf(hookText);
+                let picked = circleLayer().pick(hookText, cc);
                 if (linkNames.length) {
                   // 链接优先：按名字取整条，字数放宽到 600（这是"到这站该怎么说"的完整说明）
                   const all = circleLayer().list({ includeDisabled: false });
@@ -13744,7 +13756,7 @@ function apply(ctx) {
               if (!cardsOnly && !suppressed.has("semantic") && sc.enabled === true && userText
                 && phaseUserKey && lastUserInjected.get(sessionId) !== phaseUserKey) {
                 const sm = await import("./semantic-recall.js");
-                const hit = await sm.semanticRecallForTurn({ memDir: MEM_DIR, text: userText, cfg: sc, onError: (err) => diag(`语义候选跳过：${err?.message || err}`) });
+                const hit = await sm.semanticRecallForTurn({ memDir: MEM_DIR, text: hookText, cfg: sc, onError: (err) => diag(`语义候选跳过：${err?.message || err}`) });
                 const hay = [recallText, sayingText, loreText, cueText, circleText].join("\n");
                 if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8)) && !(hit.layer === "circle" && hit.title && circleText.includes(hit.title))) {
                   semanticText = hit.block;
