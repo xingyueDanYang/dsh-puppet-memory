@@ -1120,6 +1120,8 @@ function defaultConfig() {
       minStrong: 2,
       maxLines: 3,
       showWeak: true,
+      // 2026-12-25（OAM 三档预算）：fast=强命中门槛+1、正文条数-1；normal=原样；deep=门槛-1、条数+2（封顶 6）。
+      level: "normal",
       // 流程提醒（笔记绑 tools）用：拿不到运行时工具清单时的兜底；默认空＝不触发
       availableTools: [],
       // 2026-11-25：钩子索引（实验，默认关）——长条目注入时只留一行「- N12 ｜ 标题 ｜ 400字」，
@@ -2376,6 +2378,12 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     return { ...base, ...(prof || {}) };
   })();
   if (rec.enabled === false) return "";
+  // 2026-12-25（OAM 三档预算）：档位是在 minStrong/maxLines 之上再偏一档，不改语义。
+  try {
+    const lv = String(rec.level || "normal").toLowerCase();
+    if (lv === "fast") { rec.minStrong = Math.min(3, Math.max(1, Number(rec.minStrong) || 2) + 1); rec.maxLines = Math.max(1, (Number(rec.maxLines) || 3) - 1); }
+    else if (lv === "deep") { rec.minStrong = Math.max(1, (Number(rec.minStrong) || 2) - 1); rec.maxLines = Math.min(6, (Number(rec.maxLines) || 3) + 2); }
+  } catch {}
   const text = String(userText || "").toLowerCase();
   if (text.trim().length < 2) return "";
   const hits = [];
@@ -4785,6 +4793,7 @@ function recallView() {
     minStrong: Math.max(1, Math.min(3, Number(r.minStrong) || 2)),
     maxLines: Math.max(1, Math.min(6, Number(r.maxLines) || 3)),
     showWeak: r.showWeak !== false,
+    level: ["fast", "normal", "deep"].includes(String(r.level || "")) ? String(r.level) : "normal",
     profile: String(r.activeProfile || ""),
     profiles: Object.keys(r.profiles || {}),
   };
@@ -4797,6 +4806,7 @@ function updateRecall(patch = {}) {
   if (body.enabled !== undefined) cur.enabled = body.enabled === true;
   if (body.minStrong !== undefined) cur.minStrong = Math.max(1, Math.min(3, Math.round(Number(body.minStrong) || 2)));
   if (body.showWeak !== undefined) cur.showWeak = body.showWeak === true;
+  if (body.level !== undefined) { const lv = String(body.level || "").toLowerCase(); cur.level = ["fast", "normal", "deep"].includes(lv) ? lv : "normal"; }
   if (body.profile !== undefined) {
     const name = String(body.profile || "");
     const preset = (cur.profiles || {})[name];
@@ -4809,7 +4819,7 @@ function updateRecall(patch = {}) {
   }
   cfg.recall = cur;
   saveConfig(cfg);
-  diag("面板：顺手取回 " + (cur.enabled ? "开" : "关") + "（阈值 " + cur.minStrong + "，弱提示 " + (cur.showWeak === false ? "关" : "开") + "）");
+  diag("面板：顺手取回 " + (cur.enabled ? "开" : "关") + "（阈值 " + cur.minStrong + "，档位 " + (cur.level || "normal") + "，弱提示 " + (cur.showWeak === false ? "关" : "开") + "）");
   return { ...recallView(), message: "已保存，下一轮生效" };
 }
 
@@ -6577,6 +6587,27 @@ function searchableTextOf(entry, line) {
   return entry.kind === "dialogue" ? joined : joined.slice(0, 800);
 }
 
+// 2026-12-25（OAM fts_rank_weights）：同一个词命中在标题（keyword/name/别名）> 摘要/要点 > 正文。
+// 只加 bonus，不改 BM25 本身的量纲；没有这些字段的条目（diary/dialogue）原样不变。
+function lexicalFieldTextsOf(entry) {
+  if (!entry) return { title: "", head: "" };
+  const titleParts = [entry.keyword, entry.name, entry.title];
+  if (Array.isArray(entry.aliases)) titleParts.push(entry.aliases.join(" "));
+  const headParts = [entry.brief, entry.summary, entry.what];
+  return { title: titleParts.filter(Boolean).join(" "), head: headParts.filter(Boolean).join(" ") };
+}
+function fieldBonusOf(doc, qTokens, index) {
+  if (!doc || !qTokens || !qTokens.size) return 0;
+  let bonus = 0;
+  for (const t of qTokens) {
+    const dfv = index.df.get(t) || 0;
+    const idf = Math.log(1 + (index.N - dfv + 0.5) / (dfv + 0.5));
+    if (doc.titleToks && doc.titleToks.has(t)) bonus += idf * 1.0;
+    if (doc.headToks && doc.headToks.has(t)) bonus += idf * 0.4;
+  }
+  return bonus;
+}
+
 const SEARCH_INDEX = { sig: "", docs: [], df: new Map(), avgdl: 0, N: 0, danglingSupersedes: [], byFile: new Map() };
 
 function searchIndexSignature(files) {
@@ -6644,7 +6675,10 @@ function buildSearchDocsOfFile(file) {
       if (!line.trim()) return;
       const entry = parseJsonlLine(line);
       const toks = searchTokensOf(searchableTextOf(entry, line));
-      docs.push({ file, lineNo: index + 1, line, low: foldText(line), entry, toks, len: toks.length, ts: Date.parse(entry?.ts || "") || 0 });
+      const fld = lexicalFieldTextsOf(entry);
+      const titleToks = new Set(searchTokensOf(foldText(fld.title)));
+      const headToks = new Set(searchTokensOf(foldText(fld.head)));
+      docs.push({ file, lineNo: index + 1, line, low: foldText(line), entry, toks, titleToks, headToks, len: toks.length, ts: Date.parse(entry?.ts || "") || 0 });
     });
   return docs;
 }
@@ -7855,6 +7889,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       }
     }
     let score = bm25ScoreOf(doc, qTokens, scoreIndex);
+    score += fieldBonusOf(doc, qTokens, scoreIndex);
     // 整词全中给一点加成：精确词（编号、人名、英文）仍应排在模糊匹配前面
     if (tokens.length && kwMatched === tokens.length) score += 1;
     const tsMs = doc.ts;
@@ -7894,7 +7929,32 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
   // 2026-12-07：软兜底单独放一边——只有在「硬候选与字面兜底都为空」时才顶上来，
   // 否则它会抢先让 picked 非空，把更准的字面兜底整条路径挤掉。
   const softCandD = dedupeCandidates(candidates.filter((c) => c.soft));
-  const candidatesD = dedupeCandidates(candidates.filter((c) => !c.soft));
+  let candidatesD = dedupeCandidates(candidates.filter((c) => !c.soft));
+  // 2026-12-25（OAM partial_match_gate=user_fact_exchange）：默认全层检索里，对话条目若只命中
+  // 助手那一侧，不能自己作证——要同一轮 user 侧也命中、或有任一非对话层命中（事实作证）才留。
+  // 显式 layer=dialogue 是按层直查，不过这道门。
+  let sourceGateDropped = 0;
+  if (layerList.includes("all") && q) {
+    const isChatDoc = (d) => {
+      const e = d?.entry || {};
+      const k = String(e.kind || "");
+      // 要有 user 和 assistant 两侧才谈得上「只命中助手侧」；老 turn 只有 text 不算。
+      const hasSides = typeof e.user === "string" && typeof e.assistant === "string";
+      return hasSides && (k === "dialogue" || k === "turn" || rel(d.file).startsWith("deep/dialogue/"));
+    };
+    if (candidatesD.some((c) => isChatDoc(c.doc))) {
+      const factWitness = candidatesD.some((c) => !isChatDoc(c.doc) && !isGuideDoc(c.doc));
+      const kept = [];
+      for (const c of candidatesD) {
+        if (!isChatDoc(c.doc)) { kept.push(c); continue; }
+        const u = foldText(String(c.doc.entry?.user || ""));
+        const userHit = tokens.some((t) => u.includes(t)) || [...qTokens].some((g) => g && u.includes(g));
+        if (userHit || factWitness) kept.push(c);
+        else sourceGateDropped += 1;
+      }
+      candidatesD = kept;
+    }
+  }
   // 2026-12-08（Kimi 审查 B）：先看原词命中够不够——够（≥3 条）就不用扩展写法凑数。
   // 只统计「过滤后真的会被返回」的原词命中：否则过期/标废的条目会把扩展挤掉（小狐狸 2026-12-08 审出）
   const eligibleCand = (c) => (includeEnded || !c.doc.ended) && !(c.doc.entry && c.doc.entry.voided && !includeVoided);
@@ -7926,7 +7986,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       } catch { /* 忽略 */ }
     }
     const suffix = filterNote ? `（加了过滤：${filterNote}）` : "";
-    if (q) return `没有找到包含「${q}」${tagNeedle ? `且带标签「${tagQuery}」` : ""}的记忆${suffix}。`;
+    if (q) return `没有找到包含「${q}」${tagNeedle ? `且带标签「${tagQuery}」` : ""}的记忆${suffix}。${sourceGateDropped ? `（来源门控挡了 ${sourceGateDropped} 条：对话只命中助手那侧，没用户侧/事实作证）` : ""}`;
     return `没有找到带标签「${tagQuery}」的记忆${suffix}。`;
   }
   // v0.37（B-74）：默认只用「还生效」的；一条都没有时才降级——真但过期好过查无此事
@@ -8040,6 +8100,7 @@ function searchMemory(query, layer, limit, tag, includeVoided = false, minScore 
       `（没有仍然生效的条目；下面 ${picked.length} 条都是〔已结束〕的——真发生过，但已过期或被取代，别当现状用。要看全部带 includeEnded）`,
     );
   }
+  if (sourceGateDropped) lines.push(`（来源门控：${sourceGateDropped} 条对话只命中助手那一侧、没有用户侧或事实作证，未列）`);
   // v0.34（B-52）要点层：命中不多时先给一份「要点 + hash」速览
   const briefCfg = (() => {
     try {
@@ -15799,7 +15860,7 @@ function apply(ctx) {
             // 2026-11-10：让"我"在对话里自己调——跟随当前话题，不想回忆就暂关。
             // config 每轮现读，所以这里写完下一轮就生效，不用重启。
             const r = cfg.recall && typeof cfg.recall === "object" ? cfg.recall : {};
-            const touched = ["enabled", "minStrong", "maxLines", "showWeak", "profile"].some((k) => args?.[k] !== undefined);
+            const touched = ["enabled", "minStrong", "maxLines", "showWeak", "level", "profile"].some((k) => args?.[k] !== undefined);
             // 显示"实际生效值"：预设里的字段会覆盖默认（否则切了预设还显示旧数字，会让人以为没生效）
             const effective = (x) => {
               const name = String(x.activeProfile || "").trim();
@@ -15808,7 +15869,7 @@ function apply(ctx) {
             };
             const show = (x) => {
               const e = effective(x);
-              return `recall：${e.enabled === false ? "关" : "开"}｜强命中阈值 ${e.minStrong ?? 2}｜最多 ${e.maxLines ?? 3} 条｜弱命中提示 ${e.showWeak === false ? "关" : "开"}｜预设 ${x.activeProfile || "（默认）"}`;
+              return `recall：${e.enabled === false ? "关" : "开"}｜档位 ${e.level || "normal"}｜强命中阈值 ${e.minStrong ?? 2}｜最多 ${e.maxLines ?? 3} 条｜弱命中提示 ${e.showWeak === false ? "关" : "开"}｜预设 ${x.activeProfile || "（默认）"}`;
             };
             if (!touched) {
               const names = Object.keys(r.profiles || {});
@@ -15819,6 +15880,7 @@ function apply(ctx) {
             if (args.minStrong !== undefined) next.minStrong = Math.max(1, Math.min(3, Math.round(Number(args.minStrong) || 2)));
             if (args.maxLines !== undefined) next.maxLines = Math.max(1, Math.min(6, Math.round(Number(args.maxLines) || 3)));
             if (typeof args.showWeak === "boolean") next.showWeak = args.showWeak;
+            if (args.level !== undefined) { const lv = String(args.level || "").toLowerCase(); if (!["fast", "normal", "deep"].includes(lv)) return "recall level 只能是 fast / normal / deep"; next.level = lv; }
             if (args.profile !== undefined) {
               const want = String(args.profile || "").trim();
               if (want && !(r.profiles && r.profiles[want])) {
@@ -15872,6 +15934,7 @@ function apply(ctx) {
           minStrong: { type: "number", description: "recall：强命中词数阈值（1–3，默认 2）" },
           maxLines: { type: "number", description: "recall：正文最多条数（1–6，默认 3）" },
           showWeak: { type: "boolean", description: "recall：末尾报「另有 N 条只擦到一点」" },
+          level: { type: "string", enum: ["fast", "normal", "deep"], description: "recall：档位（fast=更省更严，normal=默认，deep=放宽强命中阈值、多给几条）" },
           profile: { type: "string", description: "recall：预设名（空串=默认）" },
           text: { type: "string", description: "text：要重复的原文；给了 text/times 即重复，否则统计字数" },
           times: { type: "number", description: "text：重复遍数 1–50，默认 3" },
