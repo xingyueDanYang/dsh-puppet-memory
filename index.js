@@ -13760,7 +13760,7 @@ function apply(ctx) {
                 const hay = [recallText, sayingText, loreText, cueText, circleText].join("\n");
                 if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8)) && !(hit.layer === "circle" && hit.title && circleText.includes(hit.title))) {
                   semanticText = hit.block;
-                  diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}${hit.queryUsed ? ` ←「${String(hit.queryUsed).replace(/\s+/g, " ").slice(0, 40)}」` : ""}`);
+                  diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}${hit.via ? `〔${hit.via === "title" ? "标题段" : hit.via === "body" ? "正文段" : "整段"}〕` : ""}${hit.queryUsed ? ` ←「${String(hit.queryUsed).replace(/\s+/g, " ").slice(0, 40)}」` : ""}`);
                 }
               }
             } catch (err) {

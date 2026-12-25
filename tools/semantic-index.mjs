@@ -43,7 +43,9 @@ async function main() {
     const rows = loadSemanticIndex(MEM_DIR);
     if (!rows.length) { console.log("索引为空或不存在：" + semanticIndexPath(MEM_DIR)); process.exitCode = 1; return; }
     const qv = await embedText(q, { endpoint: c.endpoint, timeoutMs: c.timeoutMs });
-    for (const [i, h] of rankSemanticDocs(rows, qv, 5).entries()) console.log(`${i + 1}. ${h.score.toFixed(3)} [${h.layer}] #${String(h.id).slice(0, 8)} ${String(h.text || "").replace(/\s+/g, " ").slice(0, 100)}`);
+    const th = Number.isFinite(Number(c.threshold)) && Number(c.threshold) > 0 ? Number(c.threshold) : SEMANTIC_DEFAULTS.threshold;
+    const viaName = { title: "标题段", body: "正文段", full: "整段" };
+    for (const [i, h] of rankSemanticDocs(rows, qv, 5, { threshold: th }).entries()) console.log(`${i + 1}. ${h.score.toFixed(3)}${h.via ? `（${viaName[h.via] || h.via}）` : ""} [${h.layer}] #${String(h.id).slice(0, 8)} ${String(h.text || "").replace(/\s+/g, " ").slice(0, 100)}`);
     return;
   }
   // status（默认）
@@ -51,7 +53,7 @@ async function main() {
   let st = null; try { st = fs.statSync(file); } catch {}
   const rows = st ? loadSemanticIndex(MEM_DIR) : [];
   const counts = {}; for (const r of rows) counts[r.layer] = (counts[r.layer] || 0) + 1;
-  console.log(JSON.stringify({ enabled: c.enabled === true, threshold: c.threshold, endpoint: c.endpoint, index: file, indexExists: Boolean(st), indexBytes: st ? st.size : 0, indexMtime: st ? st.mtime.toISOString() : null, count: rows.length, counts, dim: rows[0] && rows[0].vec ? rows[0].vec.length : 0 }, null, 2));
+  console.log(JSON.stringify({ enabled: c.enabled === true, threshold: c.threshold, endpoint: c.endpoint, index: file, indexExists: Boolean(st), indexBytes: st ? st.size : 0, indexMtime: st ? st.mtime.toISOString() : null, count: rows.length, counts, dim: rows[0] && rows[0].vec ? rows[0].vec.length : 0, indexVersion: rows[0] ? (rows[0].v || 1) : null, titleSegments: rows.filter((r) => Array.isArray(r.titleVec) && r.titleVec.length).length, bodySegments: rows.filter((r) => Array.isArray(r.bodyVec) && r.bodyVec.length).length }, null, 2));
 }
 
 main().catch((err) => { console.error(err && err.stack ? err.stack : String(err)); process.exitCode = 1; });

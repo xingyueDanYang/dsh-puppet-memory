@@ -42,14 +42,21 @@ export function semanticDocs(memDir) {
       if (!r || r.voided || r.enabled === false) continue;
       const title = String(layer === "lorebook" ? (r.name || "") : (r.keyword || ""));
       let body = "";
+      let titleText = "";
+      let bodyText = "";
       if (layer === "user") {
         body = [r.keyword, r.text].filter(Boolean).join("：");
         if (Array.isArray(r.aliases) && r.aliases.length) body += "｜别名：" + r.aliases.join("、");
         if (Array.isArray(r.tags) && r.tags.length) body += "｜标签：" + r.tags.join("、");
+        titleText = [r.keyword, (Array.isArray(r.aliases) && r.aliases.length) ? "别名：" + r.aliases.join("、") : ""].filter(Boolean).join("｜");
+        bodyText = [r.text, (Array.isArray(r.tags) && r.tags.length) ? "标签：" + r.tags.join("、") : ""].filter(Boolean).join("｜");
       } else if (layer === "memo") {
         body = String(r.text || "");
+        bodyText = body;
       } else if (layer === "lorebook") {
         body = [r.name, (r.keywords || []).join(" "), r.content].filter(Boolean).join("\n");
+        titleText = [r.name, (r.keywords || []).join(" ")].filter(Boolean).join("\n");
+        bodyText = String(r.content || "");
       } else if (layer === "circle") {
         const parts = [r.name];
         if (Array.isArray(r.aliases) && r.aliases.length) parts.push("别名：" + r.aliases.join("、"));
@@ -57,14 +64,21 @@ export function semanticDocs(memDir) {
         if (r.impression) parts.push("印象：" + r.impression);
         if (Array.isArray(r.taboos) && r.taboos.length) parts.push("禁忌：" + r.taboos.join("、"));
         body = parts.filter(Boolean).join("\n");
+        titleText = [r.name, (Array.isArray(r.aliases) && r.aliases.length) ? "别名：" + r.aliases.join("、") : ""].filter(Boolean).join("\n");
+        bodyText = [r.tone ? "说话：" + r.tone : "", r.impression ? "印象：" + r.impression : "", (Array.isArray(r.taboos) && r.taboos.length) ? "禁忌：" + r.taboos.join("、") : ""].filter(Boolean).join("\n");
       } else {
         body = [r.keyword, r.meaning].filter(Boolean).join("：");
         if (Array.isArray(r.aliases) && r.aliases.length) body += "｜别名：" + r.aliases.join("、");
         if (Array.isArray(r.tags) && r.tags.length) body += "｜标签：" + r.tags.join("、");
+        titleText = [r.keyword, (Array.isArray(r.aliases) && r.aliases.length) ? "别名：" + r.aliases.join("、") : ""].filter(Boolean).join("｜");
+        bodyText = [r.meaning, (Array.isArray(r.tags) && r.tags.length) ? "标签：" + r.tags.join("、") : ""].filter(Boolean).join("｜");
       }
+      // 2026-12-25：标题段 / 正文段分嵌。正文段空（只有标题的条）时回落整段，别丢向量。
+      if (!titleText.trim()) titleText = "";
+      if (!bodyText.trim()) bodyText = body;
       const id = String(r.hash || r.id || "");
       if (!id || !body.trim()) continue;
-      out.push({ layer, id, title, text: body, chars: body.length });
+      out.push({ layer, id, title, text: body, titleText, bodyText, chars: body.length });
     }
   }
   return out;
@@ -73,9 +87,27 @@ export function semanticDocs(memDir) {
 function norm(v) { let n = 0; for (const x of v) n += x * x; n = Math.sqrt(n) || 1; return v.map((x) => x / n); }
 function dot(a, b) { let s = 0; for (let i = 0; i < a.length; i += 1) s += a[i] * b[i]; return s; }
 
-export function rankSemanticDocs(docs, queryVec, topK = 5) {
+export function rankSemanticDocs(docs, queryVec, topK = 5, opts = {}) {
+  const gate = Number.isFinite(Number(opts.threshold)) && Number(opts.threshold) > 0 ? Number(opts.threshold) : SEMANTIC_DEFAULTS.threshold;
   const qn = norm(queryVec);
-  return docs.map((d) => ({ ...d, score: dot(qn, d.vec || []) }))
+  return docs.map((d) => {
+    const fullScore = dot(qn, d.vec || []);
+    const hasBody = Array.isArray(d.bodyVec) && d.bodyVec.length > 0;
+    const hasTitle = Array.isArray(d.titleVec) && d.titleVec.length > 0;
+    const bodyScore = hasBody ? dot(qn, d.bodyVec) : null;
+    const titleScore = hasTitle ? dot(qn, d.titleVec) : null;
+    const splitScore = hasBody ? Math.max(bodyScore, titleScore === null ? -Infinity : titleScore) : null;
+    let score = fullScore;
+    let via = "full";
+    if (splitScore !== null && splitScore >= gate) {
+      // 2026-12-25：分段分要过本轮阈值线才作数；没过就回退旧整段向量（原召回不动）。
+      if (splitScore >= fullScore) {
+        score = splitScore;
+        via = titleScore !== null && titleScore > bodyScore ? "title" : "body";
+      }
+    }
+    return { ...d, score, fullScore, bodyScore, titleScore, splitScore, via };
+  })
     .sort((a, b) => b.score - a.score)
     .slice(0, Math.max(1, topK));
 }
@@ -183,25 +215,50 @@ export async function buildSemanticIndex({ memDir, endpoint, fetchImpl = fetch, 
   const docs = semanticDocs(memDir);
   if (!docs.length) throw new Error("没有可嵌入的有效条目");
   const clipped = [];
+  let done = 0;
   for (const d of docs) {
     const c = await clipDocToTokens(d.text, { endpoint, fetchImpl });
-    clipped.push({ ...d, text: c.text, tokens: c.tokens, truncated: c.truncated });
+    const tc = d.titleText ? await clipDocToTokens(d.titleText, { endpoint, fetchImpl }) : { text: "", tokens: 0, truncated: false };
+    const bc = await clipDocToTokens(d.bodyText, { endpoint, fetchImpl });
+    clipped.push({ ...d, text: c.text, tokens: c.tokens, truncated: c.truncated,
+      titleText: tc.text, titleTokens: tc.tokens, titleTruncated: tc.truncated,
+      bodyText: bc.text, bodyTokens: bc.tokens, bodyTruncated: bc.truncated });
+    done += 1;
+    if (done % 16 === 0) log(`已切段 ${done}/${docs.length}`);
   }
-  const vecs = [];
+  // 2026-12-25：vec=整段（旧口径，兜底）；bodyVec=正文段；titleVec=标题段。空标题（memo）没有 titleVec。
+  const fullVecs = new Array(clipped.length);
+  const bodyVecs = new Array(clipped.length);
+  const titleVecs = new Array(clipped.length);
+  const jobs = [];
+  clipped.forEach((d, idx) => {
+    if (d.text) jobs.push({ idx, kind: "full", text: d.text });
+    if (d.bodyText) jobs.push({ idx, kind: "body", text: d.bodyText });
+    if (d.titleText) jobs.push({ idx, kind: "title", text: d.titleText });
+  });
   const BATCH = 16;
-  for (let i = 0; i < clipped.length; i += BATCH) {
-    const part = clipped.slice(i, i + BATCH);
+  for (let i = 0; i < jobs.length; i += BATCH) {
+    const part = jobs.slice(i, i + BATCH);
     const got = await embedBatch(part.map((d) => d.text), { endpoint, timeoutMs: 120000, fetchImpl });
-    vecs.push(...got);
-    log(`已嵌入 ${Math.min(clipped.length, i + BATCH)}/${clipped.length}`);
+    part.forEach((j, k) => { if (j.kind === "body") bodyVecs[j.idx] = got[k]; else if (j.kind === "title") titleVecs[j.idx] = got[k]; else fullVecs[j.idx] = got[k]; });
+    log(`已嵌入 ${Math.min(jobs.length, i + BATCH)}/${jobs.length} 段`);
   }
-  const rows = clipped.map((d, i) => ({ v: 1, layer: d.layer, id: d.id, title: d.title, tokens: d.tokens, truncated: d.truncated, text: d.text, vec: vecs[i] }));
+  const rows = clipped.map((d, i) => {
+    const row = { v: 2, layer: d.layer, id: d.id, title: d.title, text: d.text, tokens: d.tokens, truncated: d.truncated,
+      titleText: d.titleText, titleTokens: d.titleTokens, titleTruncated: d.titleTruncated,
+      bodyText: d.bodyText, bodyTokens: d.bodyTokens, bodyTruncated: d.bodyTruncated,
+      vec: fullVecs[i] || [], bodyVec: bodyVecs[i] || [] };
+    if (titleVecs[i]) row.titleVec = titleVecs[i];
+    return row;
+  });
+  const missing = rows.filter((r) => !r.vec.length || !r.bodyVec.length).length;
+  if (missing) throw new Error(`有 ${missing} 条缺向量`);
   const file = semanticIndexPath(memDir);
   fs.mkdirSync(path.dirname(file), { recursive: true });
   if (fs.existsSync(file)) fs.copyFileSync(file, `${file}.bak-${Date.now()}`);
   fs.writeFileSync(file, rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
   const counts = {}; for (const d of rows) counts[d.layer] = (counts[d.layer] || 0) + 1;
-  return { count: rows.length, counts, truncated: rows.filter((r) => r.truncated).length, dim: rows[0].vec.length, bytes: fs.statSync(file).size };
+  return { count: rows.length, counts, truncated: rows.filter((r) => r.truncated).length, titleSegments: rows.filter((r) => r.titleVec).length, dim: rows[0].vec.length, bytes: fs.statSync(file).size };
 }
 
 // ——— 读索引 ———
@@ -243,6 +300,11 @@ export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl 
     if (!r || !Array.isArray(r.vec) || !r.vec.length) return false;
     const d = active.get(r.layer + "\u0000" + r.id);
     if (!d) return false;
+    if (r.v === 2) {
+      const tOk = r.titleTruncated ? d.titleText.startsWith(r.titleText) : d.titleText === r.titleText;
+      const bOk = r.bodyTruncated ? d.bodyText.startsWith(r.bodyText) : d.bodyText === r.bodyText;
+      return tOk && bOk;
+    }
     return r.truncated ? d.text.startsWith(r.text) : d.text === r.text;
   });
   if (!rows.length) return null;
@@ -255,10 +317,10 @@ export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl 
   let best = null;
   let queryUsed = "";
   for (let i = 0; i < units.length; i += 1) {
-    const top = rankSemanticDocs(rows, vecs[i], 1)[0];
+    const top = rankSemanticDocs(rows, vecs[i], 1, { threshold })[0];
     if (top && Number.isFinite(top.score) && (!best || top.score > best.score)) { best = top; queryUsed = units[i]; }
   }
   if (!best || best.score < threshold) return null;
-  return { layer: best.layer, id: best.id, title: best.title, score: best.score, text: best.text, queryUsed,
+  return { layer: best.layer, id: best.id, title: best.title, score: best.score, bodyScore: best.bodyScore, titleScore: best.titleScore, fullScore: best.fullScore, via: best.via, text: best.text, queryUsed,
     block: formatSemanticCandidate(best, { maxChars }) };
 }
