@@ -12,6 +12,7 @@
 
 import fs from "node:fs";
 import path from "node:path";
+import { reviewDueInfoOf } from "./lib/review-date.js";
 
 export const SEMANTIC_DEFAULTS = {
   enabled: false,
@@ -39,7 +40,7 @@ export function semanticDocs(memDir) {
   const out = [];
   for (const [layer, rel] of Object.entries(LAYERS)) {
     for (const r of readJsonl(path.join(memDir, rel))) {
-      if (!r || r.voided || r.enabled === false) continue;
+      if (!r || r.voided || r.enabled === false || reviewDueInfoOf(r)) continue;
       const title = String(layer === "lorebook" ? (r.name || "") : (r.keyword || ""));
       let body = "";
       let titleText = "";

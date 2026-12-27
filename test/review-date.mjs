@@ -9,7 +9,7 @@ for (const d of ["behavior", "behavior/diary", "deep", "deep/workbook", "array",
 fs.writeFileSync(path.join(TMP, "memory", "config.json"), JSON.stringify({ enabled: true, backup: { enabled: false }, inject: { maxChars: 3000, mode: "first-step" } }), "utf8");
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
-const { writeMemory, searchMemory, ensureSearchIndex, relationInjectionLines, buildStats, buildInjectionText, loadConfig, reviewDueInfoOf, collectReviewDue, scanReviewDue, takeReviewDueCue, readReviewDueState } = mod;
+const { writeMemory, searchMemory, ensureSearchIndex, relationInjectionLines, buildStats, buildInjectionText, buildRecallInjection, loadConfig, reviewDueInfoOf, collectReviewDue, scanReviewDue, takeReviewDueCue, readReviewDueState } = mod;
 let pass = 0; const fails = [];
 const ok = (n, c, x = "") => (c ? (pass += 1) : fails.push(n + (x ? "（" + x + "）" : "")));
 
@@ -34,6 +34,10 @@ let bad1 = String(writeMemory({ layer: "note", text: "复核期测试非法负�
 ok("负 reviewAfterDays 被拒", bad1.includes("reviewAfterDays 必须"), bad1.slice(0, 120));
 let bad2 = String(writeMemory({ layer: "note", text: "复核期测试非法小数", reviewAfterDays: 1.5 }));
 ok("小数 reviewAfterDays 被拒", bad2.includes("reviewAfterDays 必须"), bad2.slice(0, 120));
+let bad3 = String(writeMemory({ layer: "note", text: "复核期测试布尔值", reviewAfterDays: true }));
+ok("reviewAfterDays=true 被拒（以前会被 Number 成 1 天）", bad3.includes("reviewAfterDays 必须"), bad3.slice(0, 120));
+let bad4 = String(writeMemory({ layer: "note", text: "复核期测试布尔假值", reviewAfterDays: false }));
+ok("reviewAfterDays=false 被拒", bad4.includes("reviewAfterDays 必须"), bad4.slice(0, 120));
 ok("非法写没落盘", nrows().length === beforeBad, String(nrows().length));
 
 // ---- 更新：不带 reviewAfterDays 时旧复核字段不丢；带 reviewAfterDays 则续期 ----
@@ -42,7 +46,10 @@ let wu = String(writeMemory({ layer: "note", hash: hash0, text: activeText + "�
 let nr2 = nrows().find((r) => r.hash === hash0);
 ok("改笔记不带 reviewAfterDays", wu.includes("已修改笔记"), wu.slice(0, 120));
 ok("旧 reviewAfterDays 保留", nr2?.reviewAfterDays === 30);
-ok("旧 verifiedAt 保留（没续期）", nr2?.verifiedAt === nr.verifiedAt);
+ok("内容改过：verifiedAt 记作这次写入（复核计时重置）", nr2?.verifiedAt !== nr.verifiedAt && Math.abs(Date.parse(nr2?.verifiedAt || "") - Date.now()) < 5000, String(nr2?.verifiedAt));
+writeMemory({ layer: "note", hash: hash0, text: nr2.text });
+const nr3 = nrows().find((r) => r.hash === hash0);
+ok("同样内容再写不重置计时", nr3?.verifiedAt === nr2.verifiedAt, JSON.stringify({ a: nr2?.verifiedAt, b: nr3?.verifiedAt }));
 writeMemory({ layer: "note", text: "复核期测试旧口径：菩提子要晒三个下午，不能放在阳台西头。", reviewAfterDays: 30 });
 const dueText = "复核期测试旧口径：菩提子要晒三个下午，不能放在阳台西头。";
 let nrDue = nrows().find((r) => r.text === dueText);
@@ -91,6 +98,30 @@ let cs = nrows().find((r) => r.text === "复核期测试取消复核：山不转
 writeMemory({ layer: "note", hash: cs.hash, text: cs.text, reviewAfterDays: 0 });
 let cs2 = nrows().find((r) => r.hash === cs.hash);
 ok("reviewAfterDays=0 取消复核字段", cs2 && cs2.reviewAfterDays === undefined && cs2.verifiedAt === undefined, JSON.stringify(cs2 && { d: cs2.reviewAfterDays, v: cs2.verifiedAt }));
+
+// ---- 0.75.0 审后：到期条目不能从别的注入旁路漏进来（语义候选 + 顺手取回） ----
+const MU = process.env.DSH_MEMORY_DIR;
+const sm = await import(new URL("../semantic-recall.js", import.meta.url).href);
+const userFile = path.join(MU, "behavior", "user.jsonl");
+writeMemory({ layer: "user", keyword: "复核期语义词", text: "锚点说的是鹭鸶桥只在雾天出现。", reviewAfterDays: 30 });
+let urows = fs.readFileSync(userFile, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+let urow = urows.find((r) => r.keyword === "复核期语义词");
+ok("语义候选平时包含未到期的 user", sm.semanticDocs(MU).some((d) => d.layer === "user" && d.id === urow.hash));
+urow.verifiedAt = oldIso;
+fs.writeFileSync(userFile, urows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+ok("语义候选不再带出到期待复核的 user", !sm.semanticDocs(MU).some((d) => d.layer === "user" && d.id === urow.hash));
+
+const relFile = path.join(MU, "behavior", "relations.jsonl");
+const RQ = "鹭鸶桥复核期";
+writeMemory({ layer: "relation", keyword: RQ, meaning: "鹭鸶桥只在雾天出现。", reviewAfterDays: 30 });
+const rr1 = buildRecallInjection({ recall: { enabled: true, minStrong: 1, maxLines: 6, showWeak: false } }, RQ);
+ok("顺手取回平时会带出该关系", String(rr1).includes("鹭鸶桥"), String(rr1).slice(0, 200));
+let rrows2 = fs.readFileSync(relFile, "utf8").split(/\r?\n/).filter(Boolean).map((l) => JSON.parse(l));
+const rrow2 = rrows2.find((r) => r.keyword === RQ);
+rrow2.verifiedAt = oldIso;
+fs.writeFileSync(relFile, rrows2.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+const rr2 = String(buildRecallInjection({ recall: { enabled: true, minStrong: 1, maxLines: 6, showWeak: false } }, RQ));
+ok("到期待复核后顺手取回不再带出它", !rr2.includes("鹭鸶桥"), rr2.slice(0, 200));
 
 fs.rmSync(TMP, { recursive: true, force: true });
 if (fails.length) { console.log("❌ review-date：" + pass + " 过，" + fails.length + " 失败"); for (const f of fails) console.log("   - " + f); process.exit(1); }

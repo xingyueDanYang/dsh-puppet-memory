@@ -41,6 +41,7 @@
     "lib/todos.js",
     "lib/userbg.js",
     "lib/user-profile.js",
+    "lib/review-date.js",
     "lib/cueprompt.js",
     "lib/words.js",
     "lib/dayspan.js",

@@ -107,8 +107,9 @@ import { pickCandidates } from "./lib/session-digest.js";
 import { appendCandidates } from "./lib/session-pool.js";
 import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
-import { renderUserBackgroundBlock } from "./lib/userbg.js";
-import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX } from "./lib/user-profile.js";
+import { renderUserBackgroundBlock, userBgPathOf } from "./lib/userbg.js";
+import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText } from "./lib/user-profile.js";
+import { reviewDueInfoOf } from "./lib/review-date.js";
 import { judgePending as judgePoolPending } from "./lib/session-pool-judge.js";
 import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./lib/weather.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./lib/relation-extract.js";
@@ -1801,7 +1802,7 @@ function relationNeighborLines(relations, limit = 3) {
     out.push('⤷ ' + left + ' ↔ ' + right);
   };
   for (const r of readJsonl(PATHS.relations)) {
-    if (!r || r.voided || out.length >= limit) continue;
+    if (!r || r.voided || reviewDueInfoOf(r) || out.length >= limit) continue;
     const kw = String(r.keyword || '').trim();
     const text = kw + ' ' + String(r.meaning || '');
     for (const n of names) {
@@ -1810,7 +1811,7 @@ function relationNeighborLines(relations, limit = 3) {
   }
   if (out.length < limit) {
     for (const r of readJsonl(PATHS.notes)) {
-      if (!r || r.voided || out.length >= limit) continue;
+      if (!r || r.voided || reviewDueInfoOf(r) || out.length >= limit) continue;
       const t = String(r.title || '') + ' ' + String(r.text || '');
       const title = String(r.title || '');
       for (const n of names) {
@@ -1979,6 +1980,22 @@ function userProfileOptions(cfg) {
   const raw = Number(p.maxChars);
   // 600 是硬上限：允许调小，不许把它做成又一条常驻长文。
   return { enabled: p.enabled !== false, maxChars: Math.max(100, Math.min(USER_PROFILE_DEFAULT_MAX, Number.isFinite(raw) && raw > 0 ? raw : USER_PROFILE_DEFAULT_MAX)) };
+}
+
+function userProfileValidationSummary(v) {
+  if (!v || v.ok) return "";
+  const linesOf = (xs) => {
+    const arr = Array.isArray(xs) ? xs : [];
+    const shown = arr.slice(0, 8).map((x) => `第 ${x.line} 行`).join("、");
+    return shown + (arr.length > 8 ? ` 等 ${arr.length} 处` : "");
+  };
+  const parts = [];
+  if (v.sourceless?.length) parts.push(`${linesOf(v.sourceless)}没有〔出处：…〕`);
+  if (v.noHash?.length) parts.push(`${linesOf(v.noHash)}的出处里没有 8–32 位 #hash`);
+  if (v.badStatus?.length) parts.push(`${linesOf(v.badStatus)}的状态不是 confirmed / heard / candidate`);
+  if (v.missing?.length) parts.push(`user.jsonl 找不到这些 hash：${[...new Set(v.missing.map((x) => "#" + x.hash))].slice(0, 8).join("、")}`);
+  if (v.voided?.length) parts.push(`这些 hash 在 user.jsonl 已标废：${[...new Set(v.voided.map((x) => "#" + x.hash))].slice(0, 8).join("、")}`);
+  return parts.join("；");
 }
 
 function coreInjection(cfg) {
@@ -2459,7 +2476,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
   };
   try {
     for (const e of tailJsonl(PATHS.relations, 200)) {
-      if (!e || e.voided) continue;
+      if (!e || e.voided || reviewDueInfoOf(e, nowMs)) continue;
       const pair = pairOf(e.keyword);
       if (pair) {
         // 一对关系：整串不一定出现，但任一方被提到就该被想起
@@ -2472,12 +2489,12 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
       pushHit("relation", e.keyword, e);
     }
     for (const e of tailJsonl(PATHS.user, 200)) {
-      if (!e || e.voided) continue;
+      if (!e || e.voided || reviewDueInfoOf(e, nowMs)) continue;
       pushHit("user", e.keyword, e);
     }
     // 0.69.0：经验卡凭 triggers 在相关话头自动冒出来（只给判断的要点，全文用 hash 走 memory_read）。
     for (const e of tailJsonl(PATHS.experiences, 200)) {
-      if (!e || e.voided) continue;
+      if (!e || e.voided || reviewDueInfoOf(e, nowMs)) continue;
       const keys = (Array.isArray(e.triggers) ? e.triggers : []).map((x) => String(x || "").trim()).filter((x) => x.length >= 2);
       let hitKey = "";
       for (const k of keys) {
@@ -3515,7 +3532,7 @@ function buildPromiseDueInjection(cfg, { nowMs = Date.now(), persist = true } = 
   const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
   let rows = [];
   try { rows = readJsonl(PATHS.relations); } catch { return ""; }
-  const due = rows.filter((r) => r && !r.voided && r.due && String(r.due.date || "") === today);
+  const due = rows.filter((r) => r && !r.voided && !reviewDueInfoOf(r, nowMs) && r.due && String(r.due.date || "") === today);
   if (!due.length) return "";
   const seenPath = path.join(PATHS.stateDir, "promise-due-seen.json");
   let seen = {};
@@ -3590,7 +3607,7 @@ function relationCuePersons() {
   try { rows = readJsonl(PATHS.relations); } catch { return []; }
   const out = [];
   for (const r of rows) {
-    if (!r || r.voided || r.personCard !== true) continue; // 2026-12-19：只认人物主档，不再拿带标签的子条/旧条触发
+    if (!r || r.voided || reviewDueInfoOf(r) || r.personCard !== true) continue; // 2026-12-19：只认人物主档，不再拿带标签的子条/旧条触发
     if (r.noCue === true) continue; // 2026-12-19：雪风是本班自称（雪风/雪风大人），不是要触发的关系人物
     const words = personCardTerms(r); // 主名 + 别名；不读 meaning 全文
     if (words.length) out.push({ name: words[0], words, hash: r.hash || "" });
@@ -6645,17 +6662,7 @@ function searchIndexSignature(files) {
 //      （写入侧暂时不产生 until，是给计划类条目留的口子）
 // 为什么不学「语义判断」那一套：那要模型去猜「我嗓子好了」是否等于「感冒不再成立」，猜错就误关；
 // 我们宁可笨一点——只有「我明说了取代」和「时间到了」两种结束。
-// 2026-12-23：可选「记忆保质期」——写入时给 reviewAfterDays，到 verifiedAt+天数 就读作待复核。
-// 只读时推导，不改库；没有这两个字段的旧条目永远不过期（零迁移）。
-function reviewDueInfoOf(entry, now = Date.now()) {
-  const days = Number(entry?.reviewAfterDays);
-  if (!Number.isFinite(days) || days <= 0) return null;
-  const v = Date.parse(String(entry?.verifiedAt || ""));
-  if (!Number.isFinite(v)) return null;
-  const due = v + days * 86400000;
-  if (!(now >= due)) return null;
-  return { reason: "待复核", at: new Date(due).toISOString(), by: "", verifiedAt: new Date(v).toISOString(), reviewAfterDays: days };
-}
+// 2026-12-23：可选「记忆保质期」的读时推导已抽到 lib/review-date.js（语义候选也共用）。
 
 function endedInfoOf(entry, supersededBy, now = Date.now()) {
   const hash = entry?.hash ? String(entry.hash) : "";
@@ -7306,7 +7313,7 @@ function activeExperienceEntries() {
     const ix = ensureSearchIndex();
     return ix.docs.filter((d) => d.file === PATHS.experiences && !d.ended && !d.entry?.voided && d.entry?.kind === "experience").map((d) => d.entry);
   } catch {
-    return readJsonl(PATHS.experiences).filter((r) => r && r.kind === "experience" && !r.voided);
+    return readJsonl(PATHS.experiences).filter((r) => r && r.kind === "experience" && !r.voided && !reviewDueInfoOf(r));
   }
 }
 
@@ -9451,6 +9458,20 @@ function doctorReport(options = {}) {
     add(exists ? "ok" : "warn", label, exists ? "存在" : "还没有（第一次写入时会自动建）");
   }
 
+  // 5b. 用户画像（0.75.0 审后补）：出处不合法、或用户背景共存时给提醒。
+  try {
+    const up = readUserProfile(memDir);
+    if (up.exists && !up.text) {
+      add("warn", "用户画像", "文件存在但正文是空的（只有注释/出处）", "补正文，或删掉 user-profile.md 回退旧的 user-background.md");
+    } else if (up.text) {
+      const v = validateUserProfileSources(memDir);
+      add(v.ok ? "ok" : "warn", "用户画像出处", v.ok ? `${v.lines} 行出处、${v.refs} 个 hash 都在 user.jsonl 且未标废` : userProfileValidationSummary(v), v.ok ? "" : "按 docs/用户画像.md 的写法补〔出处：#hash…；状态：…；verifiedAt：…〕");
+      if (fs.existsSync(userBgPathOf(memDir))) add("warn", "用户背景与画像并存", "两文件都在：有画像正文时旧 user-background.md 不会注入", "把旧背景里仍要留的内容搬进画像，然后归档/删掉旧文件");
+    }
+  } catch (err) {
+    add("warn", "用户画像", `读不到（${err?.message || err}）`);
+  }
+
   // 6. 子目录可写
   for (const [label, dir] of [["social/", socialPathsOf.dir], ["state/", stateDirOf.dir], ["assets/", path.join(memDir, "assets")]]) {
     const r = probeWritable(dir);
@@ -11385,7 +11406,8 @@ function writeMemoryCore(args) {
   const reviewGiven = reviewRaw !== undefined && reviewRaw !== null && String(reviewRaw).trim() !== "";
   let reviewAfterDays = 0;
   if (reviewGiven) {
-    const n = Number(reviewRaw);
+    // 只收 number 或数字字符串——boolean true/false 以前会被 Number() 当成 1/0 天。
+    const n = typeof reviewRaw === "number" || (typeof reviewRaw === "string" && reviewRaw.trim() !== "") ? Number(reviewRaw) : NaN;
     if (!Number.isInteger(n) || n < 0 || n > 3650) return `reviewAfterDays 必须是 0–3650 的整数天（收到「${String(reviewRaw)}」）。`;
     reviewAfterDays = n;
   }
@@ -11394,7 +11416,9 @@ function writeMemoryCore(args) {
       if (reviewAfterDays > 0) { entry.verifiedAt = ts; entry.reviewAfterDays = reviewAfterDays; }
       else { delete entry.verifiedAt; delete entry.reviewAfterDays; }
     } else if (old && Number(old.reviewAfterDays) > 0) {
-      entry.verifiedAt = old.verifiedAt;
+      // 0.75.0 审后修：沿用复核期时，内容改过就把计时从这次写入重新算（旧 verifiedAt 会提前到点）。
+      const contentChanged = displayTextOf(old) !== displayTextOf(entry);
+      entry.verifiedAt = contentChanged ? ts : old.verifiedAt;
       entry.reviewAfterDays = old.reviewAfterDays;
     }
     return entry;
@@ -13460,12 +13484,13 @@ function apply(ctx) {
         }
         const core = coreInjection(cfg);
         const coreAllowed = core.text && (!firstStepDone || core.everyStep) && !suppressed.has("core");
-        // 0.75.0 用户画像：只读文件 behavior/user-profile.md，正文剥掉出处；证据/状态只留在文件里。
+        // 0.75.0 用户画像：只读文件 behavior/user-profile.md，正文剥掉出处；非 confirmed 的 heard/candidate 注入时带可见状态标记。
         const userProfileOpt = userProfileOptions(cfg);
-        const userProfileState = userProfileOpt.enabled
-          ? readUserProfile(MEM_DIR, { maxChars: userProfileOpt.maxChars })
-          : { text: "", fullText: "", clipped: false, chars: 0, budget: userProfileOpt.maxChars };
-        const profileAllowed = Boolean(userProfileState.text) && !suppressed.has("profile");
+        // 0.75.0 审后修：不论 enabled 与否都读——可不可注入看 profileAllowed；
+        // 旧 user-background.md 的取舍只看「有没有画像正文」，不看开关（别一关画像就把旧背景换回来）。
+        const userProfileState = readUserProfile(MEM_DIR, { maxChars: userProfileOpt.maxChars });
+        const profileAllowed = userProfileOpt.enabled && Boolean(userProfileState.text) && !suppressed.has("profile");
+        const profileForCards = profileAllowed ? String(userProfileState.fullText || "") : "";
         // 2026-11-22：旧的「四张卡各走各的班次 / 每 5·10·20 轮查缺口」已废（删了），
         // 现在统一走 cardInjectMode：首轮 / 第 100 轮 / 压缩后 / 内容改过 才发，同轮只发一次。
         // 旧设计留档在 docs/三卡注入设计史.md。
@@ -13581,7 +13606,8 @@ function apply(ctx) {
         // 以持久相位为准时重启后又不算首轮。现在统一：justStarted 就强制三卡 + 屏蔽其它块。
         const cardsOnly = justStarted;
         const silent = false;
-        const MERGED_HEAD = "以下是三张卡（行为规则 / 核心记忆 / 当前状态）和用户画像：会话首轮、每 100 轮、以及压缩后的首轮各全量给一次，平时不重复；已经遵守的不必念叨，按它做就行。";
+        const MERGED_HEAD = "以下是三张卡（行为规则 / 核心记忆 / 当前状态）：会话首轮、每 100 轮、以及压缩后的首轮各全量给一次，平时不重复；已经遵守的不必念叨，按它做就行。";
+        const MERGED_HEAD_WITH_PROFILE = "以下是三张卡（行为规则 / 核心记忆 / 当前状态）和用户画像：会话首轮、每 100 轮、以及压缩后的首轮各全量给一次，平时不重复；已经遵守的不必念叨，按它做就行。";
         // 2026-11-21 丹阳定（第三版）：取消三卡错开、取消弱提示。
         //   全量轮（1、100、200…）三卡全量；内容改过立即全量；其余轮一张都不注入。
         //   保留「内容变了必注入」，否则改了卡模型也看不见。
@@ -13589,7 +13615,7 @@ function apply(ctx) {
           rules: sha1(String(core.rawRules || "")),
           core: sha1(String(core.rawCore || "")),
           state: sha1(String(core.rawState || "")),
-          profile: sha1(String(userProfileState.fullText || "")),
+          profile: sha1(profileForCards),
         };
         const lastRaw = lastRawCardHashes.get(sessionId) || {};
         const changedNow = {
@@ -13614,7 +13640,7 @@ function apply(ctx) {
         const modeCore = decide("core", core.rawCore);
         const modeRules = decide("rules", core.rawRules);
         const modeState = decide("state", core.rawState);
-        const modeProfile = decide("profile", userProfileState.fullText);
+        const modeProfile = decide("profile", profileForCards);
         // 这一轮发过就记下：同一条用户消息的后续工具步骤不再重复发三卡
         if (modeCore === "strong" || modeRules === "strong" || modeState === "strong" || modeProfile === "strong") lastCardsTurn.set(sessionId, phaseTurn);
         cardPlan.set(sessionId, plan);
@@ -13646,6 +13672,8 @@ function apply(ctx) {
           const vkey = sessionId + "\u0000" + String(lastUserText(decision.messages || []).key || "");
           if (vcfg.enabled !== false && !visionTriggerSeen.has(vkey)) {
             visionTriggerSeen.add(vkey);
+            // 0.75.0 审后修：只增不减的 Set 会随会话越长越大，压到 4096 个键（Set 按插入顺序，删最老的）。
+            if (visionTriggerSeen.size > 4096) visionTriggerSeen.delete(visionTriggerSeen.values().next().value);
             const llmForVision = typeof ctx.get === "function" ? ctx.get("llm") : null;
             // claimed 的原始消息在 payload.messages 里；decision.messages 末尾可能多一条 runtime-context。
             visionTriggerText = await buildVisionTriggerText(incomingMessages || decision.messages || [], { cfg, sessionId, signal, modelSelection, llm: llmForVision, onOcrText: (t) => { visionOcrText = t; } });
@@ -13774,7 +13802,7 @@ function apply(ctx) {
               const ctxForSaying = contextTextOf(decision.messages || []);
               const hits = [];
               for (const r of readJsonl(PATHS.sayings)) {
-                if (!r || r.voided || r.enabled === false) continue;
+                if (!r || r.voided || r.enabled === false || reviewDueInfoOf(r)) continue;
                 const kw = String(r.keyword || "");
                 if (!kw || !sayingMatches(hookText, kw)) continue;
                 if (r.until) {
@@ -14181,7 +14209,7 @@ function apply(ctx) {
         archiveRelationOverflow(cfg);
         const rulesMessage = (!silent && rulesForInject)
           ? injectionMessage(
-              (fullTurn ? `${MERGED_HEAD}\n` : "以下是行为规则：说话方式 / 红线 / 约定。只在规则改过或上下文压缩后补一次；已经遵守的不必每轮念叨，按它做就行。\n") + `${rulesForInject}${core.rulesClipped ? `\n（规则超预算已截断，需要全文就说一声）` : ""}${habitsForInject ? `\n【正在养的习惯】${habitsForInject}\n（做到就好，别僵硬）` : ""}`,
+              (fullTurn ? `${profileForInject ? MERGED_HEAD_WITH_PROFILE : MERGED_HEAD}\n` : "以下是行为规则：说话方式 / 红线 / 约定。只在规则改过或上下文压缩后补一次；已经遵守的不必每轮念叨，按它做就行。\n") + `${rulesForInject}${core.rulesClipped ? `\n（规则超预算已截断，需要全文就说一声）` : ""}${habitsForInject ? `\n【正在养的习惯】${habitsForInject}\n（做到就好，别僵硬）` : ""}`,
             )
           : null;
         const coreMessage = (!silent && coreText)
@@ -14195,9 +14223,7 @@ function apply(ctx) {
             )
           : null;
         const profileMessage = (!silent && profileForInject)
-          ? injectionMessage(
-              `【用户画像】${userProfileState.clipped ? `（画像 ${userProfileState.chars} 字，超了 ${userProfileState.budget}，这里截断）` : ""}\n${profileForInject}`,
-            )
+          ? injectionMessage(renderUserProfileBlock(MEM_DIR, { maxChars: userProfileOpt.maxChars }))
           : null;
         // v0.47.0：人设弱注入（默认 off；实验模块，通用记忆插件不依赖它）
         const personaMsg = (() => {
@@ -15328,7 +15354,7 @@ function apply(ctx) {
     register({
       name: "memory_core",
       description:
-        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）；另有用户画像 profile（≤600 字，带 user.jsonl #hash 出处）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
+        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）；另有用户画像 profile（≤600 字，带 user.jsonl #hash 出处；写时校验每行出处/hash/状态）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
       parameters: {
         type: "object",
         properties: {
@@ -15369,8 +15395,8 @@ function apply(ctx) {
             if (note) sessionResetNotes.set(sid, note);
             else sessionResetNotes.delete(sid);
             return note
-              ? `已复位：下一步把核心卡、规则卡、状态卡重新注入一次，并附一句临时约束（只对本次会话生效，注入一次就丢，不写进任何文件）：「${note}」`
-              : "已复位：下一步把核心卡、规则卡、状态卡重新注入一次（文件内容一个都没动）。";
+              ? `已复位：下一步把核心卡、规则卡、状态卡、用户画像重新注入一次，并附一句临时约束（只对本次会话生效，注入一次就丢，不写进任何文件）：「${note}」`
+              : "已复位：下一步把核心卡、规则卡、状态卡、用户画像重新注入一次（文件内容一个都没动）。";
           }
           const target = wanted === "state" || wanted === "rules" || wanted === "profile" ? wanted : "core";
           const targetSpec = {
@@ -15385,11 +15411,14 @@ function apply(ctx) {
           const cur = fs.existsSync(file) ? readText(file).replace(/\r\n/g, "\n") : "";
           if (action === "get") {
             if (!cur.trim()) return targetSpec.empty.replace("%B", String(budget));
-            const len = stripCardSources(cur).length;
+            // 画像的可见字数要按注入口径算（去注释、去出处，但计上 heard/candidate 那样的可见状态标）。
+            const len = target === "profile" ? userProfileVisibleText(cur).length : stripCardSources(cur).length;
             const srcLen = countCardSources(cur);
             // A-40：规则卡不是每步注入（digest 相同就跳过），标签不能再写「每步注入」。
             const cadence = target === "rules" ? "，规则改过或上下文压缩后补一次" : target === "profile" ? "，跟三张卡节奏（首轮/100轮/压缩后/改过）注入" : opt.everyStep ? "，每步注入" : "";
-            return `${label}（${len}/${budget} 字${srcLen ? `，另有 ${srcLen} 字出处不计预算` : ""}${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----`;
+            const v = target === "profile" ? validateUserProfileSources(MEM_DIR, cur) : null;
+            const vnote = v && !v.ok ? `\n⚠ 出处校验未过：${userProfileValidationSummary(v)}` : "";
+            return `${label}（${len}/${budget} 字${srcLen ? `，另有 ${srcLen} 字出处不计预算` : ""}${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----${vnote}`;
           }
           if (action === "clear") {
             const lockedClear = coreLock.ownerLinesOf(cur);
@@ -15420,6 +15449,10 @@ function apply(ctx) {
             if (shownNext > hardLimit) return `太长：追加后正文 ${shownNext} 字，硬上限 ${hardLimit}（预算 ${budget}）。先精简或 action=set 重写。`;
             // 2026-12-09（小狐狸 A2）：出处不占注入预算，但仍占文件——单独给个上限，防止几万字出处塞进来
             if (next.length > hardLimit * 2) return `太长：含出处共 ${next.length} 字，超过 ${hardLimit * 2}（出处只免注入预算，不免文件大小）。`;
+            if (target === "profile") {
+              const pv = validateUserProfileSources(MEM_DIR, next);
+              if (!pv.ok) return `拒绝写入用户画像：${userProfileValidationSummary(pv)}。每行正文都要挂〔出处：#hash…；状态：confirmed|heard|candidate；verifiedAt：YYYY-MM-DD〕；先用 memory_write(layer="user") 留原文。`;
+            }
             fs.writeFileSync(file, `${next}\n`, "utf8");
             return `已追加${label}：${shownNext}/${budget} 字${shownNext > budget ? "（超预算，注入时会截断）" : ""}`;
           }
@@ -15429,6 +15462,10 @@ function apply(ctx) {
           const setGate = guardWrite({ kind: "core", text: body, meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
           if (!setGate.ok) {
             return "拒绝写入：新文本里有" + setGate.reason + "要真写，带 force=true 重来。";
+          }
+          if (target === "profile") {
+            const pv = validateUserProfileSources(MEM_DIR, body);
+            if (!pv.ok) return `拒绝写入用户画像：${userProfileValidationSummary(pv)}。每行正文都要挂〔出处：#hash…；状态：confirmed|heard|candidate；verifiedAt：YYYY-MM-DD〕；先用 memory_write(layer="user") 留原文。`;
           }
           const lock = coreLock.checkOwnerLock(cur, body);
           if (!lock.ok && !args?.ownerRelease) {

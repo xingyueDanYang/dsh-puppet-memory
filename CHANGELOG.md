@@ -236,6 +236,7 @@
 
 ## 未发布迭代（本地，未上架）
 
+- **审后修复（0.75.0，2026-12-27，未发布）**：按小狐狸的只读审查修 0.75.0。①用户画像：`memory_core set/append target=profile` 接上出处校验（每条有正文的行要有〔出处：…〕、8–32 位 #hash 在 user.jsonl 里存在且未标废、状态合法，否则拒写）；注入时非 confirmed 带可见标记（heard →〔听说，未核对〕，candidate →〔候选，未确认〕，缺状态/没出处也标）；关掉 `inject.profile.enabled` 或屏蔽 profile 不再换回旧 user-background，只有画像没正文才回退；超 600 按整行截；`memory_core get` 字数按注入正文算；复位回执、合并标题带上画像；Doctor 报坏出处和旧背景并存。②`reviewAfterDays` 补漏：语义候选、顺手取回（relation/user/experience）、常言、日期窗口、关系线索/约定到点/关系邻边都过滤到期项（共用 `lib/review-date.js`）；改内容未传 reviewAfterDays 时 verifiedAt 重记，boolean true/false 不再被当 1/0 天。③视触去重 Set 上限 4096。OAM 标题词权重/来源门控两条设计风险未改，仍待观察。测试：user-profile 45/45、review-date 37/37、全量 167/167 文件；preflight 24/24（4 项暂停跳过）。未发版；源码与 profile 副本已同步，重启后才生效。
 > 这一节从正式历史里挪出来：0.52.6～0.55.1 只在本机迭代，当时标「待发」，从没作为正式版上架（npm / 市场里没有对应版本）。条目原文保留，方便回查「当时试过什么」；真要发版时再按新版号重写。
 
 - **0.55.1（2026-11-28，待发）**：备份防并发——加跨进程锁 `.backup.lock`（30 分钟过期可接管），同一秒已存在快照就跳过、不再生成 -1/-2/-3；备份完成/跳过写进 diag.log（以前只 log 到 console，丢了查不到）。起因：11-28 22:02 多次重启，同一秒 4 个实例并发备份，那份快照后来在盘上消失。测试 117/117（新增 backup-lock 7 项）。
