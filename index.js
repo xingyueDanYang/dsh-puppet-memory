@@ -108,6 +108,7 @@ import { appendCandidates } from "./lib/session-pool.js";
 import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
 import { renderUserBackgroundBlock } from "./lib/userbg.js";
+import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX } from "./lib/user-profile.js";
 import { judgePending as judgePoolPending } from "./lib/session-pool-judge.js";
 import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./lib/weather.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./lib/relation-extract.js";
@@ -1143,6 +1144,9 @@ function defaultConfig() {
       // 2026-11-19 丹阳「用不了那么多」600→400；2026-12-05 反过来「默认确实有点少」，定 core 600 / state 400 / rules 800。
       // 它先从 maxChars 总预算里扣，开核心卡不会让注入总量变长；关掉不影响旧行为。
       core: { enabled: true, maxChars: 600, everyStep: true, state: { enabled: true, maxChars: 400 }, rules: { enabled: true, maxChars: 800 }, levels: { core: "strong", rules: "strong", state: "weak", self: "weak" } },
+      // 0.75.0：有出处的用户画像卡（behavior/user-profile.md）。正文 ≤600 字；
+      // 按三卡节奏（首轮 / 每 100 轮 / 压缩后 / 内容改过）注入；没有文件就什么都不做。
+      profile: { enabled: true, maxChars: 600 },
   // 时间提示（v1.3，2026-11-17）：插件自己的钩子，零模型成本。mode=gap（隔久才给）/ recall（跟着回忆走）/ both / off
   now: { mode: "gap", gapMinutes: 10 },
   // 会话候选池（v0.48.1）：enabled=false 完全不进池；recentDays 只收最近 N 天的会话
@@ -1288,6 +1292,7 @@ function loadConfig() {
   const merged = { ...defaultConfig(), ...cfg };
   merged.inject = { ...defaultConfig().inject, ...(cfg.inject || {}) };
   merged.inject.core = { ...defaultConfig().inject.core, ...((cfg.inject && cfg.inject.core) || {}) };
+  merged.inject.profile = { ...defaultConfig().inject.profile, ...((cfg.inject && cfg.inject.profile) || {}) };
   // 2026-11-20 丹阳：「这个让 ai 改就行，只要保证下次更新不覆盖」——
   // 用户常常只写 state.maxChars 不写 state.enabled，浅合并会把 enabled 丢掉（=状态卡悄悄不注入）。
   // 这两层单独深合并，只改一个字也得安全。
@@ -1966,6 +1971,14 @@ function coreOptions(cfg) {
   const levelsRaw = { ...(defaultConfig().inject.core.levels || {}), ...((opt && opt.levels) || {}) };
   const levels = { core: levelsRaw.core === "weak" ? "weak" : "strong", rules: levelsRaw.rules === "weak" ? "weak" : "strong", state: levelsRaw.state === "weak" ? "weak" : "strong", self: levelsRaw.self === "weak" ? "weak" : "strong" };
   return { enabled: opt.enabled !== false, budget, everyStep: opt.everyStep !== false, state, rules, levels };
+}
+
+function userProfileOptions(cfg) {
+  const d = defaultConfig().inject.profile || {};
+  const p = { ...d, ...((cfg && cfg.inject && cfg.inject.profile) || {}) };
+  const raw = Number(p.maxChars);
+  // 600 是硬上限：允许调小，不许把它做成又一条常驻长文。
+  return { enabled: p.enabled !== false, maxChars: Math.max(100, Math.min(USER_PROFILE_DEFAULT_MAX, Number.isFinite(raw) && raw > 0 ? raw : USER_PROFILE_DEFAULT_MAX)) };
 }
 
 function coreInjection(cfg) {
@@ -3986,7 +3999,7 @@ function mergeInjectionMessages(list) {
 // 压缩、复位、会话结束时清空：那些内容已经从上下文里消失，得允许重发。
 const sentBlockHashes = new Map(); // sessionId -> Set(sha1)
 const dedupeLogged = new Map(); // sessionId -> Set(块名)：同一个块只报一次「去重」回执
-const ALWAYS_SEND_BLOCKS = new Set(["reset", "rules", "core", "core_state", "persona", "mood"]);
+const ALWAYS_SEND_BLOCKS = new Set(["reset", "rules", "core", "core_state", "profile", "persona", "mood"]);
 
 function blockText(msg) {
   const c = msg && msg.content;
@@ -13447,6 +13460,12 @@ function apply(ctx) {
         }
         const core = coreInjection(cfg);
         const coreAllowed = core.text && (!firstStepDone || core.everyStep) && !suppressed.has("core");
+        // 0.75.0 用户画像：只读文件 behavior/user-profile.md，正文剥掉出处；证据/状态只留在文件里。
+        const userProfileOpt = userProfileOptions(cfg);
+        const userProfileState = userProfileOpt.enabled
+          ? readUserProfile(MEM_DIR, { maxChars: userProfileOpt.maxChars })
+          : { text: "", fullText: "", clipped: false, chars: 0, budget: userProfileOpt.maxChars };
+        const profileAllowed = Boolean(userProfileState.text) && !suppressed.has("profile");
         // 2026-11-22：旧的「四张卡各走各的班次 / 每 5·10·20 轮查缺口」已废（删了），
         // 现在统一走 cardInjectMode：首轮 / 第 100 轮 / 压缩后 / 内容改过 才发，同轮只发一次。
         // 旧设计留档在 docs/三卡注入设计史.md。
@@ -13562,7 +13581,7 @@ function apply(ctx) {
         // 以持久相位为准时重启后又不算首轮。现在统一：justStarted 就强制三卡 + 屏蔽其它块。
         const cardsOnly = justStarted;
         const silent = false;
-        const MERGED_HEAD = "以下是三张卡（行为规则 / 核心记忆 / 当前状态）：会话首轮、每 100 轮、以及压缩后的首轮各全量给一次，平时不重复；已经遵守的不必念叨，按它做就行。";
+        const MERGED_HEAD = "以下是三张卡（行为规则 / 核心记忆 / 当前状态）和用户画像：会话首轮、每 100 轮、以及压缩后的首轮各全量给一次，平时不重复；已经遵守的不必念叨，按它做就行。";
         // 2026-11-21 丹阳定（第三版）：取消三卡错开、取消弱提示。
         //   全量轮（1、100、200…）三卡全量；内容改过立即全量；其余轮一张都不注入。
         //   保留「内容变了必注入」，否则改了卡模型也看不见。
@@ -13570,12 +13589,14 @@ function apply(ctx) {
           rules: sha1(String(core.rawRules || "")),
           core: sha1(String(core.rawCore || "")),
           state: sha1(String(core.rawState || "")),
+          profile: sha1(String(userProfileState.fullText || "")),
         };
         const lastRaw = lastRawCardHashes.get(sessionId) || {};
         const changedNow = {
           rules: Boolean(lastRaw.rules) && lastRaw.rules !== rawHashes.rules,
           core: Boolean(lastRaw.core) && lastRaw.core !== rawHashes.core,
           state: Boolean(lastRaw.state) && lastRaw.state !== rawHashes.state,
+          profile: Boolean(lastRaw.profile) && lastRaw.profile !== rawHashes.profile,
         };
         lastRawCardHashes.set(sessionId, rawHashes);
         // 2026-11-22：同一轮只发一次——按 (会话, phaseTurn) 记守位；内容改过仍然立刻发。
@@ -13593,10 +13614,11 @@ function apply(ctx) {
         const modeCore = decide("core", core.rawCore);
         const modeRules = decide("rules", core.rawRules);
         const modeState = decide("state", core.rawState);
+        const modeProfile = decide("profile", userProfileState.fullText);
         // 这一轮发过就记下：同一条用户消息的后续工具步骤不再重复发三卡
-        if (modeCore === "strong" || modeRules === "strong" || modeState === "strong") lastCardsTurn.set(sessionId, phaseTurn);
+        if (modeCore === "strong" || modeRules === "strong" || modeState === "strong" || modeProfile === "strong") lastCardsTurn.set(sessionId, phaseTurn);
         cardPlan.set(sessionId, plan);
-        diag(`卡片节奏 turn=${plan.turn} core=${modeCore} rules=${modeRules} state=${modeState}${justCompressed ? "（压缩后强补充）" : ""}`);
+        diag(`卡片节奏 turn=${plan.turn} core=${modeCore} rules=${modeRules} state=${modeState} profile=${modeProfile}${justCompressed ? "（压缩后强补充）" : ""}`);
         // 2026-11-21：decide() 只返回 strong / skip（弱提示已取消），不再有 weak 分支
         // 2026-11-22：走 cardPartText，levels 生效（strong=全文 / weak=一行提示）
         const cardLevels = coreOptions(cfg).levels;
@@ -13607,6 +13629,7 @@ function apply(ctx) {
         // 2026-12-09（小狐狸审查 A1）：这里原来传 raw*，出处会照样注入、截断也按含出处算；改成先剥再裁。
         const coreText = !coreAllowed ? "" : cardPartText({ mode: modeCore, level: cardLevels.core, raw: stripCardSources(core.rawCore), budget: core.budget, label: "核心卡", target: "core", changed: Boolean(changedNow.core) });
         const coreStateForInject = !coreAllowed ? "" : cardPartText({ mode: modeState, level: cardLevels.state, raw: stripCardSources(core.rawState), budget: core.stateBudget, label: "状态卡", target: "state", changed: Boolean(changedNow.state) });
+        const profileForInject = profileAllowed && modeProfile === "strong" ? userProfileState.text : "";
         // B-47：复位时若带了一句临时约束，这一步跟着三张卡一起注入，之后删除（只生效一次）
         const resetNote = sessionResetNotes.get(sessionId) || "";
         // 完整摘要（人设+关系+笔记+日记）：mode=first-step 时只在第一次注入
@@ -14083,7 +14106,7 @@ function apply(ctx) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText; cueText = "";
           lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = "";
-          diag(openingWeatherText ? "首轮注入三张卡 + 天气（其余块从第二轮起）" : "首轮只注入三张卡（其余块从第二轮起）");
+          diag(openingWeatherText ? "首轮注入常驻卡（三张卡 + 用户画像）+ 天气（其余块从第二轮起）" : "首轮只注入常驻卡（三张卡 + 用户画像；其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
         // 2026-11-22：取词器开着时不要在这里早退——它的去重与「这轮又取了一次」只能在这条链上留下痕迹，
@@ -14110,12 +14133,12 @@ function apply(ctx) {
             const wantSelfProbe = selfInjectDecision({ mode: selfModeProbe, cardsOnly, secondTurn: plan.turn === 2 && !resumedPlan, sameTurnDone: selfSameTurnProbe, changed: selfChangedProbe });
             if (wantSelfProbe) {
               selfProbeText = selfFullProbe;
-              selfProbeBg = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
+              selfProbeBg = userProfileState.text ? "" : renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !moodText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}`);
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !moodText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -14169,6 +14192,11 @@ function apply(ctx) {
         const coreStateMessage = (!silent && coreStateForInject)
           ? injectionMessage(
               `${fullTurn ? "" : "以下是当前状态：主线 / 进度 / 待办，会变的那部分。变了才补，不变就不重复。\n"}${coreStateForInject}${core.stateClipped ? `\n（当前状态超预算已截断，需要全文就说一声）` : ""}`,
+            )
+          : null;
+        const profileMessage = (!silent && profileForInject)
+          ? injectionMessage(
+              `【用户画像】${userProfileState.clipped ? `（画像 ${userProfileState.chars} 字，超了 ${userProfileState.budget}，这里截断）` : ""}\n${profileForInject}`,
             )
           : null;
         // v0.47.0：人设弱注入（默认 off；实验模块，通用记忆插件不依赖它）
@@ -14324,7 +14352,8 @@ function apply(ctx) {
         let userBgText = "";
         try {
           // 0.71.2 修：没有 experience 时 selfText 为空，但用户背景该照发（触发看 selfWanted，不看内容）。
-          if (selfWanted) userBgText = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
+          // 0.75.0：有 user-profile.md 时只走用户画像，旧 user-background.md 只作无画像时的兼容回退。
+          if (selfWanted && !userProfileState.text) userBgText = renderUserBackgroundBlock(MEM_DIR, { maxChars: 1000 });
         } catch (err) {
           diag(`用户背景注入失败：${err?.message || err}`);
         }
@@ -14353,6 +14382,7 @@ function apply(ctx) {
             ["rules", rulesMessage],
             ["core", coreMessage],
             ["core_state", coreStateMessage],
+            ["profile", profileMessage],
             ["persona", personaMsg],
 
             ["self", selfMessage],
@@ -15298,12 +15328,12 @@ function apply(ctx) {
     register({
       name: "memory_core",
       description:
-        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
+        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）；另有用户画像 profile（≤600 字，带 user.jsonl #hash 出处）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
       parameters: {
         type: "object",
         properties: {
           action: { type: "string", enum: ["get", "set", "append", "clear", "reset"], description: "默认 get。get 读卡；set/append/clear 改卡；reset 只归零本会话注入相位" },
-          target: { type: "string", enum: ["core", "rules", "state"], description: "core 我是谁 / rules 怎么办事 / state 主线进度待办" },
+          target: { type: "string", enum: ["core", "rules", "state", "profile"], description: "core 我是谁 / rules 怎么办事 / state 主线进度待办 / profile 用户画像（≤600 字，带出处）" },
           text: { type: "string", description: "set 全文覆盖 / append 追加一行 / reset 仅本会话临时约束" },
           owner: { type: "boolean", description: "append：标成主人行（受保护）" },
           ownerRelease: { type: "boolean", description: "set/clear：允许改主人行（用户当场同意才用）" },
@@ -15315,6 +15345,7 @@ function apply(ctx) {
         try {
           ensureDirs();
           const opt = coreOptions(loadConfig());
+          const uopt = userProfileOptions(loadConfig());
           const action = String(args?.action || "get");
           const wanted = String(args?.target || "core");
           // B-47 一句话复位：只动本会话的注入指纹，不动任何文件
@@ -15341,11 +15372,12 @@ function apply(ctx) {
               ? `已复位：下一步把核心卡、规则卡、状态卡重新注入一次，并附一句临时约束（只对本次会话生效，注入一次就丢，不写进任何文件）：「${note}」`
               : "已复位：下一步把核心卡、规则卡、状态卡重新注入一次（文件内容一个都没动）。";
           }
-          const target = wanted === "state" || wanted === "rules" ? wanted : "core";
+          const target = wanted === "state" || wanted === "rules" || wanted === "profile" ? wanted : "core";
           const targetSpec = {
             core: { file: PATHS.core, budget: opt.budget, label: "核心记忆（behavior/core.md）", empty: "核心记忆是空的（budget %B 字）。用 action=set 写第一条：称呼约定 / 用户 / 能力。" },
             rules: { file: PATHS.coreRules, budget: opt.rules.budget, label: "行为规则（behavior/core-rules.md）", empty: "行为规则是空的（budget %B 字）。用 action=set target=rules 写：说话方式 / 红线 / 约定。" },
             state: { file: PATHS.coreState, budget: opt.state.budget, label: `核心状态（${path.relative(MEM_DIR, PATHS.coreState).replace(/\\/g, "/")}）`, empty: "核心状态是空的（budget %B 字）。用 action=set target=state 写「当前主线 / 正在做什么」这类会变的事。" },
+            profile: { file: userProfilePathOf(MEM_DIR), budget: uopt.maxChars, label: "用户画像（behavior/user-profile.md）", empty: "用户画像为空（≤600 字）。写：每行一个槽位，行尾挂〔出处：#hash…；状态：confirmed；verifiedAt：日期〕；格式见 docs/用户画像.md。" },
           }[target];
           const file = targetSpec.file;
           const budget = targetSpec.budget;
@@ -15356,7 +15388,7 @@ function apply(ctx) {
             const len = stripCardSources(cur).length;
             const srcLen = countCardSources(cur);
             // A-40：规则卡不是每步注入（digest 相同就跳过），标签不能再写「每步注入」。
-            const cadence = target === "rules" ? "，规则改过或上下文压缩后补一次" : opt.everyStep ? "，每步注入" : "";
+            const cadence = target === "rules" ? "，规则改过或上下文压缩后补一次" : target === "profile" ? "，跟三张卡节奏（首轮/100轮/压缩后/改过）注入" : opt.everyStep ? "，每步注入" : "";
             return `${label}（${len}/${budget} 字${srcLen ? `，另有 ${srcLen} 字出处不计预算` : ""}${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----`;
           }
           if (action === "clear") {
@@ -15368,7 +15400,7 @@ function apply(ctx) {
               const dir = PATHS.archive;
               fs.mkdirSync(dir, { recursive: true });
               const stamp = new Date().toISOString().replace(/[:.]/g, "-").slice(0, 19);
-              fs.writeFileSync(path.join(dir, `${target === "state" ? "core-state" : target === "rules" ? "core-rules" : "core"}-${stamp}.md`), cur, "utf8");
+              fs.writeFileSync(path.join(dir, `${target === "state" ? "core-state" : target === "rules" ? "core-rules" : target === "profile" ? "user-profile" : "core"}-${stamp}.md`), cur, "utf8");
             }
             fs.writeFileSync(file, "", "utf8");
             return `已清空${label}${cur.trim() ? "（原文已归档到 behavior/archive/）" : ""}。`;
