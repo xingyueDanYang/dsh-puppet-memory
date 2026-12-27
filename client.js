@@ -1921,11 +1921,13 @@ window.__ModuleLoader__.load({
 .dsh-viw-root {
   --dsh-viw-clearance: calc(var(--dsh-composer-height, 152px) + 24px);
   isolation: isolate;
+  z-index: 1;
   display: flex;
   flex-direction: column;
+  flex: 1 1 0;
   overflow: hidden;
   width: 100%;
-  height: 100%;
+  margin-block: 1px calc(-1 * var(--dsh-composer-height, 152px));
   min-height: 0;
   box-sizing: border-box;
   color: var(--dsw-alias-label-primary);
@@ -3039,7 +3041,7 @@ window.__ModuleLoader__.load({
           }))
       }
 
-      var root = h('div', { className: 'dsh-viw-root', 'data-conversation-composer-overlay': '' },
+      var root = h('div', { className: 'dsh-viw-root' },
         h('div', { className: 'dsh-viw-scroller' },
           h('div', { className: 'dsh-viw-page' },
             h('header', { className: 'dsh-viw-header' },

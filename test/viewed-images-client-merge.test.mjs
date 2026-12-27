@@ -25,5 +25,10 @@ ok("记忆库来源译文",dict?.zh?.["card.source.memory"]==="记忆库",dict?.
 ok("中文词典不再有 read_image 文案",!Object.values(dict?.zh||{}).includes("read_image"));
 ok("中文词典键与英文一致",JSON.stringify(Object.keys(dict?.zh||{}).sort())===JSON.stringify(Object.keys(dict?.en||{}).sort()));
 ok("client 里有出处/引用的 state 与过滤",/provenanceFilter/.test(src)&&/quoteFilter/.test(src)&&/PROVENANCE_FILTER_OPTIONS/.test(src));
+// 2026-12-27（DSH 0.4.0-rc.1）：conversation.view 的输入框浮层要自己延伸到输入框下方，旧 data 属性已移除。
+const rootCss=(src.match(/\.dsh-viw-root\s*\{([^}]*)\}/)||[])[1]||"";
+ok("DSH 0.4：画廊根节点不再使用被移除的 composer overlay 标记",!src.includes("data-conversation-composer-overlay"));
+ok("DSH 0.4：画廊根节点按新规范下探到输入框下方",/z-index:\s*1\s*;/.test(rootCss)&&/flex:\s*1 1 0\s*;/.test(rootCss)&&/margin-block:\s*1px calc\(-1 \* var\(--dsh-composer-height,\s*152px\)\)\s*;/.test(rootCss)&&!/(^|[;\s])height:\s*100%\s*;/.test(rootCss),rootCss.slice(0,220));
+ok("DSH 0.4：滚动区仍留出输入框高度余量",/--dsh-viw-clearance:\s*calc\(var\(--dsh-composer-height, 152px\) \+ 24px\)\s*;/.test(rootCss));
 if(fail){console.log(`❌ viewed-images-client-merge：${pass} 过，${fail} 失败`);process.exit(1)}
 console.log(`✅ viewed-images-client-merge：${pass} 项全过`);

@@ -12954,24 +12954,33 @@ function openingDelete({ index } = {}) {
 function apply(ctx) {
   // 把宿主的连接准入检查接到面板守卫上（ctx.connection.requestRejection：0.2.2 文档里已有；
   // 老版本宿主没有这个服务，就退回本地 Host/Origin 自检）
-  try {
-    const conn = ctx && ctx.connection;
-    if (conn && typeof conn.requestRejection === "function") {
-      connectionTrustOf = (req) => conn.requestRejection(req);
-    }
-  } catch {
-    /* 老版本宿主没有 connection 服务 */
-  }
-  // 2026-12-06（市场维护者 #18477 那条）：把“宿主到底给不给准入检查”打成回执，别再靠猜。
-  // 2026-12-06：原来整段包在 try 里，取 ctx.connection 一抛错连回执都没了——
-  // 回执都打不出来就等于没有这个回执。现在只包取值，结论必定落一行。
-  let admFn = null;
+  // 2026-12-27（DSH 0.4）：主插件只 inject 了 tools，直接 ctx.connection 会被未注入拦截；
+  // 可选服务优先用 ctx.get 取，取不到再退回直接属性和 Host/Origin 自检。
+  let connection = null;
   let admErr = "";
+  let lookedUp = false;
   try {
-    admFn = ctx?.connection?.requestRejection;
+    if (typeof ctx?.get === "function") {
+      connection = ctx.get("connection");
+      lookedUp = true;
+    }
   } catch (err) {
     admErr = err?.message || String(err);
   }
+  if (!connection) {
+    try {
+      connection = ctx?.connection || null;
+    } catch (err) {
+      if (!admErr && !lookedUp) admErr = err?.message || String(err);
+    }
+  }
+  const admFn = connection && typeof connection.requestRejection === "function" ? connection.requestRejection : null;
+  if (typeof admFn === "function") {
+    connectionTrustOf = (req) => admFn.call(connection, req);
+  }
+  // 2026-12-06（市场维护者 #18477 那条）：把“宿主到底给不给准入检查”打成回执，别再靠猜。
+  // 2026-12-06：原来整段包在 try 里，取 connection 一抛错连回执都没了——
+  // 回执都打不出来就等于没有这个回执。现在只包取值，结论必定落一行。
   diag(`准入检查：${typeof admFn === "function" ? "宿主提供 requestRejection" : admErr ? `取 connection 抛错（${admErr}），退回 Host/Origin 自检` : "宿主未提供，退回 Host/Origin 自检"}`);
   diag(`apply 开始：tools=${typeof ctx?.tools} inject=${typeof ctx?.inject} node=${process.version}`);
   // 2026-12-09（丹阳定）：工具开关是同一个包里的第二个组件（dsh-puppet-memory/toggle），
@@ -13175,7 +13184,10 @@ function apply(ctx) {
     }
     if (!route) {
       try {
-        const sel = ctx.agentDefaultModel && typeof ctx.agentDefaultModel.currentSelection === "function" ? ctx.agentDefaultModel.currentSelection() : null;
+        let modelDefaults = null;
+        try { if (typeof ctx.get === "function") modelDefaults = ctx.get("agentDefaultModel"); } catch {}
+        if (!modelDefaults) { try { modelDefaults = ctx.agentDefaultModel; } catch {} }
+        const sel = modelDefaults && typeof modelDefaults.currentSelection === "function" ? modelDefaults.currentSelection() : null;
         if (sel?.provider && sel?.model) route = { provider: sel.provider, model: sel.model };
       } catch {
         /* 忽略 */
