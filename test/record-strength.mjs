@@ -6,6 +6,7 @@ const home = fs.mkdtempSync(path.join(os.tmpdir(), "pm-rec-test-"));
 process.env.USERPROFILE = home;
 process.env.HOME = home;
 const mem = path.join(home, ".dsh", "memory");
+process.env.DSH_MEMORY_DIR = mem;
 for (const d of ["deep", "behavior", "state"]) fs.mkdirSync(path.join(mem, d), { recursive: true });
 fs.writeFileSync(path.join(mem, "config.json"), JSON.stringify({ recall: { enabled: true, minStrong: 2, maxLines: 3, showWeak: true } }));
 const rows = [

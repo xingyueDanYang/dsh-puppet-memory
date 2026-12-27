@@ -101,8 +101,10 @@ test('a trim limits only the passed pool directory, never a sibling memory asset
   assert.equal(fs.readFileSync(kept, 'utf8'), 'important')
 })
 
-test('actual pool is currently inside both approved limits', () => {
-  const s = scanTempImagePool(attachmentsObjectsDir())
+test('a normal-sized pool is inside both approved limits', () => {
+  const { objects } = makePool()
+  for (let i = 1; i <= 3; i += 1) addImage(objects, hex(i), 40, i)
+  const s = scanTempImagePool(objects)
   assert.ok(s.count > 0 && s.count <= TEMP_IMAGE_LIMITS.maxImages, `count ${s.count}`)
   assert.ok(s.bytes <= TEMP_IMAGE_LIMITS.maxBytes, `bytes ${s.bytes}`)
 })

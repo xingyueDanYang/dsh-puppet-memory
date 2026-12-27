@@ -4,7 +4,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import http from 'node:http'
-import { sourceTag, readMemoryImageProvenance, memoryDir } from '../viewed-images/lib/memory-provenance.js'
+import { sourceTag, readMemoryImageProvenance } from '../viewed-images/lib/memory-provenance.js'
 import { createProvenanceHandler, VIEWED_IMAGES_PROVENANCE_API } from '../viewed-images/lib/provenance-api.js'
 
 const A = 'a'.repeat(64)
@@ -51,9 +51,9 @@ test('missing memory files read as an empty provenance map, not an error', () =>
   assert.deepEqual(readMemoryImageProvenance(empty), {})
 })
 
-test('real memory has image provenance records keyed by 64-hex sha256', () => {
-  const p = readMemoryImageProvenance(memoryDir())
-  const keys = Object.keys(p)
+test('provenance records are keyed by 64-hex sha256', () => {
+  const p = readMemoryImageProvenance(makeMemory())
+  const keys = Object.keys(p).filter(k => k !== AUDIO)
   assert.ok(keys.length > 0)
   assert.ok(keys.every(k => /^[0-9a-f]{64}$/.test(k)))
   assert.ok(p[keys[0]][0].tag.includes('出处：'))

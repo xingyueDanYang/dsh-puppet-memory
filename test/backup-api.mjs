@@ -7,9 +7,21 @@ import os from "node:os";
 
 import { pathToFileURL } from "node:url";
 
-const PLUGIN = new URL("../index.js", import.meta.url).href;
-const CONFIG = path.join(os.homedir(), ".dsh", "memory", "config.json");
+// 2026-12-27：以前没设 DSH_MEMORY_DIR，这个测试会拿真实记忆目录/备份目录做 save 和 backup 再还原。
+// 现在从 import 前就把记忆目录和备份目录都钉在临时根目录里，真实记忆一个字节都不碰。
+const ROOT = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-bapi-"));
+const MEM = path.join(ROOT, "memory");
+const BK = path.join(ROOT, "backups");
+process.env.DSH_MEMORY_DIR = MEM;
+for (const sub of ["deep", "deep/workbook", "array", "behavior", "behavior/diary", "assets", "social", "state"]) fs.mkdirSync(path.join(MEM, sub), { recursive: true });
+fs.mkdirSync(BK, { recursive: true });
+fs.writeFileSync(path.join(MEM, "behavior", "core.md"), "# 核心卡\nAPI 测试\n", "utf8");
+fs.writeFileSync(path.join(MEM, "behavior", "relations.jsonl"), JSON.stringify({ kind: "relation", hash: "bapi1", keyword: "测试", meaning: "备份 API 测试" }) + "\n", "utf8");
+fs.writeFileSync(path.join(MEM, "deep", "workbook", "10-规则册.md"), "# 规则册\nAPI 测试\n", "utf8");
+fs.writeFileSync(path.join(MEM, "config.json"), JSON.stringify({ enabled: true, backup: { enabled: true, dir: BK, keepDays: 30, minIntervalHours: 24, behavior: true, sessions: true, config: true } }), "utf8");
+const CONFIG = path.join(MEM, "config.json");
 
+const PLUGIN = new URL("../index.js", import.meta.url).href;
 const mod = await import(PLUGIN);
 const {
   registerBackupApi,
@@ -220,6 +232,7 @@ try {
   const restored = backupPolicySummary().config;
   const expectKeep = cfgRaw ? (JSON.parse(cfgRaw).backup?.keepDays ?? 30) : 30;
   ok("配置已还原", restored.keepDays === expectKeep, `现在 ${restored.keepDays}，原 ${expectKeep}`);
+  fs.rmSync(ROOT, { recursive: true, force: true });
 }
 
 function listSnaps(dir) {
