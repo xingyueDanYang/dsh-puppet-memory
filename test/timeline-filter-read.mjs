@@ -1,4 +1,4 @@
-// 2026-12-23：memory_read 的 timeline 标签预筛（只缩圈；未命中回退原检索）
+// 2026-12-23：memory_read 的 timeline 标签预筛；2026-12-28 改为硬范围（范围内没有就如实说没有，不回退）
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -43,9 +43,9 @@ const s = (q, o) => searchMemoryWithTimelineFilter(q, o);
   const all = s("苹果派", { layer: "all", contentType: "工作" });
   ok("layer=all+标签筛 只回已标签对话（笔记不混入）", all.includes("做苹果派") && !all.includes("苹果派笔记"));
   const fb = s("吃", { layers: ["dialogue"], contentType: "工作" });
-  ok("标签筛 0 命中→回退普通检索", fb.includes("吃苹果派") && fb.includes("已回退普通检索"), fb.slice(0, 80));
+  ok("标签筛 0 命中＝范围内没有，不回退混进圈外", fb.includes("范围内没有找到") && !fb.includes("吃苹果派") && !fb.includes("已回退普通检索"), fb.slice(0, 120));
   const none = s("苹果派", { layers: ["dialogue"], contentType: "学习" });
-  ok("没有该类型标签轮次→走原检索而不装死", none.includes("做苹果派") && none.includes("没有可用的标签轮次"));
+  ok("该类型 0 个标签轮次＝空范围，不装死也不回退", none.includes("没有带这些标签的轮次") && !none.includes("做苹果派"), none.slice(0, 120));
   ok("无 content/direction 返回 null", timelineFilterOf({}) === null);
   ok("坏 direction 有明确错误", String(timelineFilterOf({ direction: "banana" })?.error || "").includes("direction 不认识"));
   ok("坏的 contentType 有明确错误", String(timelineFilterOf({ contentType: "不存在" })?.error || "").includes("contentType 只能是"));

@@ -1137,6 +1137,9 @@ function defaultConfig() {
     // 2026-12-21：向量语义候选（独立可选，默认关）。43条自写问法，加 circle+分句后 top1 38/43、top5 43/43；阈值0.60。
     // 只在 enabled=true 时动态加载 semantic-recall.js；记录器用户不加载、不读写索引。索引在 deep/semantic-index.jsonl。
     semanticRecall: { enabled: false, threshold: 0.6, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200, maxChars: 320 },
+    // 2026-12-28：长期来源语义召回（独立可选组件，默认关）。对话原文（按说话人分块）+ 标签条目摘要块
+    // + notes/relations；索引 deep/semantic-source.*，只是候选、不是字面命中。
+    semanticSource: { enabled: false, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 4000, topK: 8, minScore: 0, chunkChars: 240, chunkStep: 200, maxChars: 220, maxBlockChars: 2600 },
     inject: {
       maxChars: DEFAULT_INJECT_MAX,
       // every-step=每个会话每步保证在上下文里（不变不重复追加）；first-step=完整摘要只注入一次
@@ -1338,6 +1341,7 @@ function loadConfig() {
   merged.search = { ...defaultConfig().search, ...(cfg.search || {}) };
   merged.cueprompt = { ...defaultConfig().cueprompt, ...(cfg.cueprompt || {}) };
   merged.semanticRecall = { ...defaultConfig().semanticRecall, ...(cfg.semanticRecall || {}) };
+  merged.semanticSource = { ...defaultConfig().semanticSource, ...(cfg.semanticSource || {}) };
   merged.userMood = { ...defaultConfig().userMood, ...(cfg.userMood || {}) };
   merged.social = { ...defaultConfig().social, ...(cfg.social || {}) };
   merged.social.sceneKeys = { ...defaultConfig().social.sceneKeys, ...((cfg.social && cfg.social.sceneKeys) || {}) };
@@ -7633,16 +7637,34 @@ function timelineFilterData(f) {
 function timelineFilterSummary(f) {
   return [f.type ? "type=" + f.type : "", f.subtype ? "subtype=" + f.subtype : "", f.dirs.length ? "direction=" + f.dirs.join("+") : ""].filter(Boolean).join("、");
 }
+
+// 2026-12-28：memory_read 的 layer 口径 → 长期来源语义层管的那几类来源。不认识的层返回空集（这一层不走语义补充）。
+function sourceKindsForLayerArgs(args = {}) {
+  const raw = args?.layers?.length ? args.layers : (args?.layer || "all");
+  const arr = Array.isArray(raw) ? raw : String(raw).split(",");
+  const parts = arr.map((x) => String(x).trim().toLowerCase()).filter(Boolean);
+  if (!parts.length || parts.includes("all")) return null;
+  const set = new Set();
+  for (const p of parts) {
+    if (p === "dialogue") set.add("dialogue");
+    else if (p === "deep") { set.add("timeline"); set.add("experience"); }
+    else if (p === "behavior") { set.add("note"); set.add("relation"); }
+    else if (p === "experience") set.add("experience");
+    else return new Set();
+  }
+  return set;
+}
 function searchMemoryWithTimelineFilter(query, opts = {}) {
   const f = timelineFilterOf(opts);
   if (f?.error) return f.error;
   if (!f) return searchMemory(query, opts);
   const data = timelineFilterData(f);
-  if (!data || !data.rounds) return searchMemory(query, opts) + `\n（标签筛：${timelineFilterSummary(f)} 没有可用的标签轮次；已走原检索）`;
+  // 2026-12-28：标签筛＝硬范围（丹阳：分标签只是确定范围）。范围内没有就如实说没有，
+  // 不再回退普通检索混进圈外的内容。
+  if (!data || !data.rounds) return `标签筛：${timelineFilterSummary(f)} —— 没有带这些标签的轮次（覆盖 0 轮）。这是空范围，没有扩大到全库；去掉标签再搜。`;
   const hit = searchMemory(query, { ...opts, _timelineKeys: data.keys });
   if (typeof hit === "string" && hit.trim().startsWith("没有找到")) {
-    const plain = searchMemory(query, opts);
-    return plain + `\n（标签筛 ${timelineFilterSummary(f)} 命中 0 条（标签轮 ${data.rounds}）；已回退普通检索）`;
+    return `标签筛：${timelineFilterSummary(f)}｜标签轮 ${data.rounds} —— 范围内没有找到「${query}」。没有扩大到全库；去掉标签再搜。`;
   }
   return `（标签筛：${timelineFilterSummary(f)}｜标签轮 ${data.rounds}）\n${hit}`;
 }
@@ -14875,6 +14897,35 @@ function apply(ctx) {
               res = res.trimEnd() + "\n\n（向量补盲没跑成：" + (err?.message || err) + "）";
             }
           }
+          // 2026-12-28：长期来源语义补充（config.semanticSource.enabled=true 才跑；本地 bge，零 API）。
+          // 与词面结果取并集、不替换；给了 contentType/subtype/direction 时只在标签圈的范围里找。
+          try {
+            const sscfg = loadConfig()?.semanticSource || {};
+            if (sscfg.enabled === true && String(args?.query || "").trim()) {
+              const sf = timelineFilterOf(args || {});
+              const sinceS = parseTimeBound(args?.since, false);
+              const untilS = parseTimeBound(args?.asOf !== undefined && args?.asOf !== null && String(args.asOf).trim() ? args.asOf : args?.until, true);
+              if (!(sf && sf.error) && !Number.isNaN(sinceS) && !Number.isNaN(untilS)) {
+                const sm2 = await import("./source-recall.js");
+                let sserr = "";
+                const sr = await sm2.sourceRecallForQuery({
+                  memDir: MEM_DIR,
+                  text: String(args?.query || ""),
+                  cfg: sscfg,
+                  filter: sf || null,
+                  kinds: sourceKindsForLayerArgs(args || {}),
+                  sinceMs: sinceS,
+                  untilMs: untilS,
+                  onError: (err) => { sserr = String(err?.message || err); },
+                });
+                if (sr && sr.block) res = String(res || "").trimEnd() + "\n\n" + sr.block;
+                else if (sr && sr.note) res = String(res || "").trimEnd() + "\n\n（长期来源语义：" + sr.note + "）";
+                if (sserr) res = String(res || "").trimEnd() + "\n（长期来源语义嵌入出错：" + sserr + "）";
+              }
+            }
+          } catch (err) {
+            res = String(res || "").trimEnd() + "\n\n（长期来源语义补充没跑成：" + (err?.message || err) + "）";
+          }
           return lex.hint && typeof res === "string" ? `${lex.hint}\n${res}` : res;
         } catch (err) {
           return `检索失败：${err?.message || err}`;
@@ -16212,7 +16263,7 @@ function apply(ctx) {
           until: { type: "string", description: "search：此时间之前，YYYY-MM-DD（含 23:59:59）或带时区 ISO" },
           limit: { type: "number", description: "search 最多条数（默认 20）；locate 每页字数（200–8000，默认 2000）；recall 最多条数（默认 30）" },
           includeVoided: { type: "boolean", description: "search：连已标废也返回（默认不；行首标〔已标废〕）" },
-          contentType: { type: "string", description: "search：按标签条目的 content.type 预筛（日常/工作/学习/知识技术/其他）；只查已标对话原文，未命中回退普通检索" },
+          contentType: { type: "string", description: "search：按标签条目的 content.type 预筛（日常/工作/学习/知识技术/其他）；只查已标对话原文；范围内没有就如实说没有（不回退全库）" },
           subtype: { type: "string", description: "search：按标签条目的 content.subtype 预筛（如 做计划/正在干/事后复盘/知识/技术/综合/打招呼/睡觉）" },
           direction: { type: "string", description: "search：按方向标签预筛，可逗号分隔多个（任一命中）：工作/学习/日常/知识/技术/引用/DSH；别名 生活=日常、外部资料=引用、知识技术=知识+技术" },
           hash: { type: "string", description: "locate：条目 hash（前 8 位即可）" },
