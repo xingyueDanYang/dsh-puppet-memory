@@ -105,6 +105,9 @@ const aShort = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派"
 ok("auto：短句不算（skipped short，且没去嵌向量）", aShort && aShort.skipped === "short" && aShort.block === "" && cnt === 0, JSON.stringify(aShort));
 const aEcho = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "今天天气不错", cfg: autoBase, fetchImpl: counted });
 ok("auto：最高分是重复原话 → 整轮不带（skipped echo）", aEcho && aEcho.skipped === "echo" && aEcho.block === "" && cnt === 1, JSON.stringify({ skipped: aEcho && aEcho.skipped, score: aEcho && aEcho.topScore }));
+// 2026-12-29 19:33 真机漏网：长句被切成短单元，短单元 1.000 命中旧原话（「重启好了」）。包含关系也要算回声。
+const aEcho2 = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "今天天气不错，天气真适合出去玩", cfg: autoBase, fetchImpl: counted });
+ok("auto：短旧句被长句包含也算回声（skipped echo，不注旧寒暄）", aEcho2 && aEcho2.skipped === "echo" && aEcho2.block === "", JSON.stringify({ skipped: aEcho2 && aEcho2.skipped, score: aEcho2 && aEcho2.topScore }));
 const lowFetch = async (url, opt = {}) => { const b = JSON.parse((opt && opt.body) || "{}"); const input = Array.isArray(b.input) ? b.input : [b.input]; return { ok: true, json: async () => ({ data: input.map(() => ({ embedding: [0.5, 0.5, 0.5, 0.5] })) }) }; };
 const aLow = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派到底好吃吗", cfg: autoBase, fetchImpl: lowFetch });
 ok("auto：最高分不过 0.78 → 不出块（below-threshold）", aLow && aLow.skipped === "below-threshold" && aLow.block === "", JSON.stringify(aLow));

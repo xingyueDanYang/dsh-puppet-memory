@@ -495,8 +495,11 @@ export async function sourceAutoRecallForTurn({ memDir, text, cfg = {}, fetchImp
   const top = ranked[0];
   if (!top || top.score < minScore) return { hits: 0, block: "", topScore: top ? top.score : 0, skipped: "below-threshold" };
   const topPlain = plainForEcho(top.doc.text);
-  const echo = top.doc.k === "dialogue" && (topPlain === qPlain
-    || (topPlain.length >= 8 && qPlain.includes(topPlain))
+  // 2026-12-29 19:33 修：被长句整段包含的短旧句也算回声——真实例子：用户说「重启好了，看样子……」，
+  // semanticQueryUnits 按标点切成「重启好了」这个查询单元，1.000 捞回 11-23 的「重启好了」。
+  // 所以不再要求 topPlain.length >= 8：只要旧原话被本句包含（≥2 实字）就不算候选。
+  const echo = top.doc.k === "dialogue" && topPlain.length >= 2 && (topPlain === qPlain
+    || qPlain.includes(topPlain)
     || (qPlain.length >= 8 && topPlain.includes(qPlain)));
   if (echo) return { hits: 0, block: "", topScore: top.score, skipped: "echo" };
   const picked = ranked.slice(0, topK);
