@@ -1113,6 +1113,8 @@ function defaultConfig() {
     // 0.70.0（2026-12-18，本地实验）：视觉触发——只有这条新用户消息带图，才尝试用图里的字/画面去找经验卡。
     // 先走便宜的 Windows OCR；没字才调一次当前模型描述（describe=true），仍不命中就只给一句手动检索提示。
     visionTrigger: { enabled: true, maxImages: 2, minOcrChars: 8, maxQueryChars: 600, maxHits: 2, describe: true, describeMaxTokens: 160, timeoutMs: 15000, noHitHint: true },
+    // 2026-12-29：图片比对（默认关，本机开）——sha256 同文件 → 同宽高筛候选 → dHash 画面指纹确认 → 带出关联说明
+    imageMatch: { enabled: false, maxImages: 2, maxHamming: 6, maxNotes: 2, maxNoteChars: 200, maxBlockChars: 1000, timeoutMs: 8000, python: "" },
     // 0.71.0（2026-12-18，本地实验）：输出判断——模型先写出回答，再拿这段正文找工作积累的经验。
     // 先 shadow（只看、不改）；apply 在 finish 前插〔经验复核〕；patch 是第三档：局部改稿（find/replace，过校验才落）。
     outputJudge: { enabled: true, mode: "shadow", minChars: 40, maxQueryChars: 1600, maxHits: 2, judgeMaxTokens: 160, timeoutMs: 15000, patchMaxTokens: 600, patchTimeoutMs: 20000, patchMaxEdits: 3, patchMaxFindChars: 600, patchMaxReplaceChars: 1200, patchMaxCoverage: 0.7 },
@@ -1335,6 +1337,7 @@ function loadConfig() {
   merged.recall = { ...defaultConfig().recall, ...(cfg.recall || {}) };
   merged.recall.profiles = { ...((defaultConfig().recall || {}).profiles || {}), ...((cfg.recall && cfg.recall.profiles) || {}) };
   merged.visionTrigger = { ...defaultConfig().visionTrigger, ...(cfg.visionTrigger || {}) };
+  merged.imageMatch = { ...defaultConfig().imageMatch, ...(cfg.imageMatch || {}) };
   merged.outputJudge = { ...defaultConfig().outputJudge, ...(cfg.outputJudge || {}) };
   merged.due = { ...defaultConfig().due, ...(cfg.due || {}) };
   merged.opening = { ...defaultConfig().opening, ...(cfg.opening || {}) };
@@ -7310,6 +7313,7 @@ function deepRecallRaw(query, limit = 8, windowSize = 3) {
 
 // ---- 0.70.0 视觉触发（小实验）：先用 Windows OCR 读图里的字；没字才调一次当前模型描述；都复用 experience 搜索。 ----
 const visionTriggerSeen = new Set();
+const imageMatchSeen = new Set(); // sessionId\u0000用户消息门牌：一条用户消息只比一次图
 
 function visionTriggerConfigOf(cfg) {
   return { ...(defaultConfig().visionTrigger || {}), ...((cfg && cfg.visionTrigger) || {}) };
@@ -13718,6 +13722,27 @@ function apply(ctx) {
         } catch (err) {
           diag(`视觉触发失败：${err?.message || err}`);
         }
+        // 2026-12-29：图片比对（config.imageMatch.enabled=true 才跑；每条新用户消息只比一次，首轮卡片不算）。
+        // 入站图 sha256 → 记忆资产同文件；否则同宽高候选里比 dHash（tools/image-match.py）→ 命中才带说明/出处块。
+        let imageMatchText = "";
+        try {
+          const imcfg = (loadConfig() || {}).imageMatch || {};
+          const imkey = sessionId + "\u0000" + String(lastUserText(decision.messages || []).key || "");
+          if (!cardsOnly && imcfg.enabled === true && !imageMatchSeen.has(imkey)) {
+            imageMatchSeen.add(imkey);
+            if (imageMatchSeen.size > 4096) imageMatchSeen.delete(imageMatchSeen.values().next().value);
+            const imm = await import("./image-match.js");
+            const imr = await imm.buildImageMatchForTurn(incomingMessages || decision.messages || [], { cfg: imcfg, memDir: MEM_DIR, sessionId });
+            if (imr && imr.text) {
+              imageMatchText = imr.text;
+              diag(`图片比对：${String(imr.summary || "").slice(0, 180)}｜${imr.text.length} 字`);
+            } else if (imr && imr.note) {
+              diag(`图片比对：${imr.note}`);
+            }
+          }
+        } catch (err) {
+          diag(`图片比对失败：${err?.message || err}`);
+        }
         // 2026-12-24：图里 OCR 出来的字 = 当轮「触发文本」的一部分。
         // 常言 / 书签 / 圈子 / 顺手取回 / 关系主词 / 语义候选都用它；只用于触发，不改写 lastUserText，不写记忆。
         const hookText = [userTextNow, visionOcrText].filter(Boolean).join("\n").trim() || userTextNow;
@@ -14205,7 +14230,7 @@ function apply(ctx) {
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText; cueText = "";
-          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = ""; sourceAutoText = "";
+          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = ""; sourceAutoText = ""; imageMatchText = "";
           diag(openingWeatherText ? "首轮注入常驻卡（三张卡 + 用户画像）+ 天气（其余块从第二轮起）" : "首轮只注入常驻卡（三张卡 + 用户画像；其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
@@ -14237,8 +14262,8 @@ function apply(ctx) {
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}`);
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -14503,6 +14528,7 @@ function apply(ctx) {
             ["lost_detail", lostDetailMessage],
             ["daily_recall", dailyRecallMessage],
             ["vision_trigger", visionTriggerText ? injectionMessage(visionTriggerText) : null],
+            ["image_match", imageMatchText ? injectionMessage(imageMatchText) : null],
             ["text", text ? injectionMessage(text) : null],
             ["rel_cue", relCueText ? injectionMessage(relCueText) : null],
             ["daily_review", dailyReviewText ? injectionMessage(dailyReviewText) : null],
