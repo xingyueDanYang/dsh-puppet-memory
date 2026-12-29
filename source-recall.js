@@ -10,6 +10,19 @@ import fs from "node:fs";
 import path from "node:path";
 import { semanticQueryUnits } from "./semantic-recall.js";
 
+// 2026-12-29：每轮自动「顺手取回」用的更小一档参数（独立于手动 memory_read 的 topK 8）。
+// 只有 enabled=true（且 semanticSource.enabled=true）时 pre-step 才会调 sourceAutoRecallForTurn。
+// minScore 0.78 是初值：真实消息探针里 0.75~0.77 的 top1 多是「常用的就够了」这类无关句；
+// 另外 auto 有短句闸（minQueryChars）和原话回声闸（最高分是重复原话就整轮不带）。
+export const SOURCE_AUTO_DEFAULTS = {
+  enabled: false,
+  topK: 1,
+  minScore: 0.78,
+  maxChars: 120,
+  maxBlockChars: 420,
+  minQueryChars: 6,
+};
+
 export const SOURCE_DEFAULTS = {
   enabled: false,
   endpoint: "http://127.0.0.1:52097/v1/embeddings",
@@ -20,6 +33,7 @@ export const SOURCE_DEFAULTS = {
   chunkStep: 200,
   maxChars: 220,
   maxBlockChars: 2600,
+  auto: SOURCE_AUTO_DEFAULTS,
 };
 
 export const SOURCE_KIND_LABEL = {
@@ -347,10 +361,9 @@ function dayOf(ts) {
   return m ? m[1] : "";
 }
 
-export function formatSourceBlock(hits, opts = {}) {
-  if (!hits || !hits.length) return "";
-  const maxChars = Number(opts.maxChars) > 0 ? Number(opts.maxChars) : SOURCE_DEFAULTS.maxChars;
-  const lines = ["【语义补充·长期来源】按意思找的候选（不是字面命中，可能不相关；带出处可核原文）："];
+// 一条候选 → 若干行（手动块和自动块共用；sampleLimit 自动块只给 1 条原话摘录）。
+function sourceHitLines(hits, maxChars, sampleLimit = 2) {
+  const lines = [];
   let n = 0;
   for (const g of hits) {
     const d = g.doc;
@@ -366,7 +379,7 @@ export function formatSourceBlock(hits, opts = {}) {
       if (d.labels && d.labels.length) bits.push("方向：" + d.labels.join("、"));
       bits.push("原文 " + (d.rounds ? d.rounds.length : 0) + " 轮");
       lines.push(n + ". " + bits.join("｜"));
-      for (const s of (g.samples || []).slice(0, 2)) {
+      for (const s of (g.samples || []).slice(0, sampleLimit)) {
         const sw = s.sp === "user" ? "用户原话" : "雪风原话";
         lines.push("   ↳ [" + sw + "·" + dayOf(s.ts) + "] " + clipText(s.text, Math.min(120, maxChars)));
       }
@@ -376,6 +389,13 @@ export function formatSourceBlock(hits, opts = {}) {
       lines.push(n + ". [" + lab + "·" + dayOf(d.ts) + "] " + clipText(d.text, maxChars) + "（#" + id + "）");
     }
   }
+  return lines;
+}
+
+export function formatSourceBlock(hits, opts = {}) {
+  if (!hits || !hits.length) return "";
+  const maxChars = Number(opts.maxChars) > 0 ? Number(opts.maxChars) : SOURCE_DEFAULTS.maxChars;
+  const lines = ["【语义补充·长期来源】按意思找的候选（不是字面命中，可能不相关；带出处可核原文）：", ...sourceHitLines(hits, maxChars)];
   const foot = ["语义 top" + hits.length];
   if (opts.filterDesc) foot.push("标签范围：" + opts.filterDesc);
   if (opts.scopeInfo) foot.push("范围内 话题 " + opts.scopeInfo.entries + " 条 / 原文 " + opts.scopeInfo.rounds + " 轮");
@@ -383,6 +403,21 @@ export function formatSourceBlock(hits, opts = {}) {
   lines.push("（" + foot.join("；") + "）");
   let out = lines.join("\n");
   const cap = Number(opts.maxBlockChars) > 0 ? Number(opts.maxBlockChars) : SOURCE_DEFAULTS.maxBlockChars;
+  if (out.length > cap) out = out.slice(0, cap) + "…";
+  return out;
+}
+
+// 2026-12-29：自动「顺手取回」的小候选块（只给一条；比手动块短，不带索引计数页脚）。
+export function formatSourceAutoBlock(hits, opts = {}) {
+  if (!hits || !hits.length) return "";
+  const maxChars = Number(opts.maxChars) > 0 ? Number(opts.maxChars) : SOURCE_AUTO_DEFAULTS.maxChars;
+  const lines = [
+    "【记忆·语义候选·长期来源】按意思翻到的旧事（只是候选，可能不相关；不是字面命中）：",
+    ...sourceHitLines(hits, maxChars, 1),
+    "（不相关就忽略；要细看用 memory_read）",
+  ];
+  let out = lines.join("\n");
+  const cap = Number(opts.maxBlockChars) > 0 ? Number(opts.maxBlockChars) : SOURCE_AUTO_DEFAULTS.maxBlockChars;
   if (out.length > cap) out = out.slice(0, cap) + "…";
   return out;
 }
@@ -417,4 +452,54 @@ export async function sourceRecallForQuery({ memDir, text, cfg = {}, filter = nu
     scopeInfo: scope, counts: index.meta.counts || {},
   });
   return { hits: hits.length, block, scopeInfo: scope, topK };
+}
+
+// 2026-12-29：每轮 pre-step 的长期来源小候选（只在 semanticSource.enabled 且 semanticSource.auto.enabled 时跑）。
+// 只当候选：topK 默认 1、正文最多 120 字、整块最多 420 字；minScore 默认 0.78 过线才带。
+// 两道闸：① 查询太短（默认 <6 个实字）不算；② 最高分那条是「和这句话几乎一样的旧原话」（回声）→ 整轮不带，
+// 也不拿第二名顶替（实测跳过回声后第二名常是无关句，更吵）。
+// 嵌入失败 / 索引没建不抛错，只返回 note，让 pre-step 记一行 diag、这轮当没这回事。
+function plainForEcho(s) {
+  return String(s || "").toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "");
+}
+
+function sourceHitIdOf(d) {
+  if (!d) return "";
+  return String(d.k === "timeline" ? d.id : d.hash || "");
+}
+
+export async function sourceAutoRecallForTurn({ memDir, text, cfg = {}, fetchImpl = fetch, onError = null } = {}) {
+  const c = { ...SOURCE_DEFAULTS, ...cfg };
+  const a = { ...SOURCE_AUTO_DEFAULTS, ...(c.auto || {}) };
+  if (c.enabled !== true || a.enabled !== true) return null;
+  const raw = String(text || "").trim();
+  const minQ = Number(a.minQueryChars) > 0 ? Number(a.minQueryChars) : SOURCE_AUTO_DEFAULTS.minQueryChars;
+  const qPlain = plainForEcho(raw);
+  if (qPlain.length < minQ) return { hits: 0, block: "", topScore: 0, skipped: "short" };
+  const units = semanticQueryUnits(raw);
+  if (!units.length) return { hits: 0, block: "", topScore: 0, skipped: "no-units" };
+  const index = loadSourceIndex(memDir);
+  if (!index) return { hits: 0, block: "", topScore: 0, skipped: "no-index", note: "长期来源语义索引还没建：node tools/source-index.mjs build" };
+  let vecs;
+  try {
+    const got = await embedBatch(units, { endpoint: c.endpoint, timeoutMs: c.timeoutMs, fetchImpl });
+    vecs = got.vecs;
+  } catch (err) {
+    if (typeof onError === "function") { try { onError(err); } catch {} }
+    return { hits: 0, block: "", topScore: 0, skipped: "embed-error" };
+  }
+  const topK = Math.max(1, Math.min(3, Number(a.topK) || 1));
+  const minScore = Number.isFinite(Number(a.minScore)) ? Number(a.minScore) : SOURCE_AUTO_DEFAULTS.minScore;
+  // 先按 minScore 0 排（好把「差一点」的最高分写进 diag，便于攒样本调阈值），过线判断在下面自己做。
+  const ranked = rankSourceHits(index, vecs, { topK, minScore: 0 });
+  const top = ranked[0];
+  if (!top || top.score < minScore) return { hits: 0, block: "", topScore: top ? top.score : 0, skipped: "below-threshold" };
+  const topPlain = plainForEcho(top.doc.text);
+  const echo = top.doc.k === "dialogue" && (topPlain === qPlain
+    || (topPlain.length >= 8 && qPlain.includes(topPlain))
+    || (qPlain.length >= 8 && topPlain.includes(qPlain)));
+  if (echo) return { hits: 0, block: "", topScore: top.score, skipped: "echo" };
+  const picked = ranked.slice(0, topK);
+  const block = formatSourceAutoBlock(picked, { maxChars: a.maxChars, maxBlockChars: a.maxBlockChars });
+  return { hits: picked.length, block, topScore: top.score, topKind: top.doc.k, topHash: sourceHitIdOf(top.doc), topText: String(top.doc.title || top.doc.text || "").replace(/\s+/g, " ").slice(0, 60) };
 }

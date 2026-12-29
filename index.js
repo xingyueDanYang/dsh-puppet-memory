@@ -1139,7 +1139,9 @@ function defaultConfig() {
     semanticRecall: { enabled: false, threshold: 0.6, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200, maxChars: 320 },
     // 2026-12-28：长期来源语义召回（独立可选组件，默认关）。对话原文（按说话人分块）+ 标签条目摘要块
     // + notes/relations；索引 deep/semantic-source.*，只是候选、不是字面命中。
-    semanticSource: { enabled: false, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 4000, topK: 8, minScore: 0, chunkChars: 240, chunkStep: 200, maxChars: 220, maxBlockChars: 2600 },
+    semanticSource: { enabled: false, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 4000, topK: 8, minScore: 0, chunkChars: 240, chunkStep: 200, maxChars: 220, maxBlockChars: 2600,
+      // 2026-12-29：每轮 pre-step 自动「顺手取回」一小条长期来源候选（默认关；topK 1 / 单条 120 字 / 阈值 0.78 / 整块 420 字 / 短句不算）
+      auto: { enabled: false, topK: 1, minScore: 0.78, maxChars: 120, maxBlockChars: 420, minQueryChars: 6 } },
     inject: {
       maxChars: DEFAULT_INJECT_MAX,
       // every-step=每个会话每步保证在上下文里（不变不重复追加）；first-step=完整摘要只注入一次
@@ -1342,6 +1344,7 @@ function loadConfig() {
   merged.cueprompt = { ...defaultConfig().cueprompt, ...(cfg.cueprompt || {}) };
   merged.semanticRecall = { ...defaultConfig().semanticRecall, ...(cfg.semanticRecall || {}) };
   merged.semanticSource = { ...defaultConfig().semanticSource, ...(cfg.semanticSource || {}) };
+  merged.semanticSource.auto = { ...defaultConfig().semanticSource.auto, ...(((cfg.semanticSource || {}).auto) || {}) };
   merged.userMood = { ...defaultConfig().userMood, ...(cfg.userMood || {}) };
   merged.social = { ...defaultConfig().social, ...(cfg.social || {}) };
   merged.social.sceneKeys = { ...defaultConfig().social.sceneKeys, ...((cfg.social && cfg.social.sceneKeys) || {}) };
@@ -13779,6 +13782,7 @@ function apply(ctx) {
         let lostDetailText = "";
         let dailyRecallText = "";
         let semanticText = "";
+        let sourceAutoText = "";
         try {
           // v0.42：每轮现读 config.json（几百字节，代价可忽略）——参数改完下一轮就生效，不用重启。
           // 之前 cfg 是启动时加载的，改 recall 阈值/条数必须重启，正是这一点被吐槽"太别扭"。
@@ -13911,6 +13915,40 @@ function apply(ctx) {
               }
             } catch (err) {
               diag(`语义候选跳过：${err?.message || err}`);
+            }
+            // 2026-12-29：长期来源语义候选（semanticSource.auto；只在新用户消息那一步算一次，本地 bge，零 API）。
+            // 每轮最多 1 条、单条 ≤120 字、整块 ≤420 字；阈值 0.78；短句和原话回声在 source-recall.js 里挡掉。
+            try {
+              const sscAuto = cfgLive.semanticSource || {};
+              const autoC = sscAuto.auto || {};
+              if (!cardsOnly && sscAuto.enabled === true && autoC.enabled === true && userText
+                && !suppressed.has("semantic") && phaseUserKey && lastUserInjected.get(sessionId) !== phaseUserKey) {
+                const sm3 = await import("./source-recall.js");
+                let ssaErr = "";
+                const sr = await sm3.sourceAutoRecallForTurn({
+                  memDir: MEM_DIR,
+                  text: hookText,
+                  cfg: sscAuto,
+                  onError: (err) => { ssaErr = String(err?.message || err); },
+                });
+                if (ssaErr) diag(`长期来源语义候选跳过：${ssaErr}`);
+                if (sr && sr.block) {
+                  const id8 = String(sr.topHash || "").slice(0, 8);
+                  const hay = [recallText, semanticText, sayingText, loreText, cueText, circleText].join("\n");
+                  if (!(id8 && hay.includes(id8))) {
+                    sourceAutoText = sr.block;
+                    diag(`长期来源语义候选：${sr.topKind || ""} #${id8} ${Number(sr.topScore || 0).toFixed(3)}｜${String(sr.topText || "").slice(0, 40)}｜${sr.block.length} 字`);
+                  }
+                } else if (sr && sr.skipped === "echo") {
+                  diag(`长期来源语义候选跳过：最高分 ${Number(sr.topScore || 0).toFixed(3)} 是和原话几乎一样的旧句`);
+                } else if (sr && sr.skipped === "below-threshold") {
+                  diag(`长期来源语义候选：最高分 ${Number(sr.topScore || 0).toFixed(3)} 没过线（auto.minScore=${autoC.minScore ?? 0.78}）`);
+                } else if (sr && sr.note) {
+                  diag(`长期来源语义候选：${sr.note}`);
+                }
+              }
+            } catch (err) {
+              diag(`长期来源语义候选跳过：${err?.message || err}`);
             }
           }
           // v0.38（B-86）：到期的欠着的事（默认关；一天最多推一条汇总，每条只推一次）
@@ -14167,7 +14205,7 @@ function apply(ctx) {
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText; cueText = "";
-          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = "";
+          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = ""; sourceAutoText = "";
           diag(openingWeatherText ? "首轮注入常驻卡（三张卡 + 用户画像）+ 天气（其余块从第二轮起）" : "首轮只注入常驻卡（三张卡 + 用户画像；其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
@@ -14199,8 +14237,8 @@ function apply(ctx) {
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !moodText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}`);
+        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -14305,6 +14343,7 @@ function apply(ctx) {
         const handoffMessage = handoffText ? injectionMessage(handoffText) : null;
         const recallMessage = recallText ? injectionMessage(recallText) : null;
         const semanticMessage = semanticText ? injectionMessage(semanticText) : null;
+        const sourceAutoMessage = sourceAutoText ? injectionMessage(sourceAutoText) : null;
         // mood 不进 digest：到点就单独放行一次，lastInjected 仍记普通 digest，下一轮不会跟着重发别人。
         const moodMessage = moodText ? injectionMessage(moodText) : null;
         const dueMessage = dueText ? injectionMessage(dueText) : null;
@@ -14451,6 +14490,7 @@ function apply(ctx) {
             ["handoff", handoffMessage],
             ["recall", recallMessage],
             ["semantic", semanticMessage],
+            ["semantic_source", sourceAutoMessage],
             ["mood", moodMessage],
             ["due", dueMessage],
             ["opening", openingMessage],

@@ -95,6 +95,24 @@ ok("sourceRecallForQuery：空范围给 note、不出块", r3.block === "" && /0
 const r4 = await sm.sourceRecallForQuery({ memDir: TMP, text: "苹果派", cfg: { ...sm.SOURCE_DEFAULTS, enabled: true, endpoint: "http://fake/v1/embeddings" }, sinceMs: Date.parse("2027-01-01T00:00:00Z"), fetchImpl: fakeFetch });
 ok("sourceRecallForQuery：时间窗挡住旧块 → 无结果", r4.block === "" || r4.hits === 0, "hits " + r4.hits);
 
+// 2026-12-29：每轮自动「顺手取回」的小候选（sourceAutoRecallForTurn / formatSourceAutoBlock）
+const autoBase = { ...sm.SOURCE_DEFAULTS, enabled: true, endpoint: "http://fake/v1/embeddings", auto: { ...sm.SOURCE_AUTO_DEFAULTS, enabled: true } };
+const a1 = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派到底好吃吗", cfg: autoBase, fetchImpl: fakeFetch });
+ok("auto：过阈值出小候选块（抬头/来源/日期/hash）", Boolean(a1 && a1.block && a1.block.includes("【记忆·语义候选·长期来源】") && a1.block.includes("[用户原话·2026-12-20]") && /（#[0-9a-f]{8}）/.test(a1.block) && a1.hits === 1), String(a1 && a1.block).slice(0, 160));
+ok("auto：块 ≤420 字、单条正文截到 120 字、只带 1 条", Boolean(a1 && a1.block.length <= 420 && a1.block.includes("…") && (a1.block.match(/^1\. /gm) || []).length === 1 && !/^2\. /m.test(a1.block) && !a1.block.includes("语义 top")), a1 ? String(a1.block.length) : "");
+let cnt = 0; const counted = async (...args) => { cnt += 1; return fakeFetch(...args); };
+const aShort = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派", cfg: autoBase, fetchImpl: counted });
+ok("auto：短句不算（skipped short，且没去嵌向量）", aShort && aShort.skipped === "short" && aShort.block === "" && cnt === 0, JSON.stringify(aShort));
+const aEcho = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "今天天气不错", cfg: autoBase, fetchImpl: counted });
+ok("auto：最高分是重复原话 → 整轮不带（skipped echo）", aEcho && aEcho.skipped === "echo" && aEcho.block === "" && cnt === 1, JSON.stringify({ skipped: aEcho && aEcho.skipped, score: aEcho && aEcho.topScore }));
+const lowFetch = async (url, opt = {}) => { const b = JSON.parse((opt && opt.body) || "{}"); const input = Array.isArray(b.input) ? b.input : [b.input]; return { ok: true, json: async () => ({ data: input.map(() => ({ embedding: [0.5, 0.5, 0.5, 0.5] })) }) }; };
+const aLow = await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派到底好吃吗", cfg: autoBase, fetchImpl: lowFetch });
+ok("auto：最高分不过 0.78 → 不出块（below-threshold）", aLow && aLow.skipped === "below-threshold" && aLow.block === "", JSON.stringify(aLow));
+ok("auto：enabled=false → null", (await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派到底好吃吗", cfg: { ...autoBase, auto: { ...autoBase.auto, enabled: false } }, fetchImpl: fakeFetch })) === null);
+ok("auto：semanticSource.enabled=false → null", (await sm.sourceAutoRecallForTurn({ memDir: TMP, text: "苹果派到底好吃吗", cfg: { ...autoBase, enabled: false }, fetchImpl: fakeFetch })) === null);
+const tlHit = { doc: { k: "timeline", id: "T1", title: "苹果派做法", labels: ["日常"], ct: "日常", cs: "做饭", review: "pending", rounds: ["a", "b"], ts: "2026-12-20T01:00:00.000Z", text: "苹果派做法" }, samples: [{ sp: "user", ts: "2026-12-20T01:00:00.000Z", text: "苹果派怎么做" }, { sp: "user", ts: "2026-12-20T01:00:00.000Z", text: "第二条不该出现" }] };
+const tlBlock = sm.formatSourceAutoBlock([tlHit], { maxChars: 120, maxBlockChars: 420 });
+ok("auto 话题块：带待确认/方向/原文轮数，只给 1 条摘录，有页脚提示", tlBlock.includes("话题·日常/做饭·待确认") && tlBlock.includes("方向：日常") && tlBlock.includes("原文 2 轮") && (tlBlock.match(/↳/g) || []).length === 1 && !tlBlock.includes("第二条不该出现") && tlBlock.includes("不相关就忽略") && tlBlock.length <= 420, tlBlock.slice(0, 220));
 if (fails.length) { console.log(`❌ source-recall：${pass} 过，${fails.length} 失败`); for (const f of fails) console.log("   - " + f); process.exit(1); }
 console.log(`✅ source-recall：${pass} 项全过`);
 fs.rmSync(TMP, { recursive: true, force: true });
