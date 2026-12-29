@@ -24,7 +24,7 @@ const hashCache = new Map(); // path -> {mtimeMs,size,...result}
 
 const normSha = (v) => String(v || "").replace(/^sha256:/i, "").toLowerCase();
 const clip = (s, n) => { const t = String(s || "").replace(/\s+/g, " ").trim(); return t.length > n ? t.slice(0, n) + "…" : t; };
-const plainNote = (n) => String((n && (n.note || n.text || n.content || n.brief)) || "").replace(/\s+/g, " ").trim();
+const plainNote = (n) => String((n && (n.note || n.meaning || n.text || n.content || n.brief)) || "").replace(/\s+/g, " ").trim();
 
 export function hammingHex(a, b) {
   try { return (BigInt("0x" + String(a)) ^ BigInt("0x" + String(b))).toString(2).split("1").length - 1; }
@@ -46,17 +46,21 @@ export function buildImageCatalog(memDir) {
     const m = imgIndex[name] || {};
     assets.set(name, { name, sha256: normSha(m.sha256), bytes: m.bytes, path: path.join(memDir, "assets", name), notes: [], sources: [] });
   }
-  for (const n of readJsonl(path.join(memDir, "behavior", "notes.jsonl"))) {
-    if (!n || !Array.isArray(n.images) || !n.images.length) continue;
-    const text = plainNote(n);
-    if (!text) continue;
-    const seen = new Set();
-    for (const im of n.images) {
-      const name = String((im && (im.name || String(im.ref || "").replace(/^assets\//, ""))) || "");
-      if (!name || seen.has(name)) continue;
-      seen.add(name);
-      const a = assets.get(name);
-      if (a) a.notes.push({ hash: String(n.hash || ""), text });
+  // 2026-12-29 19:xx 修正：带图说明不只在 notes 里——relations / sayings / experiences 也有 images[]。
+  // 例：「大肥鱼两代形象（V4/V4-pro）」这条在 deep/sayings.jsonl，旧目录漏了它。
+  for (const rel of ["behavior/notes.jsonl", "behavior/relations.jsonl", "deep/sayings.jsonl", "deep/experiences.jsonl"]) {
+    for (const n of readJsonl(path.join(memDir, ...rel.split("/")))) {
+      if (!n || !Array.isArray(n.images) || !n.images.length) continue;
+      const text = plainNote(n);
+      if (!text) continue;
+      const seen = new Set();
+      for (const im of n.images) {
+        const name = String((im && (im.name || String(im.ref || "").replace(/^assets\//, ""))) || "");
+        if (!name || seen.has(name)) continue;
+        seen.add(name);
+        const a = assets.get(name);
+        if (a) a.notes.push({ hash: String(n.hash || ""), text });
+      }
     }
   }
   for (const s of readJsonl(path.join(memDir, "behavior", "sources.jsonl"))) {

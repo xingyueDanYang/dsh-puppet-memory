@@ -90,6 +90,12 @@ ok("maxBlockChars：整块截到上限 + …", r8.text.length === 61 && r8.text.
 const r9 = await sm.matchIncomingImages({ memDir: TMP, images: [{ attachmentId: "sha256:" + "9".repeat(64), path: "/tmp/unknown.bin" }], cfg, hashImpl });
 ok("读不出来的图：写「图片读不出来，没比」", Boolean(r9 && r9.text && r9.text.includes("图片读不出来，没比")), String(r9 && r9.text).slice(0, 180));
 
+// 10) 带图说明也在 relations / sayings 里：sayings 的 meaning 文本要能被挂到资产说明
+fs.mkdirSync(path.join(TMP, "deep"), { recursive: true });
+fs.writeFileSync(path.join(TMP, "deep", "sayings.jsonl"), J({ kind: "saying", hash: "s0c0c0c0c0c0c0c0", keyword: "测试说法", meaning: "两代形象说明：V4pro 是日系插画版。", images: [{ ref: "assets/" + B, name: B }] }) + "\n", "utf8");
+const cat2 = sm.buildImageCatalog(TMP);
+ok("catalog：deep/sayings.jsonl 的带图说明（meaning）也挂到资产", cat2.assets.get(B).notes.some((n) => n.text.includes("V4pro 是日系插画版")) && cat2.assets.get(B).notes.length >= 2, JSON.stringify(cat2.assets.get(B).notes.map((n) => n.text.slice(0, 20))));
+
 if (fails.length) { console.error("✗ image-match：" + pass + " 通过，" + fails.length + " 失败"); for (const f of fails) console.error("  - " + f); process.exit(1); }
 console.log("✓ image-match：" + pass + " 项全部通过");
 fs.rmSync(TMP, { recursive: true, force: true });
