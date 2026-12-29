@@ -81,6 +81,7 @@
     "tools/timeline.mjs",
     "tools/semantic-index.mjs", "tools/source-index.mjs",
     "tools/image-match.py",
+    "tools/image-tags.mjs",
     "tools/build-dialogue.mjs",
     "tools/merge-dialogue-attempts.mjs",
     "lib/output-judge.js",
