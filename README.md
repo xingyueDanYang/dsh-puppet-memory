@@ -1,6 +1,8 @@
 # 木偶记忆（Puppet Memory）
 
-> 当前最新发布为 `0.75.2`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
+> 当前最新发布为 `0.76.0`｜渠道：GitHub Release / npm latest（Gitee 偶尔同步，不作发布渠道）；版本日期与说明见下一行
+>
+> ✨ **0.76.0（2026-12-29，正式版）**：长期来源语义召回 semanticSource（memory_read 后追加【语义补充·长期来源】、标签筛硬范围）+ 每轮自动小候选；图片比对（sha256 同文件 → 同宽高 → dHash 画面指纹 → 带出记忆说明/出处）；图片标签库（一级/二级 73 张 + CLI）；工具文案收紧。
 >
 > 🧩 **0.75.2（2026-12-27，正式版）**：**DSH 0.4.0-rc.1 兼容**——`engines.dsh` 改为 `^0.4.0-rc.1`；「图片」画廊按 0.4 指南迁移输入框浮层布局（移除 `data-conversation-composer-overlay`），清掉旧 `dsh-client-runtime` 注入名补 `dsh-client-ui-react`，可选服务先走 `ctx.get` 读取。真实 0.4.0-rc.1 重启后验过 `memory_admin doctor`、设置页各 tab、图片画廊与真实本机备份。另修本地测试目录隔离，防全量测试误碰真实运行态（不影响数据格式）。全量 168/168、preflight 24/24；只声明 DSH 0.4.x（下限 0.4.0-rc.1）。
 >

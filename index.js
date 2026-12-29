@@ -14874,7 +14874,7 @@ function apply(ctx) {
           visual: { type: "string", description: "experience：看图条件（≤120 字）——图里出现什么画面时该想起这张卡；无字图靠它让模型对照图片判断" },
           triggers: { type: "array", items: { type: "string" }, description: "experience：以后可能触发的说法（≤6 个，每个≤24 字）" },
           maturity: { type: "string", enum: ["candidate", "confirmed"], description: "experience：candidate 候选（默认）/ confirmed 经验证" },
-          reviewAfterDays: { type: "number", description: "可选：复核期（天，1–3650；0=取消）。写入时记 verifiedAt=现在；到 verifiedAt+天数后这条读作待复核，默认注入/检索不再带出（原文还在，memory_read includeEnded 或 mode=locate 可看回）。续期=对同条再 memory_write 并带 reviewAfterDays。" },
+          reviewAfterDays: { type: "number", description: "复核期（天，1–3650；0=取消）。写入时记 verifiedAt=现在；到期读作待复核，默认注入/检索不再带出（原文还在，memory_read includeEnded 或 locate 可看回）。续期=同条再写并带 reviewAfterDays。" },
         },
         required: [],
       },
@@ -16317,7 +16317,7 @@ function apply(ctx) {
     register({
       name: "memory_read",
       description:
-        "【手动】读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；search 还可带 contentType / subtype / direction：先用 deep/timeline.jsonl 的标签条目缩圈，只查已标对话原文，没命中回退普通检索（标签是预筛不是门槛）；字面没找到、只有字面兜底、或只捞到已标废旧版时，若开语义召回，会再补 1 条向量候选（手动阈值最高 0.75；只覆盖 user/memo/lorebook/sayings/circle 五层短记忆，有层/时间/作废过滤时不补）；locate 按 hash/keyword 定位原文，返回文件:行号+完整 JSONL 行；recall 读归档会话。",
+        "【手动】读记忆统一入口，mode 必填：search 跨层检索（behavior=人设/关系/笔记/日记、deep=常言/树状日记/引导、experience=经验卡、array=会话索引、user=档案、memo=便签、all；raw、records 走 layers；layer=memo/user 无 query 时列该层；#hash 可给 locate）；search 可带 contentType/subtype/direction：缩到已标对话原文里查，圈内没有就如实说没有（不回退全库）；字面没找到时若开语义召回补 1 条短层候选（阈值≤0.75），开 semanticSource 时在词面结果后追加【语义补充·长期来源】；locate 按 hash/keyword 定位原文（文件:行号+完整行）；recall 读归档会话。",
       parameters: {
         type: "object",
         properties: {
