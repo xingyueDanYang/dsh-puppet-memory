@@ -1325,8 +1325,9 @@ window.__ModuleLoader__.load({
       const idxOf = (seq) => nodes.findIndex((n) => n.seq === seq)
       const a = startSeq === null ? -1 : idxOf(startSeq)
       const b = endSeq === null ? -1 : idxOf(endSeq)
-      const lo = (a >= 0 && b >= 0) ? Math.min(a, b) : -1
-      const hi = (a >= 0 && b >= 0) ? Math.max(a, b) : -1
+      // 只点了起点也能预览：当成单节点选区（服务端预览会把它对齐到完整工具回合）
+      const lo = a < 0 ? -1 : (b < 0 ? a : Math.min(a, b))
+      const hi = a < 0 ? -1 : (b < 0 ? a : Math.max(a, b))
 
       const pick = (seq) => {
         setNotice('')
@@ -1381,7 +1382,7 @@ window.__ModuleLoader__.load({
             ? h('div', { className: 'pmb-hint' }, '这个会话现在没有活在宿主里（没打开，或者不是当前窗口）。切回那个会话，再点上面的「打开当前对话」。')
             : null,
           view && view.live ? h('div', null,
-            h('div', { className: 'pmb-hint' }, '模型现在看得到 ' + String(nodes.length) + ' 个节点（不是界面上的全部历史：压缩或屏蔽掉的旧节点不在里面）。先点开头，再点结尾，中间的会自动选中。'),
+            h('div', { className: 'pmb-hint' }, '模型现在看得到 ' + String(nodes.length) + ' 个节点（不是界面上的全部历史：压缩或屏蔽掉的旧节点不在里面）。先点开头，再点结尾，中间的会自动选中；只遮一条，点它一下再直接看预览。'),
             h('div', { style: { maxHeight: '420px', overflowY: 'auto', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '6px', padding: '4px' } },
               nodes.length === 0 ? h('div', { className: 'pmb-hint' }, '模型上下文是空的。') : nodes.map((n, i) => {
                 const selected = lo >= 0 && hi >= 0 && i >= lo && i <= hi
@@ -1406,9 +1407,11 @@ window.__ModuleLoader__.load({
                     n.locked ? h('span', { className: 'pmb-sub' }, '（系统提示，不可选）') : null),
                   h('div', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', lineHeight: '1.5' } }, n.preview))
               })),
-            (lo >= 0 && hi >= 0)
-              ? h('div', { className: 'pmb-hint' }, '已选：#' + nodes[lo].seq + ' → #' + nodes[hi].seq + '（' + String(hi - lo + 1) + ' 个节点）。再点任意一条就重新选。')
-              : h('div', { className: 'pmb-hint' }, startSeq !== null ? '已选起点 #' + startSeq + '，再点一条当结尾。' : '还没选。'),
+            lo < 0
+              ? h('div', { className: 'pmb-hint' }, '还没选。')
+              : endSeq === null
+                ? h('div', { className: 'pmb-hint' }, '已选起点 #' + startSeq + '。再点一条当结尾；只遮这一条就直接点「看实际会遮哪些」。')
+                : h('div', { className: 'pmb-hint' }, '已选：#' + nodes[lo].seq + ' → #' + nodes[hi].seq + '（' + String(hi - lo + 1) + ' 个节点）。再点任意一条就重新选。'),
             h('div', { className: 'pmb-row' },
               h('button', { className: 'pmb-btn', disabled: busy || lo < 0 || hi < 0, onClick: preview }, busy ? '处理中…' : '看实际会遮哪些'),
               lo >= 0 ? h('button', { className: 'pmb-btn', onClick: () => { setStartSeq(null); setEndSeq(null); setPlan(null); setNotice('') } }, '取消选择') : null),
