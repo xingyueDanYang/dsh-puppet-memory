@@ -242,6 +242,7 @@
 
 ## 未发布迭代（本地，未上架）
 
+- **删掉「幕表·自动排计划任务」开关（2026-12-31，未发布）**：丹阳「这个功能删除吧，就没准过」。删掉 `openingSchedule` 的 config 默认 / merge / 两处 gate，以及面板「功能开关」里的那一项（开关 8→7 个）；带钟点的幕表条目仍走到点通道（到点后第一轮提一句，`opening.push` 开着时到点主动推）；`buildOpeningInjection` 的提示从「走计划任务」改为「到点时会单独提」。旧 config 里残留的 `openingSchedule` 字段不再读、无害。`test/opening-table.mjs` 49 项、全量 172/172 通过；preflight 24/24。
 - **图片标签库 一级/二级（2026-12-29，未发布）**：给 75 条资产里 73 张图片打了一级（雪风/大肥鱼/鲸鱼娘/AI娘/Harness拟人/非角色）+ 二级（形象基准/三视图、立绘/皮肤、同人参考、表情包/梗图、截图/出处、海报/版式参考、合集/合照、其他）标签，写入 `memory/assets/image-tags.jsonl`（review=pending；2 条音频未计）；新增 `tools/image-tags.mjs` summary/list/validate（73 条合法、覆盖 73 张图）。一级计数：雪风12 大肥鱼13 鲸鱼娘9 AI娘18 Harness拟人7 非角色14。
 - **图片标签修正 + 说明目录扩层（2026-12-29，未发布）**：丹阳发来 `V4pro-日系插画-73264faf.jpg`（与资产同 sha）→ 查说明发现 V4 系列 4 张实为大肥鱼；标签改 大肥鱼（2 张立绘/皮肤 + 2 张海报/版式参考），一级计数 大肥鱼 17 / 非角色 10。image-match 目录也读 relations/sayings/experiences 的 images[]（73/75 有说明），test/image-match 18 项。
 - **图片比对进 pre-step（2026-12-29，未发布）**：`image-match.js` + `tools/image-match.py`（Pillow dHash）+ `config.imageMatch`（默认关、本机已开；maxHamming 6、最多 2 张、整块 ≤1000 字）。入站图 sha256 精确命中 → 带出关联笔记说明与出处；否则同宽高候选里比 dHash（差 ≤6/64）→ 带出「画面指纹相近」候选；没命中写明「没找到 + 最近差多少 + 别硬认」。笔记说明按 notes/relations/sayings/experiences 的 images[] ref/name 回查（20:40 起 73/75 张有）。test/image-match 18 项；实测 sha 命中、压缩重存 dHash 差 0 命中、刚发的图没命中（最近 13/64）。改 host 代码需重启生效。 20:35 重启后验通过（pid 19368）：发 V4pro 图自动出【记忆·图片比对】sha 命中块 + 大肥鱼两代形象说明，392 字。

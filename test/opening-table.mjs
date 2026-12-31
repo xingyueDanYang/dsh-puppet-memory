@@ -153,14 +153,14 @@ try {
   ok("明天也出现", tWin.includes("还有 1 天") && tWin.includes("明天的事"), tWin.slice(0, 220));
   ok("后天不再提前提", !tWin.includes("后天的事"), tWin.slice(0, 220));
 
-  // 18) 带钟点的行走计划任务，不在开幕表里提（2026-11-22 丹阳定的两种走法）
+  // 18) 带钟点的行走到点通道，不在开幕表里提（2026-11-22 丹阳定的两种走法）
   writeTable([
     { date: "2026-12-05", label: "下午三点的取件", time: "15:00", once: true },
     { date: "2026-12-05", label: "没钟点的杂事", once: true },
   ]);
   const tTimed = String(mod.buildOpeningInjection({ opening: { enabled: true, lookaheadDays: 1, maxItems: 5 } }, { nowMs: at("2026-12-05") }));
   ok("带钟点的不进开幕表正文", !tTimed.includes("下午三点的取件"), tTimed.slice(0, 200));
-  ok("只报一句「走计划任务」", tTimed.includes("1 条带具体时间的提醒走计划任务"), tTimed.slice(0, 240));
+  ok("只报一句「到点会单独提」", tTimed.includes("1 条带具体时间的提醒，到点时会单独提"), tTimed.slice(0, 240));
   ok("没钟点的照常提", tTimed.includes("没钟点的杂事"), tTimed.slice(0, 240));
 
   // 19) 到点通道（带钟点的条目：到点后第一轮提一次，隔天不补）

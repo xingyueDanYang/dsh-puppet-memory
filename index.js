@@ -1265,9 +1265,6 @@ function defaultConfig() {
     // 由 config.opening.push 打开；开着时到点通道（buildTimedDueInjection）自动让位，避免同一条提两次。
     // 2026-12-21：删掉写侧「自动登记」，开幕表只由 memory_opening add / 面板手写。
     opening: { enabled: true, lookaheadDays: 1, maxItems: 5, push: false },
-    // 2026-11-23：幕表提醒的两条路。openingSchedule.enabled=true 时，每天 07:00 的「幕表排任务」
-    // 会把带钟点的事项排成宿主计划任务；关着（默认）就只用插件到点通道（到点后的第一轮提一句），不建任何计划任务。
-    openingSchedule: { enabled: false },
     // 2026-12-16：开幕表每日第一次提醒里的天气行（默认关；需配置 location/lat/lon 并显式开启）
     weather: { ...WEATHER_DEFAULTS },
     // 2026-11-23：写入侧关系抽取。默认关；开了在出现「金额/日期/欠还/生日/否定」时调一次小模型，
@@ -1341,7 +1338,6 @@ function loadConfig() {
   merged.outputJudge = { ...defaultConfig().outputJudge, ...(cfg.outputJudge || {}) };
   merged.due = { ...defaultConfig().due, ...(cfg.due || {}) };
   merged.opening = { ...defaultConfig().opening, ...(cfg.opening || {}) };
-  merged.openingSchedule = { enabled: false, ...(cfg.openingSchedule || {}) };
   merged.weather = { ...defaultConfig().weather, ...(cfg.weather || {}) };
   merged.search = { ...defaultConfig().search, ...(cfg.search || {}) };
   merged.cueprompt = { ...defaultConfig().cueprompt, ...(cfg.cueprompt || {}) };
@@ -3336,7 +3332,7 @@ function buildOpeningInjection(cfg, { nowMs = Date.now(), persist = true } = {})
     const diff = Math.round((t - todayMs) / dayMs);
     const oneShot = r.repeat !== "yearly" && !r.lunar && !r.date ? false : r.repeat !== "yearly" && !r.lunar;
     const tail = `${dayNote}${r.note ? `（${clip(String(r.note), 60)}）` : ""}`;
-    // 带钟点（HH:mm）的走宿主计划任务，入口表不再重复提（丹阳 2026-11-22）
+    // 带钟点（HH:mm）的走到点通道，入口表不再重复提（丹阳 2026-11-22）
     if (String(r.time || "") && diff >= -30 && diff <= Number(opt.lookaheadDays)) {
       timedSkipped += 1;
       continue;
@@ -3383,7 +3379,7 @@ function buildOpeningInjection(cfg, { nowMs = Date.now(), persist = true } = {})
       writeOpeningRows(rest);
     });
   }
-  const timedNote = timedSkipped ? [`（另有 ${timedSkipped} 条带具体时间的提醒走计划任务，不在开幕表重复）`] : [];
+  const timedNote = timedSkipped ? [`（另有 ${timedSkipped} 条带具体时间的提醒，到点时会单独提，不在开幕表重复）`] : [];
   return ["开幕表（特殊日子 / 常驻提醒，每天第一次打开读一次；不是用户消息）：", ...(auditLine ? [auditLine] : []), ...timedNote, ...shown.map((h) => h.text)].join("\n");
 }
 
@@ -3461,8 +3457,6 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
  * 和到点通道共用同一批行，但各自记「提没提过」——push 开着时到点通道让位。
  */
 function collectPushDueRows(nowMs = Date.now()) {
-  // 2026-11-23：开了宿主计划任务就不主动推，避免同一条提两次。
-  if (((loadConfig() || {}).openingSchedule || {}).enabled === true) return [];
   const d = new Date(nowMs);
   const pad = (n) => String(n).padStart(2, "0");
   const today = `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
@@ -3497,13 +3491,11 @@ function markPushDone(rows, nowMs = Date.now()) {
 
 /**
  * 幕表·到点（2026-11-22 丹阳拍板 B 方案）。
- * 带钟点的条目由计划任务负责「到点发」；插件这边补一层兜底：宿主在运行时，
+ * 带钟点的条目由插件到点通道负责：宿主在运行时，
  * 到点后的**第一轮**就提一句（不是主动推送——插件没有发消息的入口）。
  * 每条每天只提一次，隔天不再补（补一次就够，别变成事后唠叨）。
  */
 function buildTimedDueInjection(cfg, { nowMs = Date.now(), persist = true } = {}) {
-  // 2026-11-23：幕表提醒两条路互斥——openingSchedule.enabled=true 时交给宿主计划任务，插件不重复提。
-  if ((cfg && cfg.openingSchedule || {}).enabled === true) return '';
   const opt = { ...defaultConfig().opening, ...(cfg?.opening || {}) };
   if (opt.enabled === false) return "";
   // push 开着时由主动推送负责，同一件事不在轮次里再念一遍
@@ -4818,7 +4810,6 @@ const FEATURE_TOGGLES = [
   { id: "conflict", label: "冲突核对", desc: "本地小模型核对事实矛盾；没配 endpoint 就自动跳过", group: "conflict", def: false },
   { id: "cueprompt", label: "取词器", desc: "每回合按话题取词（可能多一次模型调用）", group: "cueprompt", def: false },
   { id: "relationExtract", label: "写入侧关系抽取", desc: "出现金额/日期/欠还/生日时，自动把事实抽成记录册（主词｜属性｜状态+确定性/来源/日期）；会多一次小模型调用", group: "relationExtract", def: false },
-  { id: "openingSchedule", label: "幕表·自动排计划任务", desc: "开：每天 07:00 把带钟点的事项排成宿主计划任务；关（默认）：只用插件到点提醒，不建计划任务", group: "openingSchedule", def: false },
   { id: "social", label: "多人多群记忆", desc: "群聊与多人身份分区：同一人跨群识别、信息按群隔离（只跟一个人聊可以关）", group: "social", def: false },
   { id: "semanticRecall", label: "语义候选（实验）", desc: "按意思相近带 1 条候选（阈值 0.60）；要先跑 tools/semantic-index.mjs build 并起本地 bge embedding 服务", group: "semanticRecall", def: false },
 ];
