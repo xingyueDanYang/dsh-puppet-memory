@@ -108,7 +108,7 @@ import { appendCandidates } from "./lib/session-pool.js";
 import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
 import { renderUserBackgroundBlock, userBgPathOf } from "./lib/userbg.js";
-import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText } from "./lib/user-profile.js";
+import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText, appendUserProfileLine } from "./lib/user-profile.js";
 import { reviewDueInfoOf } from "./lib/review-date.js";
 import { judgePending as judgePoolPending } from "./lib/session-pool-judge.js";
 import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./lib/weather.js";
@@ -15642,11 +15642,12 @@ function apply(ctx) {
             // 画像的可见字数要按注入口径算（去注释、去出处，但计上 heard/candidate 那样的可见状态标）。
             const len = target === "profile" ? userProfileVisibleText(cur).length : stripCardSources(cur).length;
             const srcLen = countCardSources(cur);
+            const fullLen = target === "profile" ? readUserProfile(MEM_DIR).fullSectionChars : 0;
             // A-40：规则卡不是每步注入（digest 相同就跳过），标签不能再写「每步注入」。
             const cadence = target === "rules" ? "，规则改过或上下文压缩后补一次" : target === "profile" ? "，跟三张卡节奏（首轮/100轮/压缩后/改过）注入" : opt.everyStep ? "，每步注入" : "";
             const v = target === "profile" ? validateUserProfileSources(MEM_DIR, cur) : null;
             const vnote = v && !v.ok ? `\n⚠ 出处校验未过：${userProfileValidationSummary(v)}` : "";
-            return `${label}（${len}/${budget} 字${srcLen ? `，另有 ${srcLen} 字出处不计预算` : ""}${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----${vnote}`;
+            return `${label}（${len}/${budget} 字${srcLen ? `，另有 ${srcLen} 字出处不计预算` : ""}${fullLen ? `；全量信息段 ${fullLen} 字（不注入）` : ""}${len > budget ? "，超预算，注入时会截断" : ""}${cadence}）：\n----\n${cur.trim()}\n----${vnote}`;
           }
           if (action === "clear") {
             const lockedClear = coreLock.ownerLinesOf(cur);
@@ -15672,11 +15673,12 @@ function apply(ctx) {
               return "拒绝写入：" + appendGate.reason + "\n要真写，带 force=true 重来。\n内容：" + body;
             }
             const appendBody = args?.owner ? coreLock.markOwnerLine(body) : body;
-            const next = cur.trim() ? `${cur.trim()}\n${appendBody}` : appendBody;
-            const shownNext = stripCardSources(next).length;   // 出处不计预算（2026-12-09）
+            const next = target === "profile" ? appendUserProfileLine(cur, appendBody) : (cur.trim() ? `${cur.trim()}\n${appendBody}` : appendBody);
+            const shownNext = target === "profile" ? userProfileVisibleText(next).length : stripCardSources(next).length;   // 出处不计预算（2026-12-09）；画像只算展示段
             if (shownNext > hardLimit) return `太长：追加后正文 ${shownNext} 字，硬上限 ${hardLimit}（预算 ${budget}）。先精简或 action=set 重写。`;
             // 2026-12-09（小狐狸 A2）：出处不占注入预算，但仍占文件——单独给个上限，防止几万字出处塞进来
-            if (next.length > hardLimit * 2) return `太长：含出处共 ${next.length} 字，超过 ${hardLimit * 2}（出处只免注入预算，不免文件大小）。`;
+            const appendFileCap = target === "profile" ? 40000 : hardLimit * 2;
+            if (next.length > appendFileCap) return `太长：含出处共 ${next.length} 字，超过 ${appendFileCap}（出处只免注入预算，不免文件大小）。`;
             if (target === "profile") {
               const pv = validateUserProfileSources(MEM_DIR, next);
               if (!pv.ok) return `拒绝写入用户画像：${userProfileValidationSummary(pv)}。每行正文都要挂〔出处：#hash…；状态：confirmed|heard|candidate；verifiedAt：YYYY-MM-DD〕；先用 memory_write(layer="user") 留原文。`;
@@ -15684,9 +15686,10 @@ function apply(ctx) {
             fs.writeFileSync(file, `${next}\n`, "utf8");
             return `已追加${label}：${shownNext}/${budget} 字${shownNext > budget ? "（超预算，注入时会截断）" : ""}`;
           }
-          const shownBody = stripCardSources(body).length;   // 出处不计预算（2026-12-09）
+          const shownBody = target === "profile" ? userProfileVisibleText(body).length : stripCardSources(body).length;   // 出处不计预算（2026-12-09）；画像只算展示段
           if (shownBody > hardLimit) return `太长：正文 ${shownBody} 字，硬上限 ${hardLimit}（预算 ${budget}）。核心卡必须短，请先精简再 set。`;
-          if (body.length > hardLimit * 2) return `太长：含出处共 ${body.length} 字，超过 ${hardLimit * 2}（出处只免注入预算，不免文件大小）。`;
+          const setFileCap = target === "profile" ? 40000 : hardLimit * 2;
+          if (body.length > setFileCap) return `太长：含出处共 ${body.length} 字，超过 ${setFileCap}（出处只免注入预算，不免文件大小）。`;
           const setGate = guardWrite({ kind: "core", text: body, meta: { rules: ["absurd"], absurdOf: (t) => (checkAbsurd(t) || {}).reason || null, force: args?.force === true } });
           if (!setGate.ok) {
             return "拒绝写入：新文本里有" + setGate.reason + "要真写，带 force=true 重来。";

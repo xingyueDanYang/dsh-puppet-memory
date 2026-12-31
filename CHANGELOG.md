@@ -1,5 +1,7 @@
 # 版本历史
 
+- **用户画像恢复两段式（2027-01-01，未发布）**：`behavior/user-profile.md` 支持 `<!-- 展示段 -->…<!-- /展示段 -->` 与 `<!-- 全量信息段 -->…<!-- /全量信息段 -->`（旧名「全文段」也认）。展示段照旧注入、≤600 字；全量信息段不注入、不占预算、改它不触发重注入，按需 read。没标记的旧文件整篇当展示段。`memory_core get target=profile` 另报全量段字数，`append` 插在展示段前；`set` 的预算与文件大小上限分开算（展示段仍 600、文件 40000）。`test/user-profile.mjs` 51 项通过。**要重启才生效**。
+
 - **对话区间屏蔽（2026-12-31，未发布）**：丹阳「得扩展屏蔽功能的范围了，得把一段对话屏蔽了」。`memory_forget` 新增 `action=suppress-dialogue fromSeq/toSeq`：用 DSH 的 surface replace 把当前模型可见历史里 [fromSeq,toSeq] 整段换成中性占位（`source.kind=puppet-dialogue-mask`），原文 append 事件仍在日志/界面上。只支援当前 live 会话、不能从 surface #0 系统节点开始；`maskedSpans` 记 `state/session-memory.json`，`suppress/unsuppress` 不再覆盖它。`test/session-memory.mjs` 40 项通过。**要重启才生效**。
 
 - **对话屏蔽：工具回合对齐修复 + 面板按钮（2026-12-31，未发布）**：① 按 WorkBuddy 日志修 `maskDialogueSpan`：新增 `alignDialogueMaskRange`，边界切在带工具调用的 `assistant/message` 上时自动补齐整段（到后续 `tool/result` 为止），避免残留孤立 tool result 让 DeepSeek 报 `tool result has no matching call`；实际生效范围写进回执和 `maskedSpans`。② 会话记忆页新增「对话屏蔽」卡：`dialogue-view` 列当前活会话的 surface（seq、角色、预览）→ 点选起止 → `dialogue-mask-preview` 先看对齐后的范围 → `dialogue-mask` 才 replace 并留痕；不再只能靠 `memory_forget`（接口用 ctx.sessions.get 找活会话，带/不带 session- 前缀都试）。只点起点就能直接预览＝单节点选区（服务端仍会对齐完整工具回合）。`test/dialogue-mask-ui.mjs` 37 项、`test/session-memory.mjs` 40 项、全量 173/173 个测试文件。**要重启才生效**。

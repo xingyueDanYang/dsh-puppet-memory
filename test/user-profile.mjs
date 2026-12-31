@@ -88,6 +88,32 @@ ok("出处里没有 #hash 会被揪出来", vNoHash.ok === false && vNoHash.noHa
   ok("超预算按整行截，不切半句", rr2.clipped === true && rr2.text.length <= 100 && rr2.text.split("\n").length === 3 && rr2.text.split("\n").every((l) => l.endsWith("。")), rr2.text);
   fs.unlinkSync(p2);
 }
+// 2027-01-01 两段式：展示段 = 注入；全量信息段 = 不注入、不占预算、按需 read。
+const secDir = fs.mkdtempSync(path.join(os.tmpdir(), "dsh-puppet-profile-sections-"));
+fs.mkdirSync(path.join(secDir, "behavior"), { recursive: true });
+fs.writeFileSync(path.join(secDir, "behavior", "user.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+const secProfile = [
+  "<!-- 用户画像说明 -->",
+  "<!-- 展示段 -->",
+  "- 称呼与身份：丹阳，男。〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕",
+  "<!-- /展示段 -->",
+  "<!-- 全量信息段（不注入） -->",
+  "- 旧事：小时候住村里。〔出处：#bbbbbbbb；状态：confirmed；verifiedAt：2026-12-20〕",
+  "- 长尾：这条不进上下文。〔出处：#bbbbbbbb；状态：confirmed；verifiedAt：2026-12-20〕",
+  "<!-- /全量信息段 -->",
+].join("\n") + "\n";
+fs.writeFileSync(path.join(secDir, "behavior", "user-profile.md"), secProfile, "utf8");
+const secGot = u.readUserProfile(secDir, { maxChars: 600 });
+ok("两段式：只注入展示段", secGot.text.includes("- 称呼与身份：丹阳，男。") && !secGot.text.includes("旧事：") && !secGot.text.includes("长尾："), secGot.text);
+ok("两段式：全量段单独计数、不算进预算", secGot.chars < 50 && secGot.fullSectionChars > 20, JSON.stringify({ c: secGot.chars, f: secGot.fullSectionChars }));
+ok("两段式：全量段的 hash 也过校验", u.validateUserProfileSources(secDir).ok === true, JSON.stringify(u.validateUserProfileSources(secDir)));
+const secBlock = u.renderUserProfileBlock(secDir, { maxChars: 600 });
+ok("两段式：render 里没有全量段", secBlock.includes("【用户画像】") && !secBlock.includes("旧事："));
+const secAppended = u.appendUserProfileLine(secProfile, "- 新槽位：测试。〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕");
+ok("两段式：append 插在 /展示段 之前，不落到全量段后面", secAppended.indexOf("新槽位") < secAppended.indexOf("<!-- /展示段 -->"));
+const secChanged = secProfile.replace("旧事：小时候住村里。", "旧事：改过的长尾。");
+ok("两段式：只看展示段，改全量段不算画像变化", u.userProfileVisibleText(secChanged) === u.userProfileVisibleText(secProfile));
+
 const rb = u.renderUserProfileBlock(TMP, { maxChars: 600 });
 ok("render 带【用户画像】标题且无出处", rb.startsWith("【用户画像】") && rb.includes("丹阳") && !rb.includes("#aaaaaaaa"));
 
