@@ -118,7 +118,7 @@ import { judgePromiseDue } from "./lib/promise-due.js";
 import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint, hasAgreementCue } from "./lib/agreement-watch.js";
 import { judgeInbox as judgeAgreementInbox } from "./lib/agreement-judge.js";
 import { readKnowledge, addKnowledge } from "./lib/knowledge.js";
-import { createSessionMemory, isSpecialKey, maskDialogueSpan, normalizeSessionId, sessionMemoryPaths } from "./lib/sessionmem.js";
+import { createSessionMemory, isSpecialKey, maskDialogueSpan, planDialogueMask, normalizeSessionId, sessionMemoryPaths } from "./lib/sessionmem.js";
 import { createLearn, coreLock, checkAbsurd } from "./lib/learn.js";
 import { createConflictChecker, conflictDefaults } from "./lib/conflict.js";
 import { createLorebook, loreDefaults } from "./lib/lorebook.js";
@@ -5447,7 +5447,77 @@ function browseVoid(type, id, reason) {
 
 // v0.46.0：插件更新检查——**只查版本号与 Release 链接，不下载、不替换**。
 // 状态存在 config.json 的 update 段；没有定时器，只在面板请求时判断是否到期。
-function registerBackupApi(service) {
+// === 2026-12-31：会话记忆面板的「对话屏蔽」 ===
+// 只给活会话用：要 session.append 改 surface（模型可见历史）；原会话日志和界面不受影响。
+function dialogueTextOfMessage(msg) {
+  try {
+    const content = Array.isArray(msg?.content) ? msg.content : [];
+    const bits = [];
+    for (const block of content) {
+      if (!block || typeof block !== 'object') continue;
+      if (block.type === 'text' && typeof block.text === 'string') bits.push(block.text);
+      else if (block.type === 'reasoning') continue;
+      else if (block.type === 'image') bits.push('[图片]');
+      else if (block.type === 'file') bits.push('[文件]');
+      else if (block.type === 'tool-call') bits.push('[调用 ' + (block.name || '工具') + ']');
+      else bits.push('[' + String(block.type || '块') + ']');
+    }
+    return bits.join(' ').replace(/\s+/g, ' ').trim();
+  } catch {
+    return '';
+  }
+}
+
+function dialogueSurfaceView(session) {
+  const nodes = Array.from(session?.surface?.nodes || []);
+  const out = [];
+  for (let i = 0; i < nodes.length; i += 1) {
+    const seq = nodes[i];
+    let ev = null;
+    try {
+      if (typeof session.eventAt === 'function') ev = session.eventAt(seq);
+      if (!ev && typeof session.snapshotEvents === 'function') {
+        const one = session.snapshotEvents(seq, seq + 1);
+        ev = Array.isArray(one) ? one[0] : null;
+      }
+    } catch { /* 读不到就按未知节点显示 */ }
+    const type = String(ev?.type || 'unknown');
+    const data = ev?.data || {};
+    let label = type;
+    let text = '';
+    let placeholder = false;
+    if (type === 'user/message') {
+      const kind = String(data?.source?.kind || '');
+      placeholder = kind === 'puppet-dialogue-mask';
+      label = placeholder ? '已屏蔽占位' : (kind === 'user' || !kind ? '你' : '注入消息');
+      text = placeholder ? '（模型看不到这一段的原文）' : dialogueTextOfMessage(data);
+    } else if (type === 'assistant/message') {
+      label = '雪风';
+      text = dialogueTextOfMessage(data?.message);
+    } else if (type === 'tool/result') {
+      label = data?.message?.isError ? '工具（失败）' : '工具结果';
+      text = dialogueTextOfMessage(data?.message);
+    } else if (type === 'system/message') {
+      label = '系统提示';
+      text = dialogueTextOfMessage(data?.message);
+    } else if (type === 'developer/message') {
+      label = '开发说明';
+      text = dialogueTextOfMessage(data?.message);
+    }
+    out.push({
+      seq: Number(seq),
+      type,
+      label,
+      preview: clip(text, 160) || '（没有文字）',
+      chars: text.length,
+      locked: i === 0,
+      placeholder,
+    });
+  }
+  return out;
+}
+
+function registerBackupApi(service, live = null) {
   const sendJson = (res, obj, status = 200) => {
     res.writeHead(status, { "Content-Type": "application/json; charset=utf-8", "Cache-Control": "no-store" });
     res.end(JSON.stringify(obj));
@@ -5504,6 +5574,14 @@ function registerBackupApi(service) {
             overview: mem.overview(sid),
             disabled: !isEnabledForSession(loadConfig(), sid),
           });
+        }
+        if (action === "dialogue-view") {
+          const sid = normalizeSessionId(url.searchParams.get("session") || "");
+          let sess = null;
+          try { sess = sid && live && typeof live.getLiveSession === "function" ? live.getLiveSession(sid) : null; } catch { sess = null; }
+          if (!sess) return sendJson(res, { ok: true, live: false, session: sid, count: 0, nodes: [] });
+          const nodes = dialogueSurfaceView(sess);
+          return sendJson(res, { ok: true, live: true, session: sid, count: nodes.length, nodes });
         }
         // 2026-11-23：客户端 callApi('recall-view') 走的是 GET，宿主原来只在 POST 分支处理，
         // 面板因此显示「未知 action：recall-view」、开关也画不出来。这里补一条 GET。
@@ -5603,6 +5681,36 @@ function registerBackupApi(service) {
       if (action === "backup") {
         const message = backupNow("manual", { force: true });
         return sendJson(res, { ...backupPolicySummary(), message });
+      }
+      if (action === "dialogue-mask-preview" || action === "dialogue-mask") {
+        const sid = normalizeSessionId(body.session || "");
+        if (!sid) return sendJson(res, { ok: false, error: "缺 session" }, 400);
+        let sess = null;
+        try { sess = live && typeof live.getLiveSession === "function" ? live.getLiveSession(sid) : null; } catch { sess = null; }
+        if (!sess) return sendJson(res, { ok: false, error: "这个会话现在没有活句柄（没打开、或不是宿主当前的会话）；切回那个会话再试" }, 409);
+        const fromSeq = Number(body.fromSeq);
+        const toSeq = Number(body.toSeq);
+        if (action === "dialogue-mask-preview") {
+          const plan = planDialogueMask(sess, { fromSeq, toSeq });
+          if (!plan.ok) return sendJson(res, { ok: false, error: plan.error }, 400);
+          return sendJson(res, { ok: true, fromSeq: plan.fromSeq, toSeq: plan.toSeq, shadowedCount: plan.shadowedCount, aligned: plan.aligned });
+        }
+        const r = maskDialogueSpan(sess, { fromSeq, toSeq });
+        if (!r.ok) return sendJson(res, { ok: false, error: r.error }, 400);
+        try {
+          sessionMemory().recordMask(sid, {
+            maskId: r.maskId, seq: r.seq, fromSeq: r.fromSeq, toSeq: r.toSeq,
+            shadowedCount: r.shadowedCount, reason: String(body.reason || "").slice(0, 300),
+          });
+        } catch (err) { diag("记对话屏蔽留痕失败：" + (err?.message || err)); }
+        diag("对话屏蔽（面板）：" + sid + " " + r.fromSeq + "–" + r.toSeq + " → 占位 #" + r.seq + "（" + r.shadowedCount + " 个节点）" + (r.aligned ? "（已对齐到完整工具回合）" : ""));
+        return sendJson(res, {
+          ok: true, maskId: r.maskId, seq: r.seq, fromSeq: r.fromSeq, toSeq: r.toSeq,
+          shadowedCount: r.shadowedCount, aligned: r.aligned,
+          message: "已屏蔽 " + r.fromSeq + "–" + r.toSeq + "（" + r.shadowedCount + " 个节点）→ 占位 #" + r.seq + "。" +
+            (r.aligned ? " 选区切在工具回合中间，已补齐为完整回合。" : "") +
+            " 原文还在界面和日志里，之后的请求不再带这段。",
+        });
       }
       if (action === "session-suppress" || action === "session-unsuppress" || action === "session-delete" || action === "session-toggle") {
         const mem = sessionMemory();
@@ -15839,14 +15947,16 @@ function apply(ctx) {
             if (liveId && liveId !== sid) return "suppress-dialogue 只支持当前这个会话，不能改别的会话。";
             const r = maskDialogueSpan(live, { fromSeq: args?.fromSeq, toSeq: args?.toSeq });
             if (!r.ok) return "没屏蔽成：" + r.error;
+            const effFrom = r.fromSeq ?? Number(args.fromSeq);
+            const effTo = r.toSeq ?? Number(args.toSeq);
             try {
               mem.recordMask(sid, {
-                maskId: r.maskId, seq: r.seq, fromSeq: Number(args.fromSeq), toSeq: Number(args.toSeq),
+                maskId: r.maskId, seq: r.seq, fromSeq: effFrom, toSeq: effTo,
                 shadowedCount: r.shadowedCount, reason: String(args?.reason || "").slice(0, 300),
               });
             } catch (err) { diag("记对话屏蔽留痕失败：" + (err?.message || err)); }
-            diag("对话屏蔽：" + sid + " " + args.fromSeq + "–" + args.toSeq + " → 占位 #" + r.seq + "（" + r.shadowedCount + " 个节点）");
-            return "已屏蔽当前模型可见历史 " + args.fromSeq + "–" + args.toSeq + "（" + r.shadowedCount + " 个节点）→ 占位事件 #" + r.seq + "。\n之后的模型请求不再包含这段；原文仍在会话日志和界面上。unsuppress 解不了这一个。";
+            diag("对话屏蔽：" + sid + " " + effFrom + "–" + effTo + " → 占位 #" + r.seq + "（" + r.shadowedCount + " 个节点）" + (r.aligned ? "（已从 " + args.fromSeq + "–" + args.toSeq + " 对齐到完整工具回合）" : ""));
+            return "已屏蔽当前模型可见历史 " + effFrom + "–" + effTo + "（" + r.shadowedCount + " 个节点）→ 占位事件 #" + r.seq + "。" + (r.aligned ? "\n（请求的 " + args.fromSeq + "–" + args.toSeq + " 落在工具调用中间，已自动补齐为完整工具回合，避免切开 tool call/result 配对。）" : "") + "\n之后的模型请求不再包含这段；原文仍在会话日志和界面上。unsuppress 解不了这一个。";
           }
           if (action === "overview") {
             const o = mem.overview(sid);
@@ -16428,6 +16538,27 @@ function apply(ctx) {
     registerSocialTools(register, output, social, { circle: executeCircle });
   }
 
+  // 2026-12-31：面板「对话屏蔽」用——按 id 拿活会话（ctx.sessions），拿不到再看记下的引用。
+  const getLiveSessionForDialogueMask = (sid) => {
+    const raw = String(sid || "").trim();
+    const id = normalizeSessionId(raw);
+    if (!id) return null;
+    // 记忆层用去掉 session- 前缀的 id；宿主的 key（header.id）却带前缀。两种都试。
+    const keys = [...new Set([raw, id, "session-" + id].filter(Boolean))];
+    try {
+      const svc = typeof ctx.get === "function" ? ctx.get("sessions") : ctx.sessions;
+      if (svc && typeof svc.get === "function") {
+        for (const key of keys) {
+          try { const s = svc.get(key); if (s) return s; } catch { /* 下一个 */ }
+        }
+      }
+    } catch { /* 服务没挂上也别炸，退回下面的表 */ }
+    try {
+      for (const key of keys) { const s = sessionRefs.get(key); if (s) return s; }
+    } catch {}
+    return null;
+  };
+
   // 设置页「记忆备份」面板的数据通道：优先用现成 webServer，拿不到就等它挂上来。
   (function mountBackupApi() {
     let service = null;
@@ -16446,7 +16577,7 @@ function apply(ctx) {
     if (service && typeof service.register === "function") {
       const mount = (svc) => {
         try {
-          return registerBackupApi(svc);
+          return registerBackupApi(svc, { getLiveSession: getLiveSessionForDialogueMask });
         } catch (err) {
           diag(`备份策略 API 注册失败：${err?.message || err}`);
           return () => {};
@@ -16466,7 +16597,7 @@ function apply(ctx) {
           }
           const mount = () => {
             try {
-              return registerBackupApi(svc);
+              return registerBackupApi(svc, { getLiveSession: getLiveSessionForDialogueMask });
             } catch (err) {
               diag(`备份策略 API 注册失败：${err?.message || err}`);
               return () => {};

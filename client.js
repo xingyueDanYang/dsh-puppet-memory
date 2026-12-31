@@ -1278,6 +1278,156 @@ window.__ModuleLoader__.load({
     }
 
     // ---------------------------------------------------------------
+    // 对话屏蔽卡（2026-12-31）：把当前模型可见的一段对话换成占位
+    // 列表读自宿主 surface，不是界面上的全部历史。
+    // ---------------------------------------------------------------
+    function DialogueMaskCard(props) {
+      const { useState, useEffect, useCallback } = React
+      const sid = (props && props.session) || ''
+      const onMasked = props && props.onMasked
+      const [open, setOpen] = useState(false)
+      const [view, setView] = useState(null)
+      const [busy, setBusy] = useState(false)
+      const [error, setError] = useState('')
+      const [notice, setNotice] = useState('')
+      const [startSeq, setStartSeq] = useState(null)
+      const [endSeq, setEndSeq] = useState(null)
+      const [plan, setPlan] = useState(null)
+      const [reason, setReason] = useState('')
+
+      useEffect(() => {
+        setOpen(false); setView(null); setBusy(false); setError(''); setNotice('')
+        setStartSeq(null); setEndSeq(null); setPlan(null); setReason('')
+      }, [sid])
+
+      const load = useCallback(async () => {
+        if (!sid) return
+        setBusy(true)
+        setError('')
+        try {
+          const res = await callApi('dialogue-view', undefined, { session: sid })
+          if (!res || res.ok !== true) throw new Error((res && res.error) || '读取当前对话失败')
+          setView(res)
+          setStartSeq(null); setEndSeq(null); setPlan(null)
+        } catch (err) {
+          setError(err && err.message ? err.message : String(err))
+        } finally {
+          setBusy(false)
+        }
+      }, [sid])
+
+      const toggle = () => {
+        if (open) { setOpen(false); return }
+        setOpen(true); setError(''); setNotice(''); load()
+      }
+
+      const nodes = (view && Array.isArray(view.nodes)) ? view.nodes : []
+      const idxOf = (seq) => nodes.findIndex((n) => n.seq === seq)
+      const a = startSeq === null ? -1 : idxOf(startSeq)
+      const b = endSeq === null ? -1 : idxOf(endSeq)
+      const lo = (a >= 0 && b >= 0) ? Math.min(a, b) : -1
+      const hi = (a >= 0 && b >= 0) ? Math.max(a, b) : -1
+
+      const pick = (seq) => {
+        setNotice('')
+        if (startSeq === null || (startSeq !== null && endSeq !== null)) {
+          setStartSeq(seq); setEndSeq(null); setPlan(null); return
+        }
+        if (seq === startSeq) { setStartSeq(null); setEndSeq(null); setPlan(null); return }
+        const i = idxOf(seq)
+        const s = idxOf(startSeq)
+        if (i < 0 || s < 0) { setStartSeq(seq); setEndSeq(null); setPlan(null); return }
+        if (i < s) { setStartSeq(seq); setEndSeq(startSeq) } else setEndSeq(seq)
+        setPlan(null)
+      }
+
+      const preview = async () => {
+        if (lo < 0 || hi < 0) return
+        setBusy(true); setError(''); setNotice(''); setPlan(null)
+        try {
+          const res = await callApi('dialogue-mask-preview', { session: sid, fromSeq: nodes[lo].seq, toSeq: nodes[hi].seq })
+          if (!res || res.ok !== true) throw new Error((res && res.error) || '预览失败')
+          setPlan(res)
+        } catch (err) {
+          setError(err && err.message ? err.message : String(err))
+        } finally { setBusy(false) }
+      }
+
+      const apply = async () => {
+        if (!plan) return
+        setBusy(true); setError('')
+        try {
+          const res = await callApi('dialogue-mask', { session: sid, fromSeq: plan.fromSeq, toSeq: plan.toSeq, reason: reason.slice(0, 300) })
+          if (!res || res.ok !== true) throw new Error((res && res.error) || '屏蔽失败')
+          setNotice(res.message || '已屏蔽')
+          setPlan(null); setStartSeq(null); setEndSeq(null); setReason('')
+          await load()
+          if (typeof onMasked === 'function') onMasked()
+        } catch (err) {
+          setError(err && err.message ? err.message : String(err))
+        } finally { setBusy(false) }
+      }
+
+      return h('div', null,
+        h('div', { className: 'pmb-line' },
+          h('div', { className: 'pmb-line-main' },
+            h('div', { className: 'pmb-line-label' }, '把一段对话从模型上下文里拿掉'),
+            h('div', { className: 'pmb-line-note' }, '点开模型现在看得到的那份对话，选开头和结尾，再点「屏蔽这段」。原文还在界面和日志里；以后不再发给模型，不能恢复。')),
+          h('div', { className: 'pmb-line-ctl' },
+            h('button', { className: 'pmb-btn', disabled: busy, onClick: toggle }, open ? '收起对话' : '打开当前对话'))),
+        open ? h('div', { className: 'pmb-card' },
+          !view && busy ? h('div', { className: 'pmb-hint' }, '读取当前对话…') : null,
+          view && !view.live
+            ? h('div', { className: 'pmb-hint' }, '这个会话现在没有活在宿主里（没打开，或者不是当前窗口）。切回那个会话，再点上面的「打开当前对话」。')
+            : null,
+          view && view.live ? h('div', null,
+            h('div', { className: 'pmb-hint' }, '模型现在看得到 ' + String(nodes.length) + ' 个节点（不是界面上的全部历史：压缩或屏蔽掉的旧节点不在里面）。先点开头，再点结尾，中间的会自动选中。'),
+            h('div', { style: { maxHeight: '420px', overflowY: 'auto', border: '1px solid var(--dsw-alias-border-l1)', borderRadius: '6px', padding: '4px' } },
+              nodes.length === 0 ? h('div', { className: 'pmb-hint' }, '模型上下文是空的。') : nodes.map((n, i) => {
+                const selected = lo >= 0 && hi >= 0 && i >= lo && i <= hi
+                const isEdge = n.seq === startSeq || n.seq === endSeq
+                return h('div', {
+                  key: 'dm-' + n.seq,
+                  role: 'button',
+                  tabIndex: n.locked ? undefined : 0,
+                  onClick: () => { if (!n.locked) pick(n.seq) },
+                  onKeyDown: (ev) => { if (!n.locked && (ev.key === 'Enter' || ev.key === ' ')) { ev.preventDefault(); pick(n.seq) } },
+                  style: {
+                    padding: '5px 6px', borderRadius: '5px', cursor: n.locked ? 'default' : 'pointer',
+                    opacity: n.locked ? 0.55 : 1,
+                    background: selected ? 'var(--dsw-alias-bg-layer-2)' : 'transparent',
+                    borderLeft: isEdge ? '3px solid var(--dsw-alias-brand-primary)' : '3px solid transparent',
+                  },
+                },
+                  h('div', { className: 'pmb-item-head' },
+                    h('span', { className: 'pmb-tag' }, n.label),
+                    h('span', { className: 'pmb-sub' }, '#' + String(n.seq)),
+                    isEdge ? h('span', { className: 'pmb-tag pmb-tag-warn' }, n.seq === startSeq ? '起点' : '终点') : null,
+                    n.locked ? h('span', { className: 'pmb-sub' }, '（系统提示，不可选）') : null),
+                  h('div', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', lineHeight: '1.5' } }, n.preview))
+              })),
+            (lo >= 0 && hi >= 0)
+              ? h('div', { className: 'pmb-hint' }, '已选：#' + nodes[lo].seq + ' → #' + nodes[hi].seq + '（' + String(hi - lo + 1) + ' 个节点）。再点任意一条就重新选。')
+              : h('div', { className: 'pmb-hint' }, startSeq !== null ? '已选起点 #' + startSeq + '，再点一条当结尾。' : '还没选。'),
+            h('div', { className: 'pmb-row' },
+              h('button', { className: 'pmb-btn', disabled: busy || lo < 0 || hi < 0, onClick: preview }, busy ? '处理中…' : '看实际会遮哪些'),
+              lo >= 0 ? h('button', { className: 'pmb-btn', onClick: () => { setStartSeq(null); setEndSeq(null); setPlan(null); setNotice('') } }, '取消选择') : null),
+            plan ? h('div', { className: 'pmb-card' },
+              h('div', { className: 'pmb-line-label' }, '确认后会遮 #' + plan.fromSeq + '–#' + plan.toSeq + '，共 ' + plan.shadowedCount + ' 个节点'),
+              plan.aligned ? h('div', { className: 'pmb-hint' }, '你选的边切在工具回合中间，会自动补齐整段工具调用（不补齐会让会话报错）。') : null,
+              h('div', { className: 'pmb-hint' }, '确认后不可恢复：模型以后收到的请求里，这一段只有一条占位。原文还在界面和日志里。'),
+              h('input', { className: 'pmb-input', placeholder: '为什么遮（可留空，只记在本机）', value: reason, onChange: (ev) => setReason(ev.target.value), style: { width: '100%' } }),
+              h('div', { className: 'pmb-row' },
+                h('button', { className: 'pmb-btn pmb-btn-danger', disabled: busy, onClick: apply }, busy ? '屏蔽中…' : '确认屏蔽这段'),
+                h('button', { className: 'pmb-btn', disabled: busy, onClick: () => setPlan(null) }, '先不遮'))) : null
+          ) : null,
+          notice ? h('div', { className: 'pmb-ok' }, notice) : null,
+          error ? h('div', { className: 'pmb-err' }, error) : null
+        ) : null
+      )
+    }
+
+    // ---------------------------------------------------------------
     // 页 3：会话记忆（v0.28）——脏片段本会话屏蔽/删除，防止污染上下文
     // ---------------------------------------------------------------
     function SessionMemoryPanel() {
@@ -1574,6 +1724,17 @@ window.__ModuleLoader__.load({
               : null)
         : null
 
+      const maskedSpans = (data && data.overview && Array.isArray(data.overview.maskedSpans)) ? data.overview.maskedSpans : []
+      const maskSec = data
+        ? sec('对话屏蔽',
+            h(DialogueMaskCard, { session: data.session, onMasked: () => load(data.session) }),
+            maskedSpans.length
+              ? h('div', { className: 'pmb-sub' },
+                  '已经遮过 ' + String(maskedSpans.length) + ' 段：' +
+                    maskedSpans.map((m) => '#' + String(m.seq) + ' 的占位（原 #' + String(m.fromSeq) + '–#' + String(m.toSeq) + '，' + String(m.shadowedCount) + ' 个节点' + (m.at ? '，' + fmtLocal(m.at) : '') + '）').join('；'))
+              : null)
+        : null
+
       const entriesSec = h('div', { className: 'pmb-sec' },
         h('div', { className: 'pmb-sec-h pmb-sec-h-row' },
           h('span', null, '片段' + (allEntries.length ? '（' + String(allEntries.length) + (total > allEntries.length ? ' / ' + String(total) : '') + '）' : '')),
@@ -1701,6 +1862,7 @@ window.__ModuleLoader__.load({
         notice ? h('div', { className: 'pmb-ok' }, notice) : null,
         sessionSec,
         blockSec,
+        maskSec,
         entriesSec,
       )
     }
