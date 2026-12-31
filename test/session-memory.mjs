@@ -15,6 +15,7 @@ fs.writeFileSync(path.join(TMP, "behavior", "core.md"), "【核心卡】这句�
 
 const mod = await import(new URL("../index.js", import.meta.url).href);
 const { createSessionMemory, buildInjectionText, sessionMemoryPaths } = mod;
+const { maskDialogueSpan } = await import(new URL("../lib/sessionmem.js", import.meta.url).href);
 const monthFile = path.join(TMP, "behavior", "diary", `${new Date().toISOString().slice(0, 7)}.jsonl`);
 
 let pass = 0;
@@ -124,6 +125,33 @@ try {
   const out3 = await tool.execute({ action: "unsuppress", session: "sess-e2e" });
   ok("工具能全部解除", String(out3).includes("已解除"), String(out3));
   ok("解除后屏蔽表清空", mem2.stateOf("sess-e2e").suppressed.length === 0);
+
+  // ---- 6.5 对话区间屏蔽：surface replace 只影响模型可见历史，原文不动 ----
+  let appendedArgs = null;
+  const maskFake = {
+    header: { id: "sess-mask" },
+    surface: { nodes: [10, 20, 30, 40, 50] },
+    append(...args) { appendedArgs = args; return { seq: 99 }; },
+  };
+  const spanRes = maskDialogueSpan(maskFake, { fromSeq: 20, toSeq: 40, maskId: "mid-test" });
+  ok("区间屏蔽走 surface replace", spanRes.ok && spanRes.shadowedCount === 3 && spanRes.seq === 99, JSON.stringify(spanRes));
+  ok("替换消息是 user/message + 占位", appendedArgs?.[0] === "user/message" && appendedArgs?.[1]?.content?.[0]?.text?.includes("对话已屏蔽") && appendedArgs?.[1]?.source?.kind === "puppet-dialogue-mask");
+  ok("sourceEventSeqs 覆盖被遮的每个节点", JSON.stringify(appendedArgs?.[2]?.sourceEventSeqs) === "[20,30,40]" && JSON.stringify(appendedArgs?.[2]?.surfaceOp) === '{"op":"replace","startSeq":20,"endSeq":40}', JSON.stringify(appendedArgs?.[2]));
+  ok("拒绝不存在的 seq", maskDialogueSpan(maskFake, { fromSeq: 21, toSeq: 40 }).ok === false);
+  ok("拒绝从系统提示词主节点开始", maskDialogueSpan(maskFake, { fromSeq: 10, toSeq: 20 }).ok === false);
+  ok("拒绝反向区间", maskDialogueSpan(maskFake, { fromSeq: 40, toSeq: 20 }).ok === false);
+  ok("maskIds 留痕且不影响原屏蔽表", mem.recordMask("s1", { maskId: "mid-test", seq: 99, fromSeq: 20, toSeq: 40, shadowedCount: 3 }).maskedSpans?.length === 1);
+  mem.suppress("s1", ["tmp-hash"]);
+  ok("再 suppress 不丢 maskedSpans", mem.stateOf("s1").maskedSpans?.length === 1);
+  mem.unsuppress("s1");
+  ok("unsuppress 只解注入屏蔽、不清 mask 留痕", mem.stateOf("s1").maskedSpans?.length === 1 && mem.stateOf("s1").suppressed.length === 0);
+  const maskTool = tools.find((t) => t.name === "memory_forget");
+  const liveFake = { header: { id: "sess-e2e" }, surface: { nodes: [1, 2, 3, 4, 5] }, append() { return { seq: 1001 }; } };
+  const toolMaskOut = String(await maskTool.execute({ action: "suppress-dialogue", fromSeq: 2, toSeq: 4, reason: "test" }, { agent: { session: liveFake } }));
+  ok("工具 action=suppress-dialogue 生效", toolMaskOut.includes("已屏蔽") && toolMaskOut.includes("3 个节点"), toolMaskOut.slice(0, 200));
+  ok("工具的 mask 留痕写进状态", mem2.stateOf("sess-e2e").maskedSpans?.some((x) => x.fromSeq === 2 && x.toSeq === 4 && x.seq === 1001), JSON.stringify(mem2.stateOf("sess-e2e").maskedSpans || []));
+  const toolMaskBad = String(await maskTool.execute({ action: "suppress-dialogue", fromSeq: 1, toSeq: 4 }, { agent: { session: liveFake } }));
+  ok("工具拒绝从系统主节点开始", toolMaskBad.includes("没屏蔽成"), toolMaskBad.slice(0, 120));
 
   // ---- 7. 红线 ----
   ok("红线：屏蔽表在 state/", fs.existsSync(sessionMemoryPaths(TMP).file));

@@ -118,7 +118,7 @@ import { judgePromiseDue } from "./lib/promise-due.js";
 import { scanTurn as scanAgreements, summarize as summarizeAgreements, collectKnown as collectKnownAgreements, collectRejected as collectRejectedAgreements, collectNonWork as collectNonWorkTurns, renderInbox, classifyTurn, promote as promoteAgreement, absurdHint, dangerHint, hasAgreementCue } from "./lib/agreement-watch.js";
 import { judgeInbox as judgeAgreementInbox } from "./lib/agreement-judge.js";
 import { readKnowledge, addKnowledge } from "./lib/knowledge.js";
-import { createSessionMemory, isSpecialKey, normalizeSessionId, sessionMemoryPaths } from "./lib/sessionmem.js";
+import { createSessionMemory, isSpecialKey, maskDialogueSpan, normalizeSessionId, sessionMemoryPaths } from "./lib/sessionmem.js";
 import { createLearn, coreLock, checkAbsurd } from "./lib/learn.js";
 import { createConflictChecker, conflictDefaults } from "./lib/conflict.js";
 import { createLorebook, loreDefaults } from "./lib/lorebook.js";
@@ -15806,16 +15806,18 @@ function apply(ctx) {
     register({
       name: "memory_forget",
       description:
-        "【手动】管理当前会话记忆片段（turn 日记/自动摘要）：list（默认）片段与屏蔽表 / suppress 屏蔽（hashes 或 core/state/social/persona）/ unsuppress 解除（省略=全部）/ delete 真删一条并归档 behavior/archive（可找回；笔记也可真删）/ overview 状态 / memo-clear 清空便签 / void、unvoid 标废/恢复。屏蔽只影响注入；delete 破坏性：先说明删哪条、为什么并确认后再动。",
+        "【手动】管理当前会话记忆片段（turn 日记/自动摘要）：list（默认）片段与屏蔽表 / suppress 屏蔽记忆注入（hashes 或 core/state/social/persona）/ suppress-dialogue 把当前模型可见历史 fromSeq–toSeq 整段换成占位（原文仍在日志/界面，模型看不见；不可用 unsuppress 还原）/ unsuppress 解除注入屏蔽（省略=全部）/ delete 真删一条并归档 behavior/archive（可找回；笔记也可真删）/ overview 状态 / memo-clear 清空便签 / void、unvoid 标废/恢复。屏蔽只影响注入；delete 破坏性：先说明删哪条、为什么并确认后再动。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["list", "suppress", "unsuppress", "delete", "overview", "memo-clear", "void", "unvoid"], description: "要做什么，默认 list" },
+          action: { type: "string", enum: ["list", "suppress", "suppress-dialogue", "unsuppress", "delete", "overview", "memo-clear", "void", "unvoid"], description: "要做什么，默认 list" },
+          fromSeq: { type: "integer", description: "suppress-dialogue：当前 surface 的起始 seq（含）" },
+          toSeq: { type: "integer", description: "suppress-dialogue：当前 surface 的结束 seq（含）" },
           session: { type: "string", description: "会话 id，默认当前会话" },
           hashes: { type: "array", items: { type: "string" }, description: "suppress/unsuppress：hash 或 core/state/social/persona" },
           hash: { type: "string", description: "delete：本会话条目 hash（含笔记，进 archive）；void/unvoid：条目 hash（前缀即可）" },
           keyword: { type: "string", description: "void：无 hash 时按关键词定位" },
-          reason: { type: "string", description: "void：作废理由（必填，写入条目可回查）" },
+          reason: { type: "string", description: "void：作废理由（必填，写入条目可回查）；suppress-dialogue：为什么（只记本地，不进占位）" },
           by: { type: "string", description: "void：被哪条新记忆取代（新条 hash 前 8 位）" },
         },
       },
@@ -15830,6 +15832,22 @@ function apply(ctx) {
           const mem = sessionMemory();
           const action = String(args?.action || "list");
           if (action === "memo-clear") return clearMemos();
+          if (action === "suppress-dialogue") {
+            const live = exec?.agent?.session;
+            if (!live) return "suppress-dialogue 只支持当前这个会话（要有 live session 句柄）；不能按 session 参数去改旧会话。";
+            const liveId = normalizeSessionId(live?.header?.id || "");
+            if (liveId && liveId !== sid) return "suppress-dialogue 只支持当前这个会话，不能改别的会话。";
+            const r = maskDialogueSpan(live, { fromSeq: args?.fromSeq, toSeq: args?.toSeq });
+            if (!r.ok) return "没屏蔽成：" + r.error;
+            try {
+              mem.recordMask(sid, {
+                maskId: r.maskId, seq: r.seq, fromSeq: Number(args.fromSeq), toSeq: Number(args.toSeq),
+                shadowedCount: r.shadowedCount, reason: String(args?.reason || "").slice(0, 300),
+              });
+            } catch (err) { diag("记对话屏蔽留痕失败：" + (err?.message || err)); }
+            diag("对话屏蔽：" + sid + " " + args.fromSeq + "–" + args.toSeq + " → 占位 #" + r.seq + "（" + r.shadowedCount + " 个节点）");
+            return "已屏蔽当前模型可见历史 " + args.fromSeq + "–" + args.toSeq + "（" + r.shadowedCount + " 个节点）→ 占位事件 #" + r.seq + "。\n之后的模型请求不再包含这段；原文仍在会话日志和界面上。unsuppress 解不了这一个。";
+          }
           if (action === "overview") {
             const o = mem.overview(sid);
             const disabled = !isEnabledForSession(loadConfig(), sid);
@@ -15837,6 +15855,7 @@ function apply(ctx) {
               `会话 ${sid}`,
               `注入：${disabled ? "已暂停（本会话不注入）" : "正常"}`,
               `屏蔽：${o.suppressed.length ? o.suppressed.join("、") : "无"}`,
+              ...(o.maskedSpans?.length ? [`对话屏蔽：${o.maskedSpans.length} 段（模型看不到，原文仍在）`] : []),
               `本会话条目：${o.entryCount} 条（turn 日记 + 自动摘要）`,
             ].join("\n");
           }
@@ -15848,6 +15867,7 @@ function apply(ctx) {
               `会话 ${sid}：本会话片段 ${entries.length} 条`,
               ...(lines.length ? lines : ["（这个会话还没有写进日记的片段）"]),
               `屏蔽表：${o.suppressed.length ? o.suppressed.join("、") : "空"}`,
+              ...(o.maskedSpans?.length ? [`对话屏蔽：${o.maskedSpans.map((x) => `#${x.seq}（${x.fromSeq}–${x.toSeq}，${x.shadowedCount} 节点）`).join("、")}`] : []),
               "要删：memory_forget action=delete hash=…；只想不进上下文：action=suppress hashes=[…]",
             ].join("\n");
           }
