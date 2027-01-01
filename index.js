@@ -108,7 +108,7 @@ import { appendCandidates } from "./lib/session-pool.js";
 import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
 import { renderUserBackgroundBlock, userBgPathOf } from "./lib/userbg.js";
-import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText, appendUserProfileLine } from "./lib/user-profile.js";
+import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText, appendUserProfileLine, mergeUserProfileSet } from "./lib/user-profile.js";
 import { reviewDueInfoOf } from "./lib/review-date.js";
 import { judgePending as judgePoolPending } from "./lib/session-pool-judge.js";
 import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./lib/weather.js";
@@ -2517,7 +2517,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     if (rec.daySearch !== false && relationCueMatches(String(userText || "")).length === 0) {
       // v1.9：命不中就放宽——三轮，还没命中就放弃（人会记错日子，但不会错到没边）
       for (let level = 1; level <= 3; level += 1) {
-        const ds = parseDaySpans(String(userText || ""), nowMs, level, { earlyMidnight: isFestivalMidnightDay(nowMs) });
+        const ds = parseDaySpans(String(userText || ""), nowMs, level, { earlyMidnight: isFestivalMidnightDay(nowMs, loadConfig()) });
         if (!ds.spans.length) break;
         const before = dayStats.n;
         dayBlock = buildDayBlock({
@@ -3257,9 +3257,10 @@ function todayFestivalLine(cfg, nowMs = Date.now()) {
   return uniq.length ? '今日：' + uniq.join(' / ') : '';
 }
 // 2027-01-01 丹阳：重要节日（跨年等）零点起算新一天。用幕表认得的节日（不含节气）判定。
-function isFestivalMidnightDay(nowMs = Date.now()) {
+// 2027-01-01 审后：传 cfg 进来——inject.festivals=false 时节日已关，就没有「重要节日零点换日」这回事。
+export function isFestivalMidnightDay(nowMs = Date.now(), cfg = null) {
   try {
-    const line = todayFestivalLine({}, nowMs);
+    const line = todayFestivalLine(cfg || {}, nowMs);
     if (!line) return false;
     const names = line.replace(/^今日：/, '').split(' / ').filter(Boolean);
     return names.some((n) => !FESTIVAL_TERMS.includes(n));
@@ -3412,7 +3413,7 @@ async function buildWeatherInjection(cfg, { nowMs = Date.now(), fetchImpl = fetc
   const w = { ...WEATHER_DEFAULTS, ...((cfg && cfg.weather) || {}) };
   if (w.enabled !== true) return "";
   if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
-  const today = dayKey(effectiveDayStart(nowMs, { earlyMidnight: isFestivalMidnightDay(nowMs) })); // 沿用木偶记忆的日界：凌晨 5 点前仍算前一天；重要节日 0 点起算新一天
+  const today = dayKey(effectiveDayStart(nowMs, { earlyMidnight: isFestivalMidnightDay(nowMs, cfg) })); // 沿用木偶记忆的日界：凌晨 5 点前仍算前一天；重要节日 0 点起算新一天
   const seenPath = path.join(PATHS.stateDir, "weather-seen.json");
   try {
     const seen = readJson(seenPath, null);
@@ -3447,13 +3448,16 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
   if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
   if (!isGoodnightText(text) || !isGoodnightTime(nowMs)) return "";
   const d = new Date(nowMs);
-  const festivalMidnight = isFestivalMidnightDay(nowMs);
+  const festivalMidnight = isFestivalMidnightDay(nowMs, cfg);
   const today = dayKey(effectiveDayStart(nowMs, { earlyMidnight: festivalMidnight })); // 5 点前仍算前一天，也用作这一夜的 key；重要节日 0 点起算新一天
   const afterMidnight = d.getHours() < 5;
+  // 2027-01-01 审后：节日 00:30 的晚安算「早段」；它占的是新一天的 key，不能顺带把当天 23:00 那一次
+  // 也吃掉（否则 1 月 2 日的天气就没人报了）。早段和晚间各自只报一次。
+  const earlyPhase = afterMidnight && festivalMidnight;
   const seenPath = path.join(PATHS.stateDir, "weather-goodnight-seen.json");
   try {
     const seen = readJson(seenPath, null);
-    if (seen && String(seen.date || "") === today) return "";
+    if (seen && String(seen.date || "") === today && Boolean(seen.early) === earlyPhase) return "";
   } catch {}
   let result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: "" };
   try { result = await buildWeatherLine(w, { fetchImpl }); } catch (err) { result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: String((err && err.message) || err) }; }
@@ -3464,7 +3468,7 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
     diag("晚安天气跳过：" + (result.error || "没有对应的天气预报"));
     return "";
   }
-  deferSideEffect(() => safe("晚安天气标记", () => writeJson(seenPath, { date: today, at: nowISO() })));
+  deferSideEffect(() => safe("晚安天气标记", () => writeJson(seenPath, { date: today, at: nowISO(), early: earlyPhase })));
   deferSideEffect(() => {
     try {
       const morningPath = path.join(PATHS.stateDir, "weather-seen.json");
@@ -3732,7 +3736,7 @@ function buildRelationCueWithCooldown(userText, cfg = null, nowMs = Date.now()) 
 
 // 2026-12-19：每天第一轮「改卡」提醒（北京 5 点换日）。不建计划任务、不新增工具。
 export function dailyReviewDates(nowMs = Date.now()) {
-  const start = effectiveDayStart(nowMs, { earlyMidnight: isFestivalMidnightDay(nowMs) });
+  const start = effectiveDayStart(nowMs, { earlyMidnight: isFestivalMidnightDay(nowMs, loadConfig()) });
   return { today: dayKey(start), yesterday: dayKey(start - 86400000) };
 }
 export function buildDailyReviewCue(nowMs = Date.now()) {
@@ -15121,7 +15125,7 @@ function apply(ctx) {
     register({
       name: "memory_core",
       description:
-        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）；另有用户画像 profile（≤600 字，带 user.jsonl #hash 出处；写时校验每行出处/hash/状态）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；「[主人]」开头行需 ownerRelease=true 才可改。",
+        "【手动改卡·自动注入】三张卡：core 不变事实（600 字）/ rules 红线约定（800 字）/ state 当前主线（400 字，不放待办）；另有用户画像 profile（≤600 字，带 user.jsonl #hash 出处；写时校验每行出处/hash/状态）。自动注入：首轮 + 每 100 轮 + 压缩后的首轮各全量一次，改卡下轮补一次；别反复重写。get（默认）/ set 覆盖 / append 追加一行 / clear 清空（先归档）/ reset 只归零本会话注入相位、不动文件（text 带仅本会话临时约束）；正文超 2 倍预算拒写；profile 的 set 只写展示段（不带任何段落标记）时会自动保留原全量信息段；「[主人]」开头行需 ownerRelease=true 才可改。",
       parameters: {
         type: "object",
         properties: {
@@ -15170,7 +15174,7 @@ function apply(ctx) {
             core: { file: PATHS.core, budget: opt.budget, label: "核心记忆（behavior/core.md）", empty: "核心记忆是空的（budget %B 字）。用 action=set 写第一条：称呼约定 / 用户 / 能力。" },
             rules: { file: PATHS.coreRules, budget: opt.rules.budget, label: "行为规则（behavior/core-rules.md）", empty: "行为规则是空的（budget %B 字）。用 action=set target=rules 写：说话方式 / 红线 / 约定。" },
             state: { file: PATHS.coreState, budget: opt.state.budget, label: `核心状态（${path.relative(MEM_DIR, PATHS.coreState).replace(/\\/g, "/")}）`, empty: "核心状态是空的（budget %B 字）。用 action=set target=state 写「当前主线 / 正在做什么」这类会变的事。" },
-            profile: { file: userProfilePathOf(MEM_DIR), budget: uopt.maxChars, label: "用户画像（behavior/user-profile.md）", empty: "用户画像为空（≤600 字）。写：每行一个槽位，行尾挂〔出处：#hash…；状态：confirmed；verifiedAt：日期〕；格式见 docs/用户画像.md。" },
+            profile: { file: userProfilePathOf(MEM_DIR), budget: uopt.maxChars, label: "用户画像（behavior/user-profile.md）", empty: "用户画像为空（≤600 字）。写：每行一个槽位，行尾挂〔出处：#hash…；状态：confirmed；verifiedAt：日期〕；set 只写展示段时原全量信息段会自动保留。格式见 docs/用户画像.md。" },
           }[target];
           const file = targetSpec.file;
           const budget = targetSpec.budget;
@@ -15213,6 +15217,7 @@ function apply(ctx) {
             }
             const appendBody = args?.owner ? coreLock.markOwnerLine(body) : body;
             const next = target === "profile" ? appendUserProfileLine(cur, appendBody) : (cur.trim() ? `${cur.trim()}\n${appendBody}` : appendBody);
+            if (target === "profile" && next === null) return "拒绝追加用户画像：段落标记不完整（缺 <!-- /展示段 --> 或没有展示段），这一行落不进展示段，没写。先用 memory_core get target=profile 看文件、补齐标记再 append。";
             const shownNext = target === "profile" ? userProfileVisibleText(next).length : stripCardSources(next).length;   // 出处不计预算（2026-12-09）；画像只算展示段
             if (shownNext > hardLimit) return `太长：追加后正文 ${shownNext} 字，硬上限 ${hardLimit}（预算 ${budget}）。先精简或 action=set 重写。`;
             // 2026-12-09（小狐狸 A2）：出处不占注入预算，但仍占文件——单独给个上限，防止几万字出处塞进来
@@ -15233,16 +15238,22 @@ function apply(ctx) {
           if (!setGate.ok) {
             return "拒绝写入：新文本里有" + setGate.reason + "要真写，带 force=true 重来。";
           }
+          // 2027-01-01 审后：profile 的 set 只写展示段时，自动把原全量信息段接回来，别整段抹掉。
+          let finalBody = body;
+          let keptFullChars = 0;
           if (target === "profile") {
-            const pv = validateUserProfileSources(MEM_DIR, body);
+            const merged = mergeUserProfileSet(cur, body);
+            finalBody = merged.text;
+            keptFullChars = merged.keptFullChars;
+            const pv = validateUserProfileSources(MEM_DIR, finalBody);
             if (!pv.ok) return `拒绝写入用户画像：${userProfileValidationSummary(pv)}。每行正文都要挂〔出处：#hash…；状态：confirmed|heard|candidate；verifiedAt：YYYY-MM-DD〕；先用 memory_write(layer="user") 留原文。`;
           }
-          const lock = coreLock.checkOwnerLock(cur, body);
+          const lock = coreLock.checkOwnerLock(cur, finalBody);
           if (!lock.ok && !args?.ownerRelease) {
             return `拒绝覆盖：以下主人锁行在新文本里不见了或被改了（共 ${lock.missing.length} 行）。\n${lock.missing.map((l) => "  - " + l).join("\n")}\n要么把它们原样留着，要么带 ownerRelease=true 重试（用户明确同意后才可）。`;
           }
-          fs.writeFileSync(file, `${body}\n`, "utf8");
-          return `已写入${label}：${shownBody}/${budget} 字${shownBody > budget ? "（超预算，注入时会截断）" : ""}`;
+          fs.writeFileSync(file, `${finalBody}\n`, "utf8");
+          return `已写入${label}：${shownBody}/${budget} 字${shownBody > budget ? "（超预算，注入时会截断）" : ""}${keptFullChars ? `；原全量信息段 ${keptFullChars} 字已保留（不注入）` : ""}`;
         } catch (err) {
           return `核心记忆操作失败：${err?.message || err}`;
         }

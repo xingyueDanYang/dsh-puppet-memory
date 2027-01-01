@@ -1,5 +1,7 @@
 # 版本历史
 
+- **审后修复（2027-01-01，未发布，按小狐狸审查）**：① `memory_core set target=profile` 只写展示段（新文本不带段落标记）时，自动保留原全量信息段，不再整段覆盖丢内容；② 段落标记残缺时 `append` 拒写（不把新行落到所有段落之外）；③ `inject.festivals=false` 时不再按重要节日零点换日；④ 节日 00:30 晚安已占用当天 key 后，当天 23:00 仍能报次日天气（早段与晚间各记一次）；⑤ 清掉手册里取词器残留，删掉漏删的 `tools/words-dict.json`。
+
 - **删除取词器 / 提词器（2027-01-01，未发布）**：丹阳让删。删掉 pre-step 的取词/模型判断/事件与待判管线、面板「取词器 / 提词器」卡与开关、`cueprompt` / `save-cueprompt` 接口、`memory_guide` 的 `cue-*` 动作、`config.cueprompt` 默认值，以及 `lib/cueprompt.js`、`lib/words.js`、`words-dict.json` 与配套 tools、6 个测试文件。通用的 `stripInjected` 拆到 `lib/strip-injected.js`（召回/关系抽取还在用），新增 `test/strip-injected.mjs` 5 项。历史数据文件（`deep/important.jsonl` 10 条、`deep/recall-events/`、`deep/misrecall.jsonl`、`state/cue-*.json`）没删、只是不再被读；`config.cueprompt` 键已清。删除后全量 168/168 个测试文件通过、preflight 24/24（4 项按计划跳过）。**要重启才生效**。
 
 - **重要节日零点起算新一天（2027-01-01，未发布）**：丹阳按跨年的情况指出——5 点日界对重要节日不合适。幕表「今日」认得的节日（元旦、跨年、春节、元宵、端午、中秋、重阳、除夕、自定义「节日·」，不含 24 节气）当天，`effectiveDayStart(…, {earlyMidnight:true})` 从 00:00 起算新一天；`parseDaySpans` / `dailyReviewDates` / 今日天气 / 晚安天气 都传这个标志。跨年 00:30 的晚安天气用当天预报并叫「今天」不再叫「明天」；`todayFestivalLine` 补认公历「元旦」「跨年」。平常日子仍按 5 点日界。另加 `tomorrowFestivalLine`：重要节日（不含 24 节气）提前一天在开幕表里说「明日：…」。测试：festival、daily-review-0719（8 项）、weather-night（22 项）。**要重启才生效**。

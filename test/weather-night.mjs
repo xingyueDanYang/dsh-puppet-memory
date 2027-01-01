@@ -66,6 +66,15 @@ const nyd = mod.dailyReviewDates(newYearMidnight);
 ok("跨年 00:30 起已算 1 月 1 日（不再按 5 点日界）", nyd.today === "2027-01-01" && nyd.yesterday === "2026-12-31", JSON.stringify(nyd));
 const nyLine = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: newYearMidnight, fetchImpl: mock });
 ok("元旦 00:30 的晚安天气叫「今天」不叫「明天」", nyLine.includes("今天阴") && !nyLine.includes("明天"), nyLine);
+mod.commitPendingSideEffects();
+const nyEarlyAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: new Date("2027-01-01T00:40:00+08:00").getTime(), fetchImpl: mock });
+ok("元旦凌晨同一早段不重复报", nyEarlyAgain === "", nyEarlyAgain);
+// 2027-01-01 审后：早段占用当天 key 后，当天 23:00 仍要能报次日天气。
+const nyEvening = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: new Date("2027-01-01T23:00:00+08:00").getTime(), fetchImpl: mock });
+ok("元旦 00:30 说过晚安后，当天 23:00 仍能报次日天气", nyEvening.includes("明天毛毛雨") && nyEvening.includes("2.9~8.5°C"), nyEvening);
+mod.commitPendingSideEffects();
+const nyEveningAgain = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: new Date("2027-01-01T23:05:00+08:00").getTime(), fetchImpl: mock });
+ok("元旦 23:00 的晚安同一晚只说一次", nyEveningAgain === "", nyEveningAgain);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 console.log(fails.length ? "✗ weather-night：" + fails.join("；") : "✓ weather-night：" + pass + " 项全部通过");
 if (fails.length) process.exit(1);

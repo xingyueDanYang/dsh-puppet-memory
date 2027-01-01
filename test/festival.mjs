@@ -28,6 +28,10 @@ try {
   ok("普通日子的明天不出现", tomorrowFestivalLine({}, at("2026-11-10")) === "", tomorrowFestivalLine({}, at("2026-11-10")));
   ok("节气不当作重要节日提前说", tomorrowFestivalLine({}, at("2026-10-22")) === "", tomorrowFestivalLine({}, at("2026-10-22")));
   ok("关掉后为空", tomorrowFestivalLine({ inject: { festivals: false } }, at("2026-09-24")) === "");
+  // 2027-01-01 审后：节日开关关了，就不该再按重要节日零点换日。
+  const midnightJan1 = new Date("2027-01-01T00:30:00+08:00").getTime();
+  ok("元旦 00:30 默认算重要节日零点换日", typeof mod.isFestivalMidnightDay === "function" && mod.isFestivalMidnightDay(midnightJan1) === true);
+  ok("inject.festivals=false 时不再零点换日", mod.isFestivalMidnightDay(midnightJan1, { inject: { festivals: false } }) === false);
 } catch (e) { fail += 1; console.log("  ✗ 异常：" + (e && e.message)); }
 console.log(fail ? `失败 ${fail} 项` : "全通过");
 if (fail) process.exitCode = 1;

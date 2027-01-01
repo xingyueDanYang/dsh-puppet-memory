@@ -113,6 +113,18 @@ const secAppended = u.appendUserProfileLine(secProfile, "- 新槽位：测试。
 ok("两段式：append 插在 /展示段 之前，不落到全量段后面", secAppended.indexOf("新槽位") < secAppended.indexOf("<!-- /展示段 -->"));
 const secChanged = secProfile.replace("旧事：小时候住村里。", "旧事：改过的长尾。");
 ok("两段式：只看展示段，改全量段不算画像变化", u.userProfileVisibleText(secChanged) === u.userProfileVisibleText(secProfile));
+// 2027-01-01 审后（小狐狸）：set 只写展示段不得抹掉全量信息段；残缺标记 append 不能静默丢行。
+const mergedSec = u.mergeUserProfileSet(secProfile, "- 新展示：丹阳，男，1997 年生。〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕");
+ok("审后：set 只写展示段会原样保留全量信息段", mergedSec.keptFullChars > 20 && mergedSec.text.includes("旧事：小时候住村里。") && mergedSec.text.includes("<!-- /全量信息段 -->") && u.splitUserProfileSections(mergedSec.text).display.includes("新展示：") && !u.splitUserProfileSections(mergedSec.text).display.includes("旧事："), mergedSec.text.slice(0, 200));
+ok("审后：set 带了全量段标记就按全文覆盖", u.mergeUserProfileSet(secProfile, secChanged).keptFullChars === 0 && u.mergeUserProfileSet(secProfile, secChanged).text === secChanged.trim());
+const onlyDisplayMarks = "<!-- 展示段 -->\n- 新展示：丹阳，男。 〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕\n<!-- /展示段 -->";
+const onlyDisplayMerged = u.mergeUserProfileSet(secProfile, onlyDisplayMarks);
+ok("审后：只带展示段标记也保留全量信息段", onlyDisplayMerged.keptFullChars > 20 && u.splitUserProfileSections(onlyDisplayMerged.text).full.includes("旧事：小时候住村里。") && u.splitUserProfileSections(onlyDisplayMerged.text).display.includes("新展示："));
+const fullOnlySec = ["<!-- 全量信息段 -->", "- 旧事：小时候住村里。〔出处：#bbbbbbbb；状态：confirmed；verifiedAt：2026-12-20〕", "<!-- /全量信息段 -->"].join("\n");
+ok("审后：只有全量段时 append 拒写（返回 null，不悄悄丢行）", u.appendUserProfileLine(fullOnlySec, "- 新槽位：测试。〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕") === null);
+const openSec = ["<!-- 展示段 -->", "- 称呼与身份：丹阳，男。〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕", "<!-- 全量信息段 -->", "- 旧事：小时候住村里。〔出处：#bbbbbbbb；状态：confirmed；verifiedAt：2026-12-20〕", "<!-- /全量信息段 -->"].join("\n");
+const openAppended = u.appendUserProfileLine(openSec, "- 新槽位：测试。〔出处：#aaaaaaaa；状态：confirmed；verifiedAt：2026-12-20〕");
+ok("审后：缺 /展示段 时 append 仍写进展示段（插在全量段前）", typeof openAppended === "string" && u.splitUserProfileSections(openAppended).display.includes("新槽位：测试。") && u.splitUserProfileSections(openAppended).full.includes("旧事：小时候住村里。"), openAppended);
 
 const rb = u.renderUserProfileBlock(TMP, { maxChars: 600 });
 ok("render 带【用户画像】标题且无出处", rb.startsWith("【用户画像】") && rb.includes("丹阳") && !rb.includes("#aaaaaaaa"));
