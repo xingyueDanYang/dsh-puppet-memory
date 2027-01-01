@@ -21,6 +21,13 @@ try {
   const now2 = new Date("2026-12-20T18:00:00+08:00").getTime();
   fs.appendFileSync(path.join(TMP, "behavior", "self.jsonl"), JSON.stringify({ id: "e1", kind: "experience", text: "2026-12-19 昨日大概：昨天做了事", importance: 3, created: "", updated: "", source: "" }) + "\n", "utf8");
   ok("旧的 experience 不再挡今天的习惯提示", mod.buildDailyReviewCue(now2).includes("【记忆·每日习惯】"), String(mod.buildDailyReviewCue(now2)).slice(0, 120));
+  // 2027-01-01 丹阳：重要节日（跨年等）0 点起算新一天；平常日子仍是 5 点日界。
+  const ny = mod.dailyReviewDates(new Date("2027-01-01T00:30:00+08:00").getTime());
+  ok("元旦 00:30 起算 2027-01-01，昨天=2026-12-31", ny.today === "2027-01-01" && ny.yesterday === "2026-12-31", JSON.stringify(ny));
+  const nye = mod.dailyReviewDates(new Date("2026-12-31T00:30:00+08:00").getTime());
+  ok("跨年 00:30 起算 12-31", nye.today === "2026-12-31" && nye.yesterday === "2026-12-30", JSON.stringify(nye));
+  const cny = mod.dailyReviewDates(new Date("2026-02-17T00:30:00+08:00").getTime());
+  ok("春节 00:30 起算 2026-02-17", cny.today === "2026-02-17" && cny.yesterday === "2026-02-16", JSON.stringify(cny));
 } catch (err) { fails.push("异常：" + (err?.stack || err)); }
 if (fails.length) { console.log(`✗ daily-review-0719: ${pass} 通过，${fails.length} 失败`); for (const f of fails) console.log("  - " + f); process.exit(1); }
 console.log(`✓ daily-review-0719: ${pass} 项全部通过`);

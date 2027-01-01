@@ -1,5 +1,7 @@
 # 版本历史
 
+- **重要节日零点起算新一天（2027-01-01，未发布）**：丹阳按跨年的情况指出——5 点日界对重要节日不合适。幕表「今日」认得的节日（元旦、跨年、春节、元宵、端午、中秋、重阳、除夕、自定义「节日·」，不含 24 节气）当天，`effectiveDayStart(…, {earlyMidnight:true})` 从 00:00 起算新一天；`parseDaySpans` / `dailyReviewDates` / 今日天气 / 晚安天气 都传这个标志。跨年 00:30 的晚安天气用当天预报并叫「今天」不再叫「明天」；`todayFestivalLine` 补认公历「元旦」「跨年」。平常日子仍按 5 点日界。测试：festival、daily-review-0719（8 项）、weather-night（22 项）。**要重启才生效**。
+
 - **用户画像恢复两段式（2027-01-01，未发布）**：`behavior/user-profile.md` 支持 `<!-- 展示段 -->…<!-- /展示段 -->` 与 `<!-- 全量信息段 -->…<!-- /全量信息段 -->`（旧名「全文段」也认）。展示段照旧注入、≤600 字；全量信息段不注入、不占预算、改它不触发重注入，按需 read。没标记的旧文件整篇当展示段。`memory_core get target=profile` 另报全量段字数，`append` 插在展示段前；`set` 的预算与文件大小上限分开算（展示段仍 600、文件 40000）。`test/user-profile.mjs` 51 项通过。**要重启才生效**。
 
 - **对话区间屏蔽（2026-12-31，未发布）**：丹阳「得扩展屏蔽功能的范围了，得把一段对话屏蔽了」。`memory_forget` 新增 `action=suppress-dialogue fromSeq/toSeq`：用 DSH 的 surface replace 把当前模型可见历史里 [fromSeq,toSeq] 整段换成中性占位（`source.kind=puppet-dialogue-mask`），原文 append 事件仍在日志/界面上。只支援当前 live 会话、不能从 surface #0 系统节点开始；`maskedSpans` 记 `state/session-memory.json`，`suppress/unsuppress` 不再覆盖它。`test/session-memory.mjs` 40 项通过。**要重启才生效**。

@@ -2521,7 +2521,7 @@ function buildRecallInjection(cfg, userText, { nowMs = Date.now(), collect } = {
     if (rec.daySearch !== false && relationCueMatches(String(userText || "")).length === 0) {
       // v1.9：命不中就放宽——三轮，还没命中就放弃（人会记错日子，但不会错到没边）
       for (let level = 1; level <= 3; level += 1) {
-        const ds = parseDaySpans(String(userText || ""), nowMs, level);
+        const ds = parseDaySpans(String(userText || ""), nowMs, level, { earlyMidnight: isFestivalMidnightDay(nowMs) });
         if (!ds.spans.length) break;
         const before = dayStats.n;
         dayBlock = buildDayBlock({
@@ -3228,6 +3228,10 @@ function todayFestivalLine(cfg, nowMs = Date.now()) {
   const d = new Date(nowMs);
   const ymd = d.getFullYear() + '-' + pad(d.getMonth() + 1) + '-' + pad(d.getDate());
   const names = [];
+  // 2027-01-01 丹阳：元旦、跨年也算节日（之前漏了公历这俩）。
+  const SOLAR_FEST = { '1-1': '元旦', '12-31': '跨年' };
+  const sf = SOLAR_FEST[(d.getMonth() + 1) + '-' + d.getDate()];
+  if (sf) names.push(sf);
   const lt = lunarOf(d);
   const LUNAR_FEST = { '1-1': '春节', '1-15': '元宵', '5-5': '端午', '8-15': '中秋', '9-9': '重阳' };
   if (lt && !lt.leap) {
@@ -3255,6 +3259,15 @@ function todayFestivalLine(cfg, nowMs = Date.now()) {
   } catch { /* 自定义节日读失败不影响内置 */ }
   const uniq = names.filter((x, i) => x && names.indexOf(x) === i);
   return uniq.length ? '今日：' + uniq.join(' / ') : '';
+}
+// 2027-01-01 丹阳：重要节日（跨年等）零点起算新一天。用幕表认得的节日（不含节气）判定。
+function isFestivalMidnightDay(nowMs = Date.now()) {
+  try {
+    const line = todayFestivalLine({}, nowMs);
+    if (!line) return false;
+    const names = line.replace(/^今日：/, '').split(' / ').filter(Boolean);
+    return names.some((n) => !FESTIVAL_TERMS.includes(n));
+  } catch { return false; }
 }
 function festivalView() {
   const cfg = loadConfig();
@@ -3392,7 +3405,7 @@ async function buildWeatherInjection(cfg, { nowMs = Date.now(), fetchImpl = fetc
   const w = { ...WEATHER_DEFAULTS, ...((cfg && cfg.weather) || {}) };
   if (w.enabled !== true) return "";
   if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
-  const today = dayKey(effectiveDayStart(nowMs)); // 沿用木偶记忆的日界：凌晨 5 点前仍算前一天
+  const today = dayKey(effectiveDayStart(nowMs, { earlyMidnight: isFestivalMidnightDay(nowMs) })); // 沿用木偶记忆的日界：凌晨 5 点前仍算前一天；重要节日 0 点起算新一天
   const seenPath = path.join(PATHS.stateDir, "weather-seen.json");
   try {
     const seen = readJson(seenPath, null);
@@ -3427,7 +3440,8 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
   if (cfg && cfg.opening && cfg.opening.enabled === false) return "";
   if (!isGoodnightText(text) || !isGoodnightTime(nowMs)) return "";
   const d = new Date(nowMs);
-  const today = dayKey(effectiveDayStart(nowMs)); // 5 点前仍算前一天，也用作这一夜的 key
+  const festivalMidnight = isFestivalMidnightDay(nowMs);
+  const today = dayKey(effectiveDayStart(nowMs, { earlyMidnight: festivalMidnight })); // 5 点前仍算前一天，也用作这一夜的 key；重要节日 0 点起算新一天
   const afterMidnight = d.getHours() < 5;
   const seenPath = path.join(PATHS.stateDir, "weather-goodnight-seen.json");
   try {
@@ -3436,7 +3450,9 @@ async function buildGoodnightWeatherInjection(cfg, { text = "", nowMs = Date.now
   } catch {}
   let result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: "" };
   try { result = await buildWeatherLine(w, { fetchImpl }); } catch (err) { result = { ok: false, line: "", tomorrowLine: "", afterMidnightLine: "", source: "", error: String((err && err.message) || err) }; }
-  const line = result.ok ? String((afterMidnight ? result.afterMidnightLine : result.tomorrowLine) || "") : "";
+  let line = result.ok ? String((afterMidnight ? result.afterMidnightLine : result.tomorrowLine) || "") : "";
+  // 跨年等重要节日：0 点后已经是「今天」，不把当天的预报叫「明天」。
+  if (line && afterMidnight && festivalMidnight) line = line.replace("：明天", "：今天");
   if (!line) {
     diag("晚安天气跳过：" + (result.error || "没有对应的天气预报"));
     return "";
@@ -3709,7 +3725,7 @@ function buildRelationCueWithCooldown(userText, cfg = null, nowMs = Date.now()) 
 
 // 2026-12-19：每天第一轮「改卡」提醒（北京 5 点换日）。不建计划任务、不新增工具。
 export function dailyReviewDates(nowMs = Date.now()) {
-  const start = effectiveDayStart(nowMs);
+  const start = effectiveDayStart(nowMs, { earlyMidnight: isFestivalMidnightDay(nowMs) });
   return { today: dayKey(start), yesterday: dayKey(start - 86400000) };
 }
 export function buildDailyReviewCue(nowMs = Date.now()) {

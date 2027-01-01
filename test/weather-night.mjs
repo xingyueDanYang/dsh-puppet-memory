@@ -58,6 +58,14 @@ const freshLine = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安"
 ok("00:30 的晚安按 5 点日界取明天（当天白天），不取错后天", freshLine.includes("明天阴") && freshLine.includes("3.9~6.3°C") && !freshLine.includes("今天"), freshLine);
 mod.commitPendingSideEffects();
 ok("凌晨的晚安也记到前一夜 key", JSON.parse(fs.readFileSync(statePath("weather-goodnight-seen.json"), "utf8")).date === "2026-12-17");
+// 2027-01-01 跨年：重要节日 0 点起算新一天，不把当天的预报叫「明天」。
+const newYearMidnight = new Date("2027-01-01T00:30:00+08:00").getTime();
+ok("元旦被幕表认成节日", mod.todayFestivalLine({}, newYearMidnight).includes("元旦"), mod.todayFestivalLine({}, newYearMidnight));
+ok("跨年也被幕表认成节日", mod.todayFestivalLine({}, new Date("2026-12-31T12:00:00+08:00").getTime()).includes("跨年"));
+const nyd = mod.dailyReviewDates(newYearMidnight);
+ok("跨年 00:30 起已算 1 月 1 日（不再按 5 点日界）", nyd.today === "2027-01-01" && nyd.yesterday === "2026-12-31", JSON.stringify(nyd));
+const nyLine = await mod.buildGoodnightWeatherInjection(cfg, { text: "晚安", nowMs: newYearMidnight, fetchImpl: mock });
+ok("元旦 00:30 的晚安天气叫「今天」不叫「明天」", nyLine.includes("今天阴") && !nyLine.includes("明天"), nyLine);
 try { fs.rmSync(TMP, { recursive: true, force: true }); } catch {}
 console.log(fails.length ? "✗ weather-night：" + fails.join("；") : "✓ weather-night：" + pass + " 项全部通过");
 if (fails.length) process.exit(1);
