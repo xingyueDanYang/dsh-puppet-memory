@@ -20,6 +20,14 @@ try {
   fs.writeFileSync(path.join(TMP, "deep", "opening-table.jsonl"), JSON.stringify({ label: "节日·测试节", date: "2026-11-28", repeat: "yearly", kind: "event" }) + "\n", "utf8");
   const custom = todayFestivalLine({}, at("2026-11-28"));
   ok("自定义节日能进行", custom.includes("测试节"), custom);
+  const { tomorrowFestivalLine } = mod;
+  ok("导出 tomorrowFestivalLine", typeof tomorrowFestivalLine === "function");
+  ok("重要节日提前一天：9-24 说明日中秋", tomorrowFestivalLine({}, at("2026-09-24")).includes("明日：中秋"), tomorrowFestivalLine({}, at("2026-09-24")));
+  ok("跨年提前一天：12-31 说明日元旦", tomorrowFestivalLine({}, at("2026-12-31")).includes("明日：元旦"), tomorrowFestivalLine({}, at("2026-12-31")));
+  ok("跨年前一天：12-30 说明日跨年", tomorrowFestivalLine({}, at("2026-12-30")).includes("明日：跨年"), tomorrowFestivalLine({}, at("2026-12-30")));
+  ok("普通日子的明天不出现", tomorrowFestivalLine({}, at("2026-11-10")) === "", tomorrowFestivalLine({}, at("2026-11-10")));
+  ok("节气不当作重要节日提前说", tomorrowFestivalLine({}, at("2026-10-22")) === "", tomorrowFestivalLine({}, at("2026-10-22")));
+  ok("关掉后为空", tomorrowFestivalLine({ inject: { festivals: false } }, at("2026-09-24")) === "");
 } catch (e) { fail += 1; console.log("  ✗ 异常：" + (e && e.message)); }
 console.log(fail ? `失败 ${fail} 项` : "全通过");
 if (fail) process.exitCode = 1;

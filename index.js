@@ -3269,6 +3269,17 @@ function isFestivalMidnightDay(nowMs = Date.now()) {
     return names.some((n) => !FESTIVAL_TERMS.includes(n));
   } catch { return false; }
 }
+// 2027-01-01 丹阳：「可以是重要节日提前一天知道」。重要节日（不含 24 节气）提前一天说「明日：…」。
+export function tomorrowFestivalLine(cfg, nowMs = Date.now()) {
+  try {
+    if (cfg && cfg.inject && cfg.inject.festivals === false) return '';
+    const line = todayFestivalLine({}, nowMs + 86400000);
+    if (!line) return '';
+    const names = line.replace(/^今日：/, '').split(' / ').filter(Boolean);
+    const major = names.filter((n) => !FESTIVAL_TERMS.includes(n));
+    return major.length ? '明日：' + major.join(' / ') : '';
+  } catch { return ''; }
+}
 function festivalView() {
   const cfg = loadConfig();
   const off = !!(cfg && cfg.inject && cfg.inject.festivals === false);
@@ -14104,6 +14115,8 @@ function apply(ctx) {
           if (!suppressed.has("opening")) {
             const festLine = todayFestivalLine(cfgLive);
             if (festLine) openingText = [openingText, festLine].filter(Boolean).join("\n");
+            const tomorrowFestLine = tomorrowFestivalLine(cfgLive);
+            if (tomorrowFestLine) openingText = [openingText, tomorrowFestLine].filter(Boolean).join("\n");
           }
           // 2026-12-16：每日首轮就带一行天气（默认关闭，weather.enabled=true 才启用）——为了打招呼时有话题
           if (!suppressed.has("opening")) {
