@@ -106,7 +106,7 @@ import { harvestTodo } from "./lib/self-promote.js";
 import { pickCandidates } from "./lib/session-digest.js";
 import { appendCandidates } from "./lib/session-pool.js";
 import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
-import { buildNowBlock, buildMemoryDirectory } from "./lib/now-directory.js";
+import { buildNowBlock, buildCuratedNoteDirectory } from "./lib/now-directory.js";
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
 import { renderUserBackgroundBlock, userBgPathOf } from "./lib/userbg.js";
 import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText, appendUserProfileLine, mergeUserProfileSet } from "./lib/user-profile.js";
@@ -14023,7 +14023,7 @@ function apply(ctx) {
         } catch {}
         // 2027-01-01：常驻「现在」小卡 + 记忆目录（学 Claude Code：目录常驻、正文按需）。
         // 「现在」= 状态卡（带年龄，过期就说）+ 未完成待办 + 最近工作日志 + 最近一条笔记；
-        // 目录 = 各层最新几条，一行一条（含结论与 hash），只在全量轮给（首轮按老规矩只给三张卡）。
+        // 笔记目录 = 雪风手挑的名字（behavior/note-index.jsonl），不按时间自动排；每轮都在（内容变了才补）。
         let nowBriefText = "";
         let memDirText = "";
         try {
@@ -14047,9 +14047,12 @@ function apply(ctx) {
               for (const n of allNotes) if (n && !n.voided && (!latestNote || String(n.ts || "") > String(latestNote.ts || ""))) latestNote = n;
             } catch {}
             nowBriefText = buildNowBlock({ stateText: stripCardSources(core.rawState || ""), stateMtimeMs: stM, nowMs: nbNow, todos: openTodos(MEM_DIR, { limit: 50 }), worklog: wl.lines, worklogDate: wl.date, latestNote });
-            if (fullTurn || justCompressed) {
-              memDirText = buildMemoryDirectory({ notes: allNotes, relations: readJsonl(PATHS.relations), users: readJsonl(PATHS.user), experiences: readJsonl(PATHS.experiences) });
-            }
+            let noteIndex = [];
+            try {
+              const niF = path.join(PATHS.behavior, "note-index.jsonl");
+              if (fs.existsSync(niF)) noteIndex = readJsonl(niF);
+            } catch {}
+            memDirText = buildCuratedNoteDirectory({ entries: noteIndex, notes: allNotes });
           }
         } catch (err) { diag(`现在卡/记忆目录构建失败：${err?.message || err}`); }
         const nowBriefMessage = nowBriefText ? injectionMessage(nowBriefText) : null;
