@@ -1,5 +1,7 @@
 # 版本历史
 
+- **「现在」卡 + 记忆目录（2027-01-01，未发布）**：丹阳「笔记本用的不多、写得很多」「要灵活引用已经记录的各种内容」。新增 `lib/now-directory.js`：① `【现在】当前任务（自动）` —— 状态卡（带年龄，≥3 天没改标「可能过时」）＋未完成待办前 3 条＋最近工作日志 2 行＋最近一条笔记；第 2 轮起内容变了就补（首轮仍只给三张卡）。② 全量轮（第 1/100 轮、压缩后）给 `【记忆目录】`：笔记 / 关系 / 用户 / 经验各取最新几条，一行一条（结论｜日期｜hash 前 8 位），用 `memory_read mode=locate hash=` 看全文。新增 `test/now-directory.mjs` 15 项。
+
 - **审后修复（2027-01-01，未发布，按小狐狸审查）**：① `memory_core set target=profile` 只写展示段（新文本不带段落标记）时，自动保留原全量信息段，不再整段覆盖丢内容；② 段落标记残缺时 `append` 拒写（不把新行落到所有段落之外）；③ `inject.festivals=false` 时不再按重要节日零点换日；④ 节日 00:30 晚安已占用当天 key 后，当天 23:00 仍能报次日天气（早段与晚间各记一次）；⑤ 清掉手册里取词器残留，删掉漏删的 `tools/words-dict.json`。
 
 - **删除取词器 / 提词器（2027-01-01，未发布）**：丹阳让删。删掉 pre-step 的取词/模型判断/事件与待判管线、面板「取词器 / 提词器」卡与开关、`cueprompt` / `save-cueprompt` 接口、`memory_guide` 的 `cue-*` 动作、`config.cueprompt` 默认值，以及 `lib/cueprompt.js`、`lib/words.js`、`words-dict.json` 与配套 tools、6 个测试文件。通用的 `stripInjected` 拆到 `lib/strip-injected.js`（召回/关系抽取还在用），新增 `test/strip-injected.mjs` 5 项。历史数据文件（`deep/important.jsonl` 10 条、`deep/recall-events/`、`deep/misrecall.jsonl`、`state/cue-*.json`）没删、只是不再被读；`config.cueprompt` 键已清。删除后全量 168/168 个测试文件通过、preflight 24/24（4 项按计划跳过）。**要重启才生效**。

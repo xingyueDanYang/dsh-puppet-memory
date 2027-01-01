@@ -106,6 +106,7 @@ import { harvestTodo } from "./lib/self-promote.js";
 import { pickCandidates } from "./lib/session-digest.js";
 import { appendCandidates } from "./lib/session-pool.js";
 import { addTodo, doneTodo, dropTodo, openTodos, renderTodoBlock } from "./lib/todos.js";
+import { buildNowBlock, buildMemoryDirectory } from "./lib/now-directory.js";
 import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS } from "./lib/lexicon.js";
 import { renderUserBackgroundBlock, userBgPathOf } from "./lib/userbg.js";
 import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText, appendUserProfileLine, mergeUserProfileSet } from "./lib/user-profile.js";
@@ -14020,8 +14021,41 @@ function apply(ctx) {
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}`);
+        // 2027-01-01：常驻「现在」小卡 + 记忆目录（学 Claude Code：目录常驻、正文按需）。
+        // 「现在」= 状态卡（带年龄，过期就说）+ 未完成待办 + 最近工作日志 + 最近一条笔记；
+        // 目录 = 各层最新几条，一行一条（含结论与 hash），只在全量轮给（首轮按老规矩只给三张卡）。
+        let nowBriefText = "";
+        let memDirText = "";
+        try {
+          if (!cardsOnly) {
+            const nbNow = Date.now();
+            let stM = 0;
+            try { stM = fs.statSync(PATHS.coreState).mtimeMs; } catch {}
+            let wl = { date: "", lines: [] };
+            try {
+              const wf = fs.readdirSync(PATHS.worklogDir).filter((f) => /^\d{4}-\d{2}-\d{2}\.md$/.test(f)).sort();
+              if (wf.length) {
+                const fn = wf[wf.length - 1];
+                const rawWl = fs.readFileSync(path.join(PATHS.worklogDir, fn), "utf8");
+                wl = { date: fn.slice(0, 10), lines: rawWl.split(/\r?\n/).filter((l) => /^- /.test(l)).slice(-2) };
+              }
+            } catch {}
+            let latestNote = null;
+            let allNotes = [];
+            try {
+              allNotes = readJsonl(PATHS.notes);
+              for (const n of allNotes) if (n && !n.voided && (!latestNote || String(n.ts || "") > String(latestNote.ts || ""))) latestNote = n;
+            } catch {}
+            nowBriefText = buildNowBlock({ stateText: stripCardSources(core.rawState || ""), stateMtimeMs: stM, nowMs: nbNow, todos: openTodos(MEM_DIR, { limit: 50 }), worklog: wl.lines, worklogDate: wl.date, latestNote });
+            if (fullTurn || justCompressed) {
+              memDirText = buildMemoryDirectory({ notes: allNotes, relations: readJsonl(PATHS.relations), users: readJsonl(PATHS.user), experiences: readJsonl(PATHS.experiences) });
+            }
+          }
+        } catch (err) { diag(`现在卡/记忆目录构建失败：${err?.message || err}`); }
+        const nowBriefMessage = nowBriefText ? injectionMessage(nowBriefText) : null;
+        const memDirMessage = memDirText ? injectionMessage(memDirText) : null;
+        if (!relCueText && !personaAnchorOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText && !nowBriefText && !memDirText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}\u0000${nowBriefText}\u0000${memDirText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -14273,6 +14307,8 @@ function apply(ctx) {
             ["recall", recallMessage],
             ["semantic", semanticMessage],
             ["semantic_source", sourceAutoMessage],
+            ["now_brief", nowBriefMessage],
+            ["mem_dir", memDirMessage],
             ["mood", moodMessage],
             ["due", dueMessage],
             ["opening", openingMessage],
