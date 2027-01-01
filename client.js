@@ -722,7 +722,6 @@ window.__ModuleLoader__.load({
             ),
         h(RecallCard),
         h(NowHintCard),
-        h(CuePromptCard),
       )
     }
 
@@ -955,63 +954,6 @@ window.__ModuleLoader__.load({
     // ---------------------------------------------------------------
     // 页 2：记忆备份（备份策略 + 状态 + 压缩 + 待确认事实）
     // ---------------------------------------------------------------
-    // 2026-11-27（丹阳）：取词器/提词器从「备份」页搬到「功能开关」页——它本来就是一份开关
-    function CuePromptCard() {
-      const { useState, useEffect, useCallback } = React
-      const [cue, setCue] = useState(null)
-      const [busy, setBusy] = useState(false)
-      const [error, setError] = useState('')
-      const load = useCallback(async () => {
-        try {
-          const res = await callApi('cueprompt')
-          if (res && res.ok === true) setCue(res)
-          else setCue({ ok: false, enabled: false, mode: 'assist', error: (res && res.error) || '接口不可用' })
-        } catch (err) { setCue({ ok: false, enabled: false, mode: 'assist', error: err && err.message ? err.message : String(err) }) }
-      }, [])
-      useEffect(() => { load() }, [load])
-      const saveCue = async (patch) => {
-        setBusy(true)
-        setError('')
-        try {
-          const cur = cue && cue.ok ? { enabled: cue.enabled, mode: cue.mode } : { enabled: false, mode: 'assist' }
-          const res = await callApi('save-cueprompt', { ...cur, ...patch })
-          if (!res || res.ok !== true) throw new Error((res && res.error) || '保存失败')
-          setCue(res)
-        } catch (err) { setError(err && err.message ? err.message : String(err)) }
-        finally { setBusy(false) }
-      }
-      if (!cue) return null
-      return h('div', { className: 'pmb-card' },
-        h('div', { className: 'pmb-title' }, '取词器 / 提词器'),
-        cue.ok === false ? h('div', { className: 'pmb-err' }, cue.error || '接口不可用') : null,
-        error ? h('div', { className: 'pmb-err' }, error) : null,
-        h(Row, { label: '总开关' },
-          h(Check, {
-            checked: cue.enabled === true,
-            disabled: busy,
-            text: cue.enabled === true ? '开（每回合取词 + 小模型判读）' : '关（完全不启动：不取词、不判读、不调模型）',
-            onChange: (v) => saveCue({ enabled: v }),
-          }),
-        ),
-        h(Row, { label: '运行模式' },
-          h('select', {
-            className: 'pmb-input',
-            style: { minWidth: '22rem', maxWidth: '100%' },
-            value: cue.mode || 'assist',
-            disabled: busy || cue.enabled !== true,
-            onChange: (ev) => saveCue({ mode: ev.target.value }),
-          },
-            h('option', { value: 'assist' }, 'assist（照常注入提示，默认）'),
-            h('option', { value: 'shadow' }, 'shadow（只审计不注入：观察用）'),
-            h('option', { value: 'enforce' }, 'enforce（只注入高置信 ≥0.7）'),
-          ),
-        ),
-        h('div', { className: 'pmb-note' },
-          '关掉之后下一轮就生效（配置每轮热读，不用重启）：取词、判读、写事件全停，一分钱模型调用都不花。'
-          + 'shadow 是「照跑但不往上下文里塞」，适合先看它一天会抛几次。'),
-      )
-    }
-
     // 2026-11-27（丹阳）：压缩与备份的概览卡从「记忆」页搬到备份页
     function CompactionBackupCard() {
       const { useState, useEffect, useCallback } = React

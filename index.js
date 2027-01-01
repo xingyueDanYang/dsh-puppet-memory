@@ -126,7 +126,7 @@ import { createHookRegistry, HOOK_KINDS } from "./lib/hooks.js";
 import { buildPaths, layoutNameOf, toLogicalPath, toPhysicalPath } from "./lib/layout.js";
 import { stripCardSources, countCardSources } from "./lib/cards.js";
 import { createCircles, circleDefaults } from "./lib/circle.js";
-import { bigramsOf, createCuePrompter, selfEchoOf, stripInjected, verdictOf, worthCueing } from "./lib/cueprompt.js";
+import { stripInjected } from "./lib/strip-injected.js";
 import { createRules, formatRuleRow, parseRulesMarkdown, rulesDefaults } from "./lib/rules.js";
 import { createGrants, formatGrantRow, grantOfEntry, grantsDefaults, grantsStats, GRANT_ACTIONS } from "./lib/grants.js";
 import { createSelfLayer, SELF_KINDS, selfDefaults } from "./lib/self-layer.js";
@@ -1271,9 +1271,6 @@ function defaultConfig() {
     // 把事实抽成记录册三槽位（主词｜属性｜状态 + 确定性/来源/日期）。抽不出就不写。
     relationExtract: { enabled: false, model: null, minGapMs: 120000, windowTurns: 3 },
     search: { charFallback: false, charFallbackLimit: 4 },
-    // v0.39（B-94）：取词器 + 提词器。默认关——它每回合要调一次小模型判「这算不算回忆」。
-    // 取词器只管取（重要库优先），提词器只管判 + 给一句自然语言提示，不贴资料块。
-    cueprompt: { enabled: false, maxCandidates: 7, maxHintChars: 140, model: null, mode: "assist", minSharedTerms: 1 },
     // 多人记忆（v0.21 骨架）：默认关闭注入。关着时工具仍可显式读写 social/，但一个字都不注入。
     // 只有 enabled=true 且能从 session header 认出场景（群/私聊 + 对象）时，才按场景注入档案。
     // v0.41（B-101）：自我层——我自己挑出来要记住的风格/习惯/事情。
@@ -1340,7 +1337,6 @@ function loadConfig() {
   merged.opening = { ...defaultConfig().opening, ...(cfg.opening || {}) };
   merged.weather = { ...defaultConfig().weather, ...(cfg.weather || {}) };
   merged.search = { ...defaultConfig().search, ...(cfg.search || {}) };
-  merged.cueprompt = { ...defaultConfig().cueprompt, ...(cfg.cueprompt || {}) };
   merged.semanticRecall = { ...defaultConfig().semanticRecall, ...(cfg.semanticRecall || {}) };
   merged.semanticSource = { ...defaultConfig().semanticSource, ...(cfg.semanticSource || {}) };
   merged.semanticSource.auto = { ...defaultConfig().semanticSource.auto, ...(((cfg.semanticSource || {}).auto) || {}) };
@@ -4756,54 +4752,7 @@ function backupPolicySummary() {
   };
 }
 
-// 取词器/提词器面板：开关 + 模式（2026-10-29 丹阳要的切换按钮）
-// 关掉时 pre-step 里 `if (cfg.cueprompt?.enabled)` 整块不执行——不取词、不判读、不调模型，一分钱不花。
-function cuepromptView() {
-  const cfg = loadConfig();
-  const c = cfg.cueprompt || {};
-  return {
-    ok: true,
-    enabled: c.enabled === true,
-    mode: String(c.mode || "assist"),
-    maxCandidates: Number(c.maxCandidates) || 7,
-    // 触发门槛：至少几个不同的词同时命中（默认 1；2 = 两个词都对上才抛回忆）
-    minSharedTerms: Number(c.minSharedTerms) || 1,
-    model: c.model || null,
-  };
-}
 
-function updateCuePrompt(body = {}) {
-  const patch = body && typeof body === "object" ? body : {};
-  const cfg = loadConfig();
-  const cur = { ...(cfg.cueprompt || {}) };
-  let changed = false;
-  if (patch.enabled !== undefined) {
-    cur.enabled = Boolean(patch.enabled);
-    changed = true;
-  }
-  if (patch.mode !== undefined) {
-    const m = String(patch.mode);
-    if (!["shadow", "assist", "enforce"].includes(m)) {
-      return { ok: false, error: "mode 只能是 shadow / assist / enforce" };
-    }
-    cur.mode = m;
-    changed = true;
-  }
-  if (patch.minSharedTerms !== undefined) {
-    const n = Number(patch.minSharedTerms);
-    if (!Number.isInteger(n) || n < 1 || n > 6) return { ok: false, error: "minSharedTerms 只能是 1–6 的整数" };
-    cur.minSharedTerms = n;
-    changed = true;
-  }
-  if (!changed) return { ok: false, error: "没有要改的字段（enabled / mode / minSharedTerms）" };
-  cfg.cueprompt = { ...defaultConfig().cueprompt, ...cur };
-  saveConfig(cfg);
-  diag(`面板：取词器 ${cfg.cueprompt.enabled ? "开" : "关"}（模式 ${cfg.cueprompt.mode}）`);
-  const message = cfg.cueprompt.enabled
-    ? `取词器已开（${cfg.cueprompt.mode}）：下一轮起照常取词`
-    : "取词器已关：下一轮起完全不启动——不取词、不判读、不调模型";
-  return { ok: true, ...cuepromptView(), message };
-}
 
 // 幕表面板天气开关的读数（2026-12-21 自动登记已删，不再返回 autoRecord）。
 function openingPanelView(cfg = null) {
@@ -4835,7 +4784,6 @@ const FEATURE_TOGGLES = [
   { id: "circle", label: "圈子印象", desc: "按网站记住各地怎么说话；命中才注入", group: "circle", def: true },
   { id: "lore", label: "约定书签", desc: "跨会话说好的约定/口径：命中关键词才注入；不记设定、不当规则（≤30 条）", group: "lore", def: true },
   { id: "conflict", label: "冲突核对", desc: "本地小模型核对事实矛盾；没配 endpoint 就自动跳过", group: "conflict", def: false },
-  { id: "cueprompt", label: "取词器", desc: "每回合按话题取词（可能多一次模型调用）", group: "cueprompt", def: false },
   { id: "relationExtract", label: "写入侧关系抽取", desc: "出现金额/日期/欠还/生日时，自动把事实抽成记录册（主词｜属性｜状态+确定性/来源/日期）；会多一次小模型调用", group: "relationExtract", def: false },
   { id: "social", label: "多人多群记忆", desc: "群聊与多人身份分区：同一人跨群识别、信息按群隔离（只跟一个人聊可以关）", group: "social", def: false },
   { id: "semanticRecall", label: "语义候选（实验）", desc: "按意思相近带 1 条候选（阈值 0.60）；要先跑 tools/semantic-index.mjs build 并起本地 bge embedding 服务", group: "semanticRecall", def: false },
@@ -5559,8 +5507,6 @@ function registerBackupApi(service, live = null) {
       const action = url.searchParams.get("action") || "status";
       if (req.method === "GET") {
         if (action === "status") return sendJson(res, { ...backupPolicySummary(), compaction: compactionStats() });
-        // 取词器/提词器：面板读当前开关与模式
-        if (action === "cueprompt") return sendJson(res, cuepromptView());
         if (action === "compaction") return sendJson(res, { ok: true, ...compactionStats() });
         if (action === "autosummaries") {
           const limit = Number(url.searchParams.get("limit") || 20);
@@ -5682,10 +5628,6 @@ function registerBackupApi(service, live = null) {
       }
       if (action === "save") {
         const result = updateBackupPolicy(body);
-        return sendJson(res, result, result.ok ? 200 : 400);
-      }
-      if (action === "save-cueprompt") {
-        const result = updateCuePrompt(body);
         return sendJson(res, result, result.ok ? 200 : 400);
       }
       if (action === "save-autosummary") {
@@ -6902,138 +6844,6 @@ function ensureSearchIndex() {
   SEARCH_INDEX.danglingSupersedes = dangling;
   return SEARCH_INDEX;
 }
-
-// ---------------- v0.39（B-94）：取词器 + 提词器 ----------------
-let cuePrompterSingleton = null;
-function cuePrompterFor() {
-  if (!cuePrompterSingleton) cuePrompterSingleton = createCuePrompter({ memDir: MEM_DIR });
-  return cuePrompterSingleton;
-}
-// 上一回合发出去的回忆：等对方下一句话来判成败。**落盘在 state/cue-pending.json**——
-// 原来只在内存 Map 里，宿主一重启就丢，闭环直接断（2026-10-29 实测踩到）。
-
-/** v0.39（B-94 ③④）：按 hash 前缀找回条目本体（要它的门牌） */
-function entryByHashPrefix(prefix) {
-  const p = String(prefix || "").trim().toLowerCase();
-  if (p.length < 6) return null;
-  for (const file of searchTargets("all")) {
-    if (!fs.existsSync(file)) continue;
-    let text = "";
-    try {
-      text = readText(file);
-    } catch {
-      continue;
-    }
-    for (const line of text.split(/\r?\n/)) {
-      if (!line.trim()) continue;
-      const entry = parseJsonlLine(line);
-      const h = String(entry?.hash || "").toLowerCase();
-      if (h && h.startsWith(p)) return { entry, file };
-    }
-  }
-  return null;
-}
-
-/** v0.39（B-94 ③）：反对之后回原文——有门牌就取那一段，没门牌就说明「位置未知」，不猜 */
-function verifyExcerptOf(hash) {
-  // 事件候选（ev:<话题>）：原文就是我写进事件的那句总结 + 它挂在哪几条谈话上
-  const h = String(hash || "");
-  if (h.startsWith("ev:")) {
-    try {
-      const key = h.slice(3);
-      const g = cuePrompterFor().groupEvents(cuePrompterFor().readEvents(400)).find((x) => x.key === key);
-      if (!g) return { text: "", gate: `事件「${key}」找不到（可能还没写总结）` };
-      const rows = [];
-      if (g.summary) rows.push(`总结：${g.summary}`);
-      if (g.samples && g.samples.length > 1) rows.push(`以前的说法：${g.samples.slice(1).join("；")}`);
-      rows.push(`共 ${g.count} 次回忆（成功 ${g.confirmed} / 失败 ${g.denied} / 反对 ${g.objected} / 沉默 ${g.silent}）`);
-      const NL = String.fromCharCode(10);
-      return { text: rows.join(NL).slice(0, 320), gate: `事件「${g.topic || key}」· 最近 ${String(g.lastAt || "").slice(0, 16)}` };
-    } catch (err) {
-      return { text: "", gate: `取事件失败：${err?.message || err}` };
-    }
-  }
-  const found = entryByHashPrefix(hash);
-  if (!found) return { text: "", gate: "找不到条目本体（可能在归档里）" };
-  const entry = found.entry || {};
-  const session = String(entry.session || "");
-  if (!session) return { text: "", gate: "位置未知（这条没记会话/序号，不许猜）" };
-  try {
-    const seqFrom = Number.isInteger(entry.seqFrom) ? entry.seqFrom : null;
-    const seqTo = Number.isInteger(entry.seqTo) ? entry.seqTo : null;
-    const out = recallSession({ session, ...(seqFrom !== null ? { seqFrom, seqTo } : {}), limit: 8 });
-    return { text: String(out || "").slice(0, 320), gate: seqFrom !== null ? `会话 ${session} · 事件 #${seqFrom}–#${seqTo}` : `会话 ${session}（序号未知）` };
-  } catch (err) {
-    return { text: "", gate: `取原文失败：${err?.message || err}` };
-  }
-}
-
-/**
- * 最近两段真实用户发言（[0]=这一段，[1]=上一段）。
- * 注意（A-98）：宿主会在他的话后面追加**好几条**注入消息（core/rules/state/handoff/recall/cue…），
- * 而且这些注入块不一定带 `source`。所以不能只往回看 4 条，也不能只靠 source 认；
- * 一律剥掉注入块、剥完是空的就当没这条，最多往回扫 maxScan 条。
- */
-function recentUserTexts(messages = [], n = 2, maxScan = 40) {
-  const out = [];
-  const list = Array.isArray(messages) ? messages : [];
-  let scanned = 0;
-  for (let i = list.length - 1; i >= 0 && out.length < n && scanned < maxScan; i -= 1) {
-    scanned += 1;
-    const m = list[i];
-    if (!m || m.role !== "user") continue;
-    const src = m.source || {};
-    if (src.kind && String(src.kind).startsWith("plugin:")) continue;
-    const raw = typeof m.content === "string"
-      ? m.content
-      : Array.isArray(m.content)
-        ? m.content.map((b) => (b && b.type === "text" ? b.text || "" : "")).join(String.fromCharCode(10))
-        : "";
-    const t = stripInjected(raw);
-    if (!String(t || "").trim()) continue;
-    // 宿主还会把「Current runtime context…」这类**英文上下文块**当成一条普通 user/message 塞进来
-    // （A-101 实机：它抢在真发言之前，成了 texts[0]，取词直接判「没有可取的二字词」）。
-    // 我们的记忆是中文的，没有中文二字词的段落一律不当作「他的话」。
-    if (!/[一-鿿]{2}/.test(t)) continue; // 没有中文就不算他说的话（英文上下文块就挡在这里）
-    out.push(t);
-  }
-  return out;
-}
-
-/** 每会话记住「上次真正看到他的话」和「上次给哪句话抛过回忆」——宿主有些 pre-step 调用里 messages 是空的 */
-const CUE_SEEN_PATH = path.join(PATHS.stateDir, "cue-last-seen.json");
-function cueSeenGet(sessionId) {
-  const all = readJson(CUE_SEEN_PATH, {});
-  const row = all && typeof all === "object" ? all[sessionId] : null;
-  return row && typeof row === "object" ? row : null;
-}
-function cueSeenSet(sessionId, patch) {
-  const all = readJson(CUE_SEEN_PATH, {}) || {};
-  all[sessionId] = { ...(all[sessionId] || {}), ...patch, at: Date.now() };
-  const keys = Object.keys(all).slice(-50);
-  const kept = {};
-  for (const k of keys) kept[k] = all[k];
-  writeJson(CUE_SEEN_PATH, kept);
-}
-
-/** 把 memory_read（mode=search）的文本结果转成提词器的候选（只要 hash/摘要/来源） */
-function cueHitsOf(query, n = 7) {
-  try {
-    const text = String(searchMemory(query, { limit: n }));
-    const out = [];
-    for (const line of text.split(/\r?\n/)) {
-      const m = line.match(/#([0-9a-f]{8})/);
-      if (!m) continue;
-      const where = (line.match(/^(\S+\.jsonl):/) || [null, "search"])[1];
-      out.push({ hash: m[1], text: clipHeadTail(line, 100, 100), where });
-      if (out.length >= n) break;
-    }
-    return out;
-  } catch {
-    return [];
-  }
-}
-
 
 // BM25：只对查询里出现的 token 计分（词频 × idf × 长度归一化）
 function bm25ScoreOf(doc, qTokens, index) {
@@ -13242,7 +13052,7 @@ function apply(ctx) {
   const pendingStrong = new Map(); // sessionId -> true：刚压缩过，下一步做一次强补充
   const supLayerPlan = new Map(); // sessionId -> { turn, check }：补充层每 8 轮查一次
   const recentRelInjected = new Map(); // sessionId -> Map(hash -> turn)：5 轮内别重复注入同一条关系
-  const recentNoteInjected = new Map(); // 同上，针对笔记（取词器已按标签命中过的不再当"最近笔记"重来）
+  const recentNoteInjected = new Map(); // 同上，针对笔记（5 轮内别重复注入同一条）
   // v0.33（B-47）：一句话复位的一次性临时约束，按会话存、注入一次即删，不落任何文件
   const sessionResetNotes = new Map();
 
@@ -13925,7 +13735,6 @@ function apply(ctx) {
         let openingText = "";
         let openingWeatherText = "";
         let nowText = "";
-        let cueText = "";
         let conflictText = "";
         let loreText = "";
         let sayingText = "";
@@ -14058,7 +13867,7 @@ function apply(ctx) {
                 && phaseUserKey && lastUserInjected.get(sessionId) !== phaseUserKey) {
                 const sm = await import("./semantic-recall.js");
                 const hit = await sm.semanticRecallForTurn({ memDir: MEM_DIR, text: hookText, cfg: sc, onError: (err) => diag(`语义候选跳过：${err?.message || err}`) });
-                const hay = [recallText, sayingText, loreText, cueText, circleText].join("\n");
+                const hay = [recallText, sayingText, loreText, circleText].join("\n");
                 if (hit && hit.block && !hay.includes(String(hit.id).slice(0, 8)) && !(hit.layer === "circle" && hit.title && circleText.includes(hit.title))) {
                   semanticText = hit.block;
                   diag(`语义候选：${hit.layer} #${String(hit.id).slice(0, 8)} ${hit.score.toFixed(3)}${hit.via ? `〔${hit.via === "title" ? "标题段" : hit.via === "body" ? "正文段" : "整段"}〕` : ""}${hit.queryUsed ? ` ←「${String(hit.queryUsed).replace(/\s+/g, " ").slice(0, 40)}」` : ""}`);
@@ -14085,7 +13894,7 @@ function apply(ctx) {
                 if (ssaErr) diag(`长期来源语义候选跳过：${ssaErr}`);
                 if (sr && sr.block) {
                   const id8 = String(sr.topHash || "").slice(0, 8);
-                  const hay = [recallText, semanticText, sayingText, loreText, cueText, circleText].join("\n");
+                  const hay = [recallText, semanticText, sayingText, loreText, circleText].join("\n");
                   if (!(id8 && hay.includes(id8))) {
                     sourceAutoText = sr.block;
                     diag(`长期来源语义候选：${sr.topKind || ""} #${id8} ${Number(sr.topScore || 0).toFixed(3)}｜${String(sr.topText || "").slice(0, 40)}｜${sr.block.length} 字`);
@@ -14147,186 +13956,6 @@ function apply(ctx) {
             diag(`关系抽取调度失败：${err?.message || err}`);
           }
 
-          // v0.39（B-94）：取词器 + 提词器。默认关；开着时每回合可能多一次小模型调用。
-          // 丹阳 2026-10-29 定的分工：取词器**每回合取新词**（不被待判堵住）；
-          // 提词器只看「上一段 + 这一段」（更早的作废），用来判这条算不算回忆、以及你上句是确认还是否认。
-          // v1.9（2026-11-17 丹阳）：刚调过工具就是**干活**，不是闲聊——这时候不取词（工作不用回忆）
-          const toolBusy = (() => {
-            try {
-              const msgs = (decision.messages || []).slice(-4);
-              return msgs.some((m) => Array.isArray(m && m.content) && m.content.some((p) => p && typeof p.type === "string" && p.type.startsWith("tool")));
-            } catch {
-              return false;
-            }
-          })();
-          if (toolBusy) diag("取词器跳过：这一轮在调工具（干活不回忆）");
-          // v1.9（2026-11-17 丹阳）：别的提示已经命中（世界书/圈子/常言/回忆/日期）就不重复取词——
-          // 取词器只在"什么都没有"时兜底，省一次本地判断。
-          const hintAlready = Boolean(loreText || circleText || sayingText || recallText);
-          if (hintAlready) diag("取词器跳过：这一轮已有提示命中");
-          if (cfgLive.cueprompt?.enabled && !toolBusy && !hintAlready) {
-            const NL = String.fromCharCode(10);
-            // 剥掉注入块后可能只剩空串（宿主把 <puppet_*> 也记成 user/message，还不一定带 source），
-            // 所以多取几条、只留剥完仍有内容的：第 0 条是这一段，第 1 条是上一段。
-            let texts = recentUserTexts(decision.messages || [], 2);
-            if (!texts.length) {
-              // 宿主有时用**空 messages** 调 pre-step（注入块就是这样被塞进去的），
-              // 这时回落到本会话上次真正看到的话（5 分钟内），否则整轮都不会取词。
-              const seen = cueSeenGet(sessionId);
-              if (seen && seen.text && Date.now() - Number(seen.at || 0) < 5 * 60 * 1000) {
-                texts = [String(seen.text)];
-              }
-            } else {
-              cueSeenSet(sessionId, { text: texts[0], prev: texts[1] || "" });
-            }
-            const userText = texts[0] || "";
-            const prevText = texts[1] || "";
-            // 三种运行模式（借用 dsh-memory-gate 的思路，2026-10-29 丹阳同意）：shadow 只审计不注入 /
-            // assist 照常注入（默认）/ enforce 只注入高置信（<0.7 只记事件、不进上下文）
-            const cueMode = String(cfg.cueprompt.mode || "assist");
-            if (!texts.length) {
-              // 跳过也要留下现场：末尾几条消息长什么样（角色/长度/开头），否则下次还是猜
-              const arr = decision.messages || [];
-              const brief = arr.slice(-8).map((m) => {
-                const raw = typeof m?.content === "string"
-                  ? m.content
-                  : Array.isArray(m?.content)
-                    ? m.content.map((b) => (b && b.type === "text" ? b.text || "" : `[${b && b.type}]`)).join("")
-                    : "";
-                return `${m?.role || "?"}:${String(raw).length}:${String(raw).slice(0, 10).replace(/\s/g, " ")}`;
-              });
-              diag(`取词跳过：这一轮没扫到可用的用户发言（只剩注入块）｜${arr.length} 条｜末尾 ${brief.join(" / ")}`);
-            }
-            const cp = cuePrompterFor();
-            const pending = cp.loadPending(sessionId);
-            let actedThisTurn = false; // 这回合判过成败/摆过原文 → 不再抛新回忆（但待判本身不挡取词）
-            if (pending?.hash && userText) {
-              const verdict = verdictOf(userText);
-              const isEventCand = String(pending.hash).startsWith("ev:");
-              if (verdict !== "silent") {
-                // 事件候选不是记忆条目：只在事件表里再记一条，不升重要、不进记错表
-                if (!isEventCand) {
-                  // 升重要时把「事由」一起带上：之前只传 hash，升出来的行 topic/evidence 全空，
-                  // 取词命中它会生成一条没内容的候选（2026-10-29 实测到两条空行）
-                  cp.applyVerdict({
-                    hash: pending.hash,
-                    importantId: pending.importantId || "",
-                    topic: pending.topic || "",
-                    evidence: pending.eventSummary || pending.hint || "",
-                    verdict,
-                    session: sessionId,
-                  });
-                }
-                // 事件在「提出这条回忆」时就已经落盘（verdict=silent），这里只把同一条改成最终判定
-                const patched = pending.eventId
-                  ? cp.updateEvent({ id: pending.eventId, patch: { verdict, summaryBy: verdict === "confirmed" ? "both" : "ai" } })
-                  : null;
-                if (!patched) {
-                  // 老 pending 没有事件 id（升级前留下的）：补记一条，别丢这次的判定
-                  cp.recordEvent({ session: sessionId, pick: pending, candidates: pending.candidates || [], verdict, summary: pending.eventSummary || pending.summary || pending.hint || "", topic: pending.topic || "" });
-                }
-                diag(`回忆判定：${verdict}（#${String(pending.hash || "").slice(0, 8)}）`);
-                // ③④ 闭环：被反对 → 立刻回原文核对，本轮就把原话摆出来再回答
-                if (verdict === "objected") {
-                  const ex = verifyExcerptOf(pending.hash);
-                  const rows = [
-                    "（你上次说「不是这个」——也就是我说偏了。下面是原文，对照一下再回答，别再用「记不清」结案）",
-                    `门牌：${ex.gate}`,
-                  ];
-                  if (ex.text) rows.push(`原文摘录：${NL}${ex.text}`);
-                  else rows.push("原文取不到 → 老实说「我查不到那段原话」，不要编。");
-                  rows.push("核对完二选一：原文支持我 → 修正表述重说一遍；原文不支持 → 把这条记忆降级。");
-                  cueText = ["【记忆·核对原文】", rows.join(NL)].join(NL);
-                  diag(`反对后回原文：${ex.text ? "取到" : "没取到"}（${ex.gate}）`);
-                }
-                cp.clearPending(sessionId);
-                actedThisTurn = true;
-              } else {
-                // 上一段没表态 → 作废（不留到过期，也不记账：沉默不加分）
-                cp.clearPending(sessionId);
-                diag("上一段的待判作废（他没表态）");
-              }
-            }
-            const gate = worthCueing(userText);
-            const textKey = createHash("sha1").update(userText).digest("hex").slice(0, 12);
-            const seenNow = cueSeenGet(sessionId);
-            const alreadyCued = seenNow && seenNow.cueKey === textKey;
-            if (!gate.ok && userText) diag(`取词跳过：${gate.reason}（${clip(userText, 16)}）`);
-            if (!cueText && !actedThisTurn && gate.ok && !alreadyCued) {
-              const picked = cp.pickCandidates({
-                userText,
-                searchFn: (q, n) => cueHitsOf(q, n),
-                limit: Number(cfg.cueprompt.maxCandidates) || 7,
-                // 触发门槛：至少几个不同的词同时命中（1=原行为，2=「两个词都对上」才算）
-                minSharedTerms: Number(cfg.cueprompt.minSharedTerms) || 1,
-              });
-              diag(`取词：候选 ${picked.candidates.length}（重要 ${picked.fromImportant} / 事件 ${picked.fromEvent || 0} / 常规 ${picked.fromNormal} / 记错跳过 ${picked.blocked}）`);
-              // 路由要从会话 header 取：不传 session 时宿主里拿不到默认模型，caller 会是 null（实测踩到）
-              const caller = picked.candidates.length
-                ? createLlmCaller({ session: agent?.session || null, model: cfg.cueprompt.model || null })
-                : null;
-              if (picked.candidates.length && !caller) {
-                let hasLlm = false;
-                try {
-                  hasLlm = Boolean(typeof ctx.get === "function" ? ctx.get("llm") : ctx.llm);
-                } catch {
-                  hasLlm = false;
-                }
-                diag(`提词：拿不到模型调用器（llm 服务=${hasLlm ? "有" : "无"}、session=${agent?.session ? "有" : "无"}）`);
-              }
-              if (caller) {
-                const judged = await cp.judge({
-                  userText,
-                  prevUserText: prevText,
-                  candidates: picked.candidates,
-                  maxHintChars: Number(cfg.cueprompt.maxHintChars) || 140,
-                  callModel: ({ system, user }) => caller({ prompt: `${system}${NL}${NL}${user}`, maxTokens: 500, timeoutMs: 15000 }),
-                });
-                if (judged.echo) diag(`提词：判为自我复述（相似度 ${judged.echoSim}），不算回忆`);
-                else diag(`提词：${judged.pick ? "判定为回忆" : "判为不构成回忆"}${judged.error ? `（错误：${judged.error}）` : ""}${judged.hint ? ` hint=${clip(judged.hint, 40)}` : ""}`);
-                if (judged.pick) {
-                  // 事件候选：topic 用事件键，判定时新事件能并回同一组；总结沿用事件原来的那句
-                  const isEv = judged.pick?.kind === "event";
-                  const evSummary = isEv ? String(judged.pick.text || "").split("｜").slice(1).join("｜").trim() : "";
-                  const conf = Number(judged.confidence || 0);
-                  const canShow = cueMode !== "enforce" || conf >= 0.7;
-                  // 每次提出一条回忆就落一条事件（先记 silent）；他表态后用 updateEvent 改同一条
-                  const evRow = cp.recordEvent({
-                    session: sessionId,
-                    pick: judged.pick,
-                    candidates: picked.candidates,
-                    verdict: "silent",
-                    summary: evSummary || judged.hint || "",
-                    topic: isEv ? String(judged.pick.eventKey || "") : "",
-                    confidence: judged.confidence,
-                    sources: { important: picked.fromImportant || 0, event: picked.fromEvent || 0, normal: picked.fromNormal || 0 },
-                  });
-                  if (!canShow) {
-                    diag(`enforce：置信度 ${conf} < 0.7，不注入（事件 ${evRow.id} 仍记）`);
-                  } else {
-                    diag(`回忆事件：${evRow.id}（待他表态）`);
-                    cp.savePending(sessionId, {
-                      ...judged.pick,
-                      topic: isEv ? String(judged.pick.eventKey || "") : "",
-                      eventSummary: evSummary,
-                      eventId: evRow.id,
-                      candidates: picked.candidates,
-                      prevUserText: prevText,
-                    });
-                    const rows = ["（提示：这件事你和他之前聊过。若自然就用平常语气带出来，别罗列资料、别贴编号）", judged.hint];
-                    if (judged.question) rows.push(`（拿不准可以先问一句：${judged.question}）`);
-                    cueSeenSet(sessionId, { cueKey: textKey });
-                    cueText = ["【记忆·取词】", rows.join(NL)].join(NL);
-                  }
-                }
-              }
-            }
-            // shadow（观察态）：该做的都做了、事件也记了，只是不往上下文里塞——借自 dsh-memory-gate
-            if (cueMode === "shadow" && cueText) {
-              diag(`shadow：本应注入${cueText.includes("【记忆·核对原文】") ? "核对原文" : "回忆提示"}，按观察态不注入`);
-              cueText = "";
-            }
-          }
         } catch (err) {
           diag(`交接/召回/到期注入失败：${err?.message || err}`);
         }
@@ -14357,14 +13986,11 @@ function apply(ctx) {
         }
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
-          circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText; cueText = "";
+          circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText;
           lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = ""; sourceAutoText = ""; imageMatchText = "";
           diag(openingWeatherText ? "首轮注入常驻卡（三张卡 + 用户画像）+ 天气（其余块从第二轮起）" : "首轮只注入常驻卡（三张卡 + 用户画像；其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
-        // 2026-11-22：取词器开着时不要在这里早退——它的去重与「这轮又取了一次」只能在这条链上留下痕迹，
-        // 早退就没记录（人设全文删掉后，原来靠 personaDue 撑开这条门的地方没了）。
-        const cuePipelineOn = Boolean(cfg && cfg.cueprompt && cfg.cueprompt.enabled);
         // 2026-11-22 丹阳定：**人设印象是唯一的主锚**（压缩几百轮后仍要有效），其余都次要、靠本地文件。
         // 所以这一行每轮都必须发：不能被「这一轮没别的东西可注入」的早退挡掉。
         const personaAnchorOn = String(((cfg && cfg.personaHint) || {}).mode || "off") !== "off";
@@ -14390,8 +14016,8 @@ function apply(ctx) {
             }
           }
         } catch {}
-        if (!relCueText && !personaAnchorOn && !cuePipelineOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !cueText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${cueText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}`);
+        if (!relCueText && !personaAnchorOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -14501,7 +14127,6 @@ function apply(ctx) {
         const moodMessage = moodText ? injectionMessage(moodText) : null;
         const dueMessage = dueText ? injectionMessage(dueText) : null;
         const openingMessage = openingText ? injectionMessage(openingText) : null;
-        const cueMessage = cueText ? injectionMessage(cueText) : null;
         // 时间提示：插件自己的钩子（零模型）。gap=隔久才给；recall=跟着回忆走；both=两者任一；off=不给
         try {
           const nowCfg = { mode: "gap", gapMinutes: 10, ...((loadConfig() || {}).now || {}) };
@@ -14647,7 +14272,6 @@ function apply(ctx) {
             ["mood", moodMessage],
             ["due", dueMessage],
             ["opening", openingMessage],
-            ["cue", cueMessage],
             ["now", nowMessage],
             ["conflict", conflictMessage],
             ["lore", loreMessage],
@@ -15478,120 +15102,6 @@ function apply(ctx) {
         }
       },
     });
-
-    // v0.39（B-94）：取词器 / 提词器的干预面。只动 deep/ 下那三张表，不碰记忆本体。
-    // 2026-11-24：memory_cue 并进 memory_guide（工具数 29 → 24），这里保留成对象，由 guide 用 cue- 前缀转发
-    const cueTool = {
-
-      name: "memory_cue",
-      description:
-        "取词器/提词器（由 memory_guide 的 cue-* 动作调用）：list 看重要库、events 看回忆事件、misrecall 看记错表（取词时跳过，30 天过期）、forget 删一条记错、stats 汇总。promote/demote 只改已有条目（找不到就报错，不批量动）；重要库是取词时自动攒的，手动加不进去，给某条挂钩子用 memory_write 的 aliases。只读写 deep/ 下三张表。",
-      parameters: {
-        type: "object",
-        properties: {
-          action: { type: "string", enum: ["list", "events", "misrecall", "forget", "promote", "demote", "stats"], description: "默认 list" },
-          keyword: { type: "string", description: "action=list/misrecall 时按主题词筛选；forget/promote/demote 时用来定位那一条（也可以直接给 hash）" },
-          hash: { type: "string", description: "forget/promote/demote 时按条目 hash 定位（可只给前 8 位）" },
-          limit: { type: "number", description: "最多几条，默认 20" },
-        },
-      },
-      output,
-      async execute(args) {
-        try {
-          const cp = cuePrompterFor();
-          const action = String(args?.action || "list");
-          const limit = Math.max(1, Math.min(100, Number(args?.limit) || 20));
-          const needle = String(args?.keyword || "").trim();
-          const hashNeedle = String(args?.hash || "").trim();
-          // 2026-11-21 修：原来 hash 那段把「refs 命中」和「row.hash 命中」用 && 连起来，
-          // 结果只要 row 没有 hash 字段就一律放行——给一个库里不存在的 hash，promote 会把整库当命中全量恢复。
-          const match = (row) => {
-            const topic = String(row.topic || "");
-            const refs = Array.isArray(row.refs) ? row.refs : [];
-            const ids = [row.id, row.hash].map((x) => String(x || "")).filter(Boolean);
-            if (!needle && !hashNeedle) return true; // list 用：不筛就是全要
-            if (needle && !topic.includes(needle) && !refs.some((h) => String(h).includes(needle))) return false;
-            if (hashNeedle && !refs.some((h) => String(h).startsWith(hashNeedle)) && !ids.some((x) => x.startsWith(hashNeedle))) return false;
-            return true;
-          };
-          if (action === "stats") {
-            const st = cp.stats();
-            const enabled = loadConfig().cueprompt?.enabled ? "开" : "关";
-            const v = st.verdicts || { confirmed: 0, denied: 0, objected: 0, silent: 0 };
-            const modeName = String(loadConfig().cueprompt?.mode || "assist");
-            const pctOf = (a) => (st.proposed ? `${((a / st.proposed) * 100).toFixed(1)}%` : "—");
-            return [
-              `取词器/提词器：开关 ${enabled}｜模式 ${modeName}（shadow 只审计 / assist 照常 / enforce 只放高置信）｜重要 ${st.important} 条（生效 ${st.active}）｜回忆事件 ${st.events} 条（${st.eventMonths || 0} 个月）｜记错 ${st.misrecall} 条`,
-              `数据链（最近 ${st.proposed} 次提出）：成功 ${v.confirmed} / 反对 ${v.objected} / 否认 ${v.denied} / 沉默 ${v.silent}（沉默率 ${pctOf(v.silent)}）`,
-              `来源构成：事件 ${st.sourceMix?.event || 0} / 重要 ${st.sourceMix?.important || 0} / 常规 ${st.sourceMix?.normal || 0}｜平均置信度 ${st.avgConfidence === null || st.avgConfidence === undefined ? "—" : Number(st.avgConfidence).toFixed(2)}`,
-            ].join(String.fromCharCode(10));
-          }
-          if (action === "events") {
-            const rows = cp.readEvents(limit).reverse();
-            if (!rows.length) return "还没有回忆事件。";
-            // 丹阳 2026-10-29：事件里要带总结——先按话题归并，再列明细
-            const groups = cp.groupEvents(rows).slice(0, limit);
-            const head = groups.map((g) => {
-              const stat = [];
-              if (g.confirmed) stat.push(`成功 ${g.confirmed}`);
-              if (g.denied) stat.push(`失败 ${g.denied}`);
-              if (g.objected) stat.push(`反对 ${g.objected}`);
-              if (g.silent) stat.push(`沉默 ${g.silent}`);
-              const who = g.summaryBy === "both" ? "双方" : "我的一步";
-              const summary = g.summary ? `\n    总结（${who}）：${g.summary}` : "\n    总结：（还没写——下次命中时按当时的提词补一句）";
-              return `· ${g.topic || (g.hash ? `#${String(g.hash).slice(0, 8)}` : "(无主题)")}｜${g.count} 次（${stat.join(" / ")}）｜最近 ${String(g.lastAt || "").slice(5, 16)}${summary}`;
-            });
-            return [
-              `按话题归并 ${groups.length} 组（共 ${rows.length} 次回忆）：`,
-              ...head,
-              "",
-              `明细（旧→新）：`,
-              ...rows.map((r) => `· ${String(r.ts || "").slice(5, 16)} ${r.verdict === "confirmed" ? "成功" : r.verdict === "denied" ? "失败" : r.verdict === "objected" ? "反对" : "沉默"}${r.hash ? `｜#${String(r.hash).slice(0, 8)}` : ""}${r.summary ? `｜${clip(r.summary, 40)}` : ""}`),
-            ].join("\n");
-          }
-          if (action === "misrecall") {
-            const rows = readJsonl(cp.paths.misrecall).filter((r) => !needle || String(r.topic || "").includes(needle) || String(r.hash || "").includes(needle)).slice(-limit);
-            if (!rows.length) return "记错表是空的（或没有匹配的）。";
-            return [`记错表 ${rows.length} 条（取词时会跳过，到期自动失效）：`, ...rows.map((r) => `· #${String(r.hash || "").slice(0, 8)}｜${r.topic || "(无主题)"}｜失败 ${r.fails || 1} 次｜到期 ${String(r.expiresAt || "").slice(0, 10)}`)].join("\n");
-          }
-          if (action === "forget") {
-            if (!needle && !hashNeedle) return "action=forget 需要 keyword 或 hash，别整表删。";
-            const rows = readJsonl(cp.paths.misrecall);
-            const keep = rows.filter((r) => !match(r));
-            const removed = rows.length - keep.length;
-            if (!removed) return "记错表里没找到匹配的那条。";
-            writeJsonl(cp.paths.misrecall, keep);
-            return `已从记错表移除 ${removed} 条（取词时不再跳过它们）。`;
-          }
-          if (action === "promote" || action === "demote") {
-            if (!needle && !hashNeedle) return `action=${action} 需要 keyword 或 hash。`;
-            const rows = readJsonl(cp.paths.important);
-            const hits = rows.filter((r) => match(r));
-            if (!hits.length) return `重要库里没找到匹配的那条（${hashNeedle ? `hash=${hashNeedle}` : `keyword=${needle}`}）——重要库是取词时自动攒的，不是手动加；要给某条挂钩子请用 memory_write 的 aliases。`;
-            const want = action === "promote" ? "active" : "demoted";
-            let changed = 0;
-            for (const r of hits) {
-              if (String(r.state || "active") !== want) changed += 1;
-              r.state = want;
-            }
-            writeJsonl(cp.paths.important, rows);
-            const names = hits.map((r) => r.topic || r.id || "(无主题)").join("、");
-            return `${action === "promote" ? "已恢复" : "已降级"} ${hits.length} 条（状态实际变化 ${changed} 条）：${names}`;
-          }
-          const rows = cp.importantAll().filter((r) => match(r)).slice(-limit).reverse();
-          if (!rows.length) return "重要库还是空的（还没被确认过的回忆）。";
-          return [
-            `重要库 ${cp.importantAll().length} 条（显示最近 ${rows.length} 条）：`,
-            ...rows.map((r) => `· ${r.topic || "(无主题)"}｜成功 ${r.count || 0} 次 / 失败 ${r.fails || 0} 次｜${r.state || "active"}｜${String(r.lastAt || "").slice(0, 10)}`),
-          ].join("\n");
-        } catch (err) {
-          return `取词器/提词器操作失败：${err?.message || err}`;
-        }
-      },
-    };
-    const cueExecute = (args) => cueTool.execute(args, undefined);
-    // 兼容旧代码里可能残留的 register(cueTool) 写法：不再注册，直接忽略
-
 
     // mode=locate 的实现（0.66.0 从 memory_locate 抽出来）
     const executeMemoryLocate = (args) => {
@@ -16541,11 +16051,11 @@ function apply(ctx) {
     ctx.tools.register({
       name: "memory_guide",
       description:
-        "【自动为主】引导索引：turn-stopping 每 10 分钟自动 rebuild 一次（标签/cue/时间邻近/替代链），平时不用调。查看才用：stats 概况与孤立节点 / links 查关联/被引用/替代链 / tags 冷门标签卡；rebuild 只用来立刻重建；cue-* 取词器/提词器动作。",
+        "【自动为主】引导索引：turn-stopping 每 10 分钟自动 rebuild 一次（标签/cue/时间邻近/替代链），平时不用调。查看才用：stats 概况与孤立节点 / links 查关联/被引用/替代链 / tags 冷门标签卡；rebuild 只用来立刻重建。",
       parameters: {
         type: "object",
         properties: {
-          action: { type: "string", enum: ["rebuild", "stats", "links", "tags", "cue-list", "cue-events", "cue-misrecall", "cue-forget", "cue-promote", "cue-demote", "cue-stats"], description: "默认 rebuild；cue-* 取词器/提词器动作；tags=冷门标签卡" },
+          action: { type: "string", enum: ["rebuild", "stats", "links", "tags"], description: "默认 rebuild；tags=冷门标签卡" },
           tag: { type: "string", description: "tags：标签（按别名归一）" },
           keyword: { type: "string", description: "links：关键词" },
           hash: { type: "string", description: "links：hash（前缀即可）" },
@@ -16555,7 +16065,6 @@ function apply(ctx) {
       async execute(args) {
         try {
           const action = String(args?.action || "rebuild");
-          if (action.startsWith("cue-")) return cueExecute({ ...args, action: action.slice(4) });
           if (action === "tags") return tagCard(args || {});
           if (action === "stats") return guideStats();
           if (action === "links") return guideLinks(args || {});
@@ -16683,7 +16192,7 @@ const plugin = {
   apply,
 };
 
-export {hardDeleteNote, clipHeadTail, runIdleConsolidation, runIdleTimelineSourceBackfill, extractSourceUrls, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, cuepromptView, updateCuePrompt, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, searchMemoryWithTimelineFilter, timelineFilterOf, timelineFilterData, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows, reviewDueInfoOf, collectReviewDue, scanReviewDue, takeReviewDueCue, readReviewDueState };
+export {hardDeleteNote, clipHeadTail, runIdleConsolidation, runIdleTimelineSourceBackfill, extractSourceUrls, takeConsolidationSummary, readConsolidationState, archiveAttachments, inferRecordLayer, detectModality, matchRecordHits, deepRecallItems, deepRecallRaw, browseItems, browseVoid, browseRestore, summaryToolsLineOf, appendWiki, wikiPagesOf, wikiSlugOf, formatRecordRow, directChatOnce, setConnectionTrust, eventRelOf, appendEventLedger, bumpEventMainRow, EVENT_TAGS, hookRefFor, hookLineOf, hooksEnabled, locateByRef, readHookState, HOOK_MIN_CHARS, appendWorklog, panelGuard, guardWrite, writeLimit, ledgerSlugOf, ledgerRelOf, appendInteractionLedger, ledgerTailLines, bumpLedgerMainRow, openingPanelView, buildPromiseDueInjection, recallView, updateRecall, buildRelationCue, buildRelationCueWithCooldown, writeAudioIndex, renderAudioIndex, copyWorkDir, measureDir, humanBytes, apply, loadState, saveState, STATE_PATH, filterMsgsBySeq, buildInjectionText, clampToolsList, availableToolNames, buildToolNotesInjection, buildHandoffInjection, buildRecallInjection, buildDueInjection, buildOpeningInjection, buildWeatherInjection, buildGoodnightWeatherInjection, buildTimedDueInjection, todayFestivalLine, festivalView, collectPushDueRows, markPushDone, ensureOpeningLunarRows, addOpeningRow, removeOpeningRow, readOpeningRows, pruneOpeningRows, formatNowLine, ageLabelOf, modelRouteOf, sessionMemory, createSessionMemory, sessionMemoryPaths, normalizeSessionId, isSpecialKey, doctorReport, renderDoctor, resolveBackupDir, probeWritable, coreInjection, coreOptions, createSocial, detectScene, normalizeName, personIdOf, registerSocialTools, sceneLabel, socialConfigDefaults, socialPaths, searchSocialContext, backupPolicySummary, compactionStats, compactionStatusLine, noteCompaction, noteAutoSummary, compressCallsIn, nativeCompactionsIn, compressToolCallsIn, compressionKindOf, readCompactionLog, appendCompactionRecord, ingestCompactionEvent, compactionRecords, compactionSelfCheck, sendHandoff, pullHandoff, listHandoffs, compactionSuiteDetected, listAutoSummaries, deleteAutoSummary, setFactCaller, factOptions, readFactCandidates, writeFactCandidates, pendingFactCandidates, factCandidateStats, factStatusLine, parseFactCandidates, buildFactPrompt, factInventory, isDuplicateFact, extractFactCandidates, acceptFactCandidate, rejectFactCandidate, updateBackupPolicy, updateAutoSummaryPolicy, featuresView, setFeature, memoryOverview, openingUpdate, openingDelete, nowView, updateNowMode, autoSummaryConfigView, registerBackupApi, hostIsLoopback, readRequestBody, searchMemory, searchMemoryWithTimelineFilter, timelineFilterOf, timelineFilterData, personSubjects, thingSubjects, searchMemoryKeyword, searchTokensOf, ensureSearchIndex, bm25ScoreOf, searchTargets, writeMemory, voidMemory, exportArchive, briefOf, aliasesOf, mergeAliases, writeGuardOf, writeGuardCheck, similarityOf, backupNow, pruneOldSnapshots, shouldSkipBackup, backupStampOf, writeTurnDiary, writeCompactionDiary, recentDiaryExcerpt, sayingMatches, sourceOrSelf, isCompressionEvent, renameAssetImage, listAssetImages, assetDetail, arrayIndexFiles, arrayIndexFileForMonth, migrateArrayIndexIfNeeded, AUDIO_KIND, audioClassTag, buildStats, tagsOf, validateTags, checkedTags, TAG_VOCAB, clearMemos, tagCard, isVocabTag, normalizeTag, CUSTOM_TAG_MAX, CUSTOM_TAG_LEN, RARE_TAG_MAX_COUNT, recallSession, decodeSessionFile, findSessionFile, archiveSessions, scanSessionOriginals, sessionHeaderOf, findArchivedSession, rawArchiveRows, rawSessionFileName, cwdOfSlug, sha256OfFile, roundsOfSessionFile, relationInjectionLines, archiveRelationOverflow, locateMemory, jsonlHasHash, rebuildGuide, guideStats, guideLinks, guideNodes, addSource, listSources, findSources, sourceStats, loadSources, sourceTag, entryProvenance, sourceIndex, runAutoSummary, pendingTurns, autoSummaryOptions, buildAutoSummaryEntry, buildSummaryPrompt, summaryStyleLine, parseSummaryText, summaryInputOf, callWithThinkingRetry, setAutoSummaryCaller, defaultConfig, loadConfig, AUTO_SUMMARY_PREFIX, createRules, parseRulesMarkdown, formatRuleRow, rulesForSearch, parseTimeBound, handleRecord, searchRecords, searchRecordsGrouped, addSubject, subjectRows, voidRecord, unvoidRecord, isStaleInjection, addRecord, removeRecord, recordRows, reviewDueInfoOf, collectReviewDue, scanReviewDue, takeReviewDueCue, readReviewDueState };
 export default plugin;
 
 

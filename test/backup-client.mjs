@@ -155,7 +155,7 @@ const renderTab = (tab) => {
 const tabJoined = renderTab("features").join("|");
 // 2026-11-27：备份并入设置页 tab；2026-12-09：版本区撤掉，第五个 tab 改叫「备份」
 check("合并页六个 tab 都在", ["记忆", "功能开关", "记忆查看", "自动摘要", "会话记忆", "备份"].every((t) => tabJoined.includes(t)), tabJoined.slice(0, 200));
-check("取词器搬进功能开关", /h\(CuePromptCard\)/.test(src) && src.indexOf("h(CuePromptCard)") < src.indexOf("function BackupPanel"), "cue card 位置");
+check("取词器/提词器面板已删除", !/CuePromptCard|取词器 \/ 提词器/.test(src), "cue card gone");
 // 2026-12-09（丹阳）：QQ 观察器 2026-11-22 下线，那张「省 token」卡连两个接口一起撤了
 check("观察器设置整块撤掉（features 只剩功能开关）",
   /tab === 'features' \? h\(FeaturesPanel\)/.test(src.replace(/\s+/g, " ")) && !/ObserverPanel/.test(src) && !src.includes("省 token（观察器）"),
@@ -187,7 +187,6 @@ check("备份面板还在", /function BackupPanel\(/.test(backupJoined));
 check("备份按钮还在", backupJoined.includes("立即备份一次") && backupJoined.includes("保存设置"));
 check("备份状态卡片还在", backupJoined.includes("当前状态") && backupJoined.includes("上下文压缩") && backupJoined.includes("待确认事实"));
 check("没再单独注册备份页", !/id: 'puppet-backup'/.test(backupJoined));
-check("取词器不再留在备份页", !/const cueCard = cue/.test(backupJoined));
 
 // ---- 自动摘要页：只留摘要相关 ----
 check("自动摘要页有标题", autoJoined.includes("自动摘要"));
