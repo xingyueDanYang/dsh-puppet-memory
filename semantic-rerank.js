@@ -17,7 +17,8 @@ import { semanticActiveRows, semanticQueryUnits, embedText, rankSemanticDocs } f
 import { readUserProfile } from "./lib/user-profile.js";
 
 export const SEMANTIC_RERANK_DEFAULTS = {
-  enabled: false,
+  enabled: true,
+  minQueryChars: 6,
   topK: 5,
   threshold: 0.8,
   endpoint: "http://127.0.0.1:52097/v1/embeddings",
@@ -159,6 +160,10 @@ export async function semanticRerankForTurn(args) {
   const fetchImpl = a.fetchImpl || fetch;
   const err = typeof a.onError === "function" ? a.onError : function () {};
   const note = typeof a.onNote === "function" ? a.onNote : function () {};
+  // 2027-01-02：短句闸（同 semanticSource.auto 的 minQueryChars 口径）——「重启好了」「好的」「在吗」这种先不跑。
+  const plainChars = text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "").length;
+  const minQ = Number.isFinite(Number(c.minQueryChars)) && Number(c.minQueryChars) > 0 ? Number(c.minQueryChars) : 6;
+  if (plainChars < minQ) { note("太短（" + plainChars + " 个实字 < " + minQ + "），这轮不算"); return null; }
   const rows = semanticActiveRows(memDir);
   if (!rows.length) return null;
   let base = [];

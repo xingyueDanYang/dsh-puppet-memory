@@ -32,7 +32,7 @@ async function* fakeStream(request) {
   llmPrompts.push(prompt);
   let text = "";
   if (prompt.includes("扩写助手")) text = JSON.stringify({ expansions: ["吃不了辣的零食", "辣的都不能吃"] });
-  else if (prompt.includes("重排员")) text = prompt.includes("早上好") ? JSON.stringify({ pick: 0 }) : JSON.stringify({ pick: 1 });
+  else if (prompt.includes("重排员")) text = prompt.includes("今天天气") ? JSON.stringify({ pick: 0 }) : JSON.stringify({ pick: 1 });
   yield { type: "text-delta", text };
   yield { type: "finish", reason: { kind: "stop" } };
 }
@@ -59,7 +59,7 @@ let applyErr = ""; try { mod.apply(ctx); } catch (err) { applyErr = err?.message
 ok("apply() 不抛异常", !applyErr, applyErr);
 const rawPreStep = handlers.get("agent/pre-step")?.[0];
 ok("pre-step 注册上了", typeof rawPreStep === "function");
-ok("功能开关列表里有 semanticRerank", (mod.featuresView?.().items || []).some((x) => x.id === "semanticRerank"));
+ok("功能开关列表不再列 semanticRerank（开关搬到插件页组件）", !(mod.featuresView?.().items || []).some((x) => x.id === "semanticRerank"));
 
 const mkAgent = (id) => ({ session: { header: { id, cwd: "E:/tmp", origin: "web" }, snapshotEvents: () => [], events: [] }, ctx: { get: () => null } });
 const say = (decision) => (decision?.messages || []).map((m) => (Array.isArray(m.content) ? m.content.map((b) => b.text || "").join("") : String(m.content || ""))).join("\n");
@@ -69,26 +69,42 @@ async function turn(agent, text) {
   return say(decision);
 }
 
+// 组件还没加载（插件页里被关/被移除）→ 即使 config 没问题，也不跑重排
+const a0 = mkAgent("rerank-s0");
+await turn(a0, "热身一句");
+const gotOff = await turn(a0, "那个东西叫什么来着");
+ok("组件没加载：不注入、不调模型", !gotOff.includes("语义候选·重排") && llmPrompts.length === 0 && embedCalls === 0, "llm=" + llmPrompts.length + " emb=" + embedCalls);
+
+// 插件页的独立组件：加载 → 激活主插件 pre-step 里的重排块
+const comp = await import(new URL("../semantic-rerank-component.js", import.meta.url).href);
+let compErr = ""; try { comp.apply(ctx); } catch (err) { compErr = err?.message || String(err); }
+ok("组件 apply 不抛异常", !compErr, compErr);
+ok("组件加载后语义重排激活", mod.isSemanticRerankComponentActive?.() === true);
+
 const a1 = mkAgent("rerank-s1");
 const warm = await turn(a1, "热身一句");
 ok("首轮 cardsOnly：不注入、不调嵌入、不调模型", !warm.includes("语义候选·重排") && embedCalls === 0 && llmPrompts.length === 0, "emb=" + embedCalls + " llm=" + llmPrompts.length);
-const got = await turn(a1, "那个东西");
+const got = await turn(a1, "那个东西叫什么来着");
 ok("新用户消息：注入【记忆·语义候选·重排】", got.includes("【记忆·语义候选·重排】"), got.slice(-300));
 ok("块里有正文与 hash、写明只是候选", got.includes("不能吃辣") && got.includes("#u0000000") && got.includes("只是候选") && got.includes("不是字面命中"));
 ok("先扩写再重排：这轮调两次模型", llmPrompts.length === 2, "llm=" + llmPrompts.length);
-ok("第一次是扩写（含原话），第二次是重排（带候选和画像）", llmPrompts[0].includes("扩写助手") && llmPrompts[0].includes("那个东西") && llmPrompts[1].includes("重排员") && llmPrompts[1].includes("【候选】") && llmPrompts[1].includes("[1] 标题：饮食") && llmPrompts[1].includes("【用户画像·供参考】") && llmPrompts[1].includes("不吃辣、不抽烟"), llmPrompts[1].slice(0, 160));
+ok("第一次是扩写（含原话），第二次是重排（带候选和画像）", llmPrompts[0].includes("扩写助手") && llmPrompts[0].includes("那个东西叫什么来着") && llmPrompts[1].includes("重排员") && llmPrompts[1].includes("【候选】") && llmPrompts[1].includes("[1] 标题：饮食") && llmPrompts[1].includes("【用户画像·供参考】") && llmPrompts[1].includes("不吃辣、不抽烟"), llmPrompts[1].slice(0, 160));
 
 const before = llmPrompts.length;
-const got2 = await turn(a1, "早上好");
+const got2 = await turn(a1, "今天天气挺好的呀");
 ok("重排选 0：这轮不带重排块", !got2.includes("语义候选·重排"));
 ok("选 0 那轮仍调了两次模型", llmPrompts.length === before + 2, "llm=" + llmPrompts.length);
+
+const beforeS = llmPrompts.length; const eS = embedCalls;
+const gotShort = await turn(a1, "重启好了");
+ok("短句闸：重启好了（4 实字）不跑、不调模型、不嵌", !gotShort.includes("语义候选·重排") && llmPrompts.length === beforeS && embedCalls === eS, "llm=" + llmPrompts.length + " emb=" + embedCalls);
 
 // 关掉开关 → 新会话不调、不注入
 const cfgPath = path.join(TMP, "config.json"); const c = JSON.parse(fs.readFileSync(cfgPath, "utf8")); c.semanticRerank.enabled = false; fs.writeFileSync(cfgPath, J(c), "utf8");
 const before2 = llmPrompts.length; const e2 = embedCalls;
 const a2 = mkAgent("rerank-s2");
 await turn(a2, "热身一句");
-const got3 = await turn(a2, "那个东西");
+const got3 = await turn(a2, "那个东西叫什么来着");
 ok("关掉开关：不注入、不调模型、不嵌", !got3.includes("语义候选·重排") && llmPrompts.length === before2 && embedCalls === e2, "llm=" + llmPrompts.length);
 
 if (fails.length) { console.error("✗ semantic-rerank-inject：" + pass + " 通过，" + fails.length + " 失败"); for (const f of fails) console.error("  - " + f); process.exit(1); }

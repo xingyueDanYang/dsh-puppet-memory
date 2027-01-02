@@ -42,52 +42,62 @@ const fetchImpl = async (url, opts) => {
 
 {
   calls.length = 0; const e0 = embedCalls;
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: {}, chat: chatOf([]), fetchImpl });
-  ok("默认关：返回 null、不嵌、不调模型", r === null && calls.length === 0 && embedCalls === e0, "calls=" + calls.length);
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: false }, chat: chatOf([]), fetchImpl });
+  ok("enabled:false：返回 null、不嵌、不调模型", r === null && calls.length === 0 && embedCalls === e0, "calls=" + calls.length);
+}
+{
+  calls.length = 0; embedCalls = 0;
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "重启好了", cfg: {}, chat: chatOf([]), fetchImpl });
+  ok("短句闸：<6 实字不跑（「重启好了」4 字）", r === null && calls.length === 0 && embedCalls === 0, "calls=" + calls.length + " emb=" + embedCalls);
+}
+{
+  calls.length = 0; embedCalls = 0;
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "重启好了", cfg: { minQueryChars: 2 }, chat: chatOf([J({ expansions: [] }), J({ pick: 0 })]), fetchImpl });
+  ok("短句闸可配：minQueryChars=2 时短句照跑", calls.length === 2, "calls=" + calls.length);
 }
 {
   calls.length = 0; embedCalls = 0;
   const pickTarget = (prompt) => { const m = prompt.match(/\[(\d+)\] 标题：饮食/); return m ? J({ pick: Number(m[1]) }) : J({ pick: 0 }); };
   const chat = chatOf([J({ expansions: ["吃不了辣的东西"] }), pickTarget]);
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: { enabled: true }, chat, fetchImpl });
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true }, chat, fetchImpl });
   ok("重排选中扩写带进来的那条", !!r && r.id === "u000000000000001" && r.layer === "user", r && r.id);
   ok("候选池 = 向量 top5 + 扩写新增 1 = 6", !!r && r.nCandidates === 6 && r.expansions === 1 && r.pick >= 6, JSON.stringify(r && { n: r.nCandidates, pick: r.pick, ex: r.expansions }));
   ok("块写明只是候选、带 hash 和原文", !!r && r.block.includes("只是候选") && r.block.includes("#u0000000") && r.block.includes("不能吃辣") && r.block.includes("不相关就忽略"), r && r.block);
-  ok("先扩写再重排，prompt 各含关键词", calls.length === 2 && calls[0].includes("扩写助手") && calls[0].includes("那个东西") && calls[1].includes("重排员") && calls[1].includes("标题：游戏") && calls[1].includes("标题：饮食"), "calls=" + calls.length);
+  ok("先扩写再重排，prompt 各含关键词", calls.length === 2 && calls[0].includes("扩写助手") && calls[0].includes("那个东西叫什么来着") && calls[1].includes("重排员") && calls[1].includes("标题：游戏") && calls[1].includes("标题：饮食"), "calls=" + calls.length);
   ok("带画像：重排 prompt 含画像正文", calls[1].includes("【用户画像·供参考】") && calls[1].includes("不吃辣、不抽烟"));
   ok("嵌入次数：原问法 1 + 扩写 1", embedCalls === 2, "emb=" + embedCalls);
 }
 {
   calls.length = 0;
   const chat = chatOf([J({ pick: 1 })]);
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: { enabled: true, withProfile: false, expand: { enabled: false } }, chat, fetchImpl });
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true, withProfile: false, expand: { enabled: false } }, chat, fetchImpl });
   ok("关扩写：只调一次模型（重排）", calls.length === 1 && calls[0].includes("重排员"), "calls=" + calls.length);
   ok("withProfile=false：不带画像", !calls[0].includes("【用户画像·供参考】") && !calls[0].includes("不吃辣、不抽烟"));
   ok("关扩写时仍按向量 top1 选（游戏条）", !!r && r.id === "u000000000000002" && r.expansions === 0, r && r.id);
 }
 {
   const notes = [];
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: { enabled: true, expand: false }, chat: chatOf([J({ pick: 0 })]), fetchImpl, onNote: (m) => notes.push(String(m)) });
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true, expand: false }, chat: chatOf([J({ pick: 0 })]), fetchImpl, onNote: (m) => notes.push(String(m)) });
   ok("重排选 0：不带、记一行说明", r === null && notes.some((m) => m.includes("不相关")), notes.join("|"));
 }
 {
   const notes = [];
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: { enabled: true, expand: false }, chat: chatOf(["胡言乱语"]), fetchImpl, onNote: (m) => notes.push(String(m)) });
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true, expand: false }, chat: chatOf(["胡言乱语"]), fetchImpl, onNote: (m) => notes.push(String(m)) });
   ok("重排输出无法解析：不带、不炸", r === null && notes.some((m) => m.includes("无法解析")), notes.join("|"));
 }
 {
   const chat = chatOf(["不是JSON", J({ pick: 1 })]);
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: { enabled: true }, chat, fetchImpl });
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true }, chat, fetchImpl });
   ok("扩写输出坏了：退回纯向量候选仍能重排", !!r && r.id === "u000000000000002" && r.expansions === 0, r && r.id);
 }
 {
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西", cfg: { enabled: true }, fetchImpl });
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true }, fetchImpl });
   ok("没有模型调用器：返回 null", r === null);
 }
 {
   const rows = sr.semanticActiveRows(TMP);
   ok("semanticActiveRows 过滤掉已删条目", rows.length === 7 && !rows.some((x) => x.id === "u-deleted-xxxxxx"), "rows=" + rows.length);
-  const base = await rr.semanticRerankCandidates({ rows, text: "那个东西", cfg: { enabled: true, threshold: 0.8 }, fetchImpl });
+  const base = await rr.semanticRerankCandidates({ rows, text: "那个东西叫什么来着", cfg: { enabled: true, threshold: 0.8 }, fetchImpl });
   ok("候选取 top5、不含已删条目", base.length === 5 && !base.some((x) => x.id === "u-deleted-xxxxxx") && base[0].id === "u000000000000002", JSON.stringify(base.map((x) => x.id)));
 }
 {

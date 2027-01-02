@@ -14,3 +14,7 @@
     # 关掉后 /dsh-puppet-memory-duty 路由不挂，面板与侧栏行也不出现。
     - id: dsh-puppet-memory-duty
       name: dsh-puppet-memory/duty
+    # 2027-01-02：语义候选重排也是同一包里的独立组件（插件页「包含的组件」里能看见、能开关）。
+    # 默认开。不要的人在 profile 的 cordis.patch.yml 里给 dsh-puppet-memory-semantic-rerank 加 disabled: true。
+    - id: dsh-puppet-memory-semantic-rerank
+      name: dsh-puppet-memory/semantic-rerank

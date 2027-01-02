@@ -111,6 +111,12 @@ import { foldText, expandQueryText, mergeGroups, parseLexiconLines, SEED_GROUPS 
 import { renderUserBackgroundBlock, userBgPathOf } from "./lib/userbg.js";
 import { readUserProfile, userProfilePathOf, USER_PROFILE_DEFAULT_MAX, validateUserProfileSources, renderUserProfileBlock, userProfileVisibleText, appendUserProfileLine, mergeUserProfileSet } from "./lib/user-profile.js";
 import { reviewDueInfoOf } from "./lib/review-date.js";
+
+// 2027-01-02：语义候选重排现在由插件页的独立组件（semantic-rerank-component.js）开关。
+// 组件加载时置 true；组件停用 / 卸载时置 false。没有这个组件就不跑 pre-step 里的重排。
+let semanticRerankComponentActive = false;
+export function setSemanticRerankComponentActive(v) { semanticRerankComponentActive = v === true; }
+export function isSemanticRerankComponentActive() { return semanticRerankComponentActive; }
 import { judgePending as judgePoolPending } from "./lib/session-pool-judge.js";
 import { WEATHER_DEFAULTS, buildWeatherLine, isGoodnightText, isGoodnightTime } from "./lib/weather.js";
 import { shouldExtract, buildExtractPrompt, parseExtracted } from "./lib/relation-extract.js";
@@ -1145,9 +1151,9 @@ function defaultConfig() {
     semanticSource: { enabled: false, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 4000, topK: 8, minScore: 0, chunkChars: 240, chunkStep: 200, maxChars: 220, maxBlockChars: 2600,
       // 2026-12-29：每轮 pre-step 自动「顺手取回」一小条长期来源候选（默认关；topK 1 / 单条 120 字 / 阈值 0.78 / 整块 420 字 / 短句不算）
       auto: { enabled: false, topK: 1, minScore: 0.78, maxChars: 120, maxBlockChars: 420, minQueryChars: 6 } },
-    // 2027-01-02：语义候选重排（独立可选组件，默认关）。原问法向量 topK（可并扩写候选）→ 模型带用户画像重排 → pick 0 不带。
-    // 一次要调两回模型（扩写一轮、重排一轮）；关着不加载、不读索引、不调模型。实验见 docs/语义召回.md。
-    semanticRerank: { enabled: false, topK: 5, threshold: 0.8, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200,
+    // 2027-01-02：语义候选重排（插件页独立组件；组件加载才跑，插件页/ patch 可关）。原问法向量 topK（可并扩写候选）→ 模型带用户画像重排 → pick 0 不带。
+    // 一次要调两回模型（扩写一轮、重排一轮）。enabled 是内部闸（默认 true，组件在时才看它）；minQueryChars 是短句闸（同 semanticSource.auto 口径）。实验见 docs/语义召回.md。
+    semanticRerank: { enabled: true, minQueryChars: 6, topK: 5, threshold: 0.8, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200,
       expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 900 },
       withProfile: true, poolMax: 12, rerankTimeoutMs: 30000, rerankMaxTokens: 80, maxChars: 320, model: null },
     inject: {
@@ -4800,7 +4806,6 @@ const FEATURE_TOGGLES = [
   { id: "relationExtract", label: "写入侧关系抽取", desc: "出现金额/日期/欠还/生日时，自动把事实抽成记录册（主词｜属性｜状态+确定性/来源/日期）；会多一次小模型调用", group: "relationExtract", def: false },
   { id: "social", label: "多人多群记忆", desc: "群聊与多人身份分区：同一人跨群识别、信息按群隔离（只跟一个人聊可以关）", group: "social", def: false },
   { id: "semanticRecall", label: "语义候选（实验）", desc: "按意思相近带 1 条候选（阈值 0.60）；要先跑 tools/semantic-index.mjs build 并起本地 bge embedding 服务", group: "semanticRecall", def: false },
-  { id: "semanticRerank", label: "语义候选重排（实验）", desc: "原问法向量 top5（可并扩写候选）让模型带画像重排，选不中就 0 不带；要多两轮模型调用，得先有语义索引", group: "semanticRerank", def: false },
 ];
 
 // 2026-11-23：顺手取回（强弱提示）的面板读写。之前这块没有 UI，只能靠 memory_admin 调。
@@ -13929,7 +13934,7 @@ function apply(ctx) {
             // 原问法向量 top5（可并扩写候选）→ 模型带用户画像重排 → 只带 pick 的那一条；pick 0 / 解析失败 / 超时都静默跳过。
             try {
               const rrcfg = (cfgLive && cfgLive.semanticRerank) || {};
-              if (!cardsOnly && !suppressed.has("semantic") && rrcfg.enabled === true && userText
+              if (!cardsOnly && !suppressed.has("semantic") && semanticRerankComponentActive && rrcfg.enabled !== false && userText
                 && phaseUserKey && lastUserInjected.get(sessionId) !== phaseUserKey) {
                 const rrMod = await import("./semantic-rerank.js");
                 const rrModel = rrcfg.model && typeof rrcfg.model === "object" ? rrcfg.model : null;
