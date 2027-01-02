@@ -6,6 +6,8 @@
 
   - **语义候选重排改挂插件页独立组件 + 短句闸（2027-01-02）**：新增 semantic-rerank-component.js（cordis.patch.yml 条目 dsh-puppet-memory-semantic-rerank / name dsh-puppet-memory/semantic-rerank；package.json exports/files）；index.js pre-step 改为只在组件激活时跑（导出 setSemanticRerankComponentActive）；FEATURE_TOGGLES 去掉 semanticRerank 项；config.semanticRerank.enabled 默认 true（内部闸）；新增 minQueryChars=6 短句闸（同 semanticSource.auto 口径，「重启好了」4 实字不跑）。测试：semantic-rerank 21 项、semantic-rerank-inject 15 项；全量 171/171。
 
+  - **semanticRerank 扩写诊断与容错（2027-01-02）**：expand.maxTokens 900→2400；parseExpansions 容错（任意位置代码围栏/前后废话/根数组/尾逗号/文本内平衡对象）；扩写失败 diag 记原始回复长度+片段+耗时，成功记条数耗时；返回带 ms/expandMs。测试 semantic-rerank 28 项、inject 15 项；全量 171/171。需重启。
+
 - **0.77.0（2027-01-01，正式版）**：0.76.0 之后攒的一批——对话区间屏蔽、用户画像两段式、重要节日零点、删取词器/提词器、审后修复、现在卡 + 笔记目录。细目见下。
 
   - **「现在」卡 + 记忆目录（2027-01-01）**：丹阳「笔记本用的不多、写得很多」「要灵活引用已经记录的各种内容」。新增 `lib/now-directory.js`：① `【现在】当前任务（自动）` —— 状态卡（带年龄，≥3 天没改标「可能过时」）＋未完成待办前 3 条＋最近工作日志 2 行＋最近一条笔记；第 2 轮起内容变了就补（首轮仍只给三张卡）。② `【笔记目录·常驻】`：丹阳说「你把你认为需要的笔记名字放上去，没法用名字/关键词触发的只能靠这个，不常用的放了也没用」——改为**雪风手挑**的名单 `behavior/note-index.jsonl`（`{hash,name}`，每轮在、内容变了才补，一行 `名字 #hash8`），不再自动按最新排；没列的可照旧 `memory_read mode=search`。新增 `test/now-directory.mjs`。

@@ -1154,7 +1154,7 @@ function defaultConfig() {
     // 2027-01-02：语义候选重排（插件页独立组件；组件加载才跑，插件页/ patch 可关）。原问法向量 topK（可并扩写候选）→ 模型带用户画像重排 → pick 0 不带。
     // 一次要调两回模型（扩写一轮、重排一轮）。enabled 是内部闸（默认 true，组件在时才看它）；minQueryChars 是短句闸（同 semanticSource.auto 口径）。实验见 docs/语义召回.md。
     semanticRerank: { enabled: true, minQueryChars: 6, topK: 5, threshold: 0.8, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200,
-      expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 900 },
+      expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 2400 },
       withProfile: true, poolMax: 12, rerankTimeoutMs: 30000, rerankMaxTokens: 80, maxChars: 320, model: null },
     inject: {
       maxChars: DEFAULT_INJECT_MAX,
@@ -13951,7 +13951,7 @@ function apply(ctx) {
                   const hayR = [recallText, semanticText, sayingText, loreText, circleText, sourceAutoText].join("\n");
                   if (rr && rr.block && !hayR.includes(String(rr.id).slice(0, 8))) {
                     rerankText = rr.block;
-                    diag(`语义重排候选：${rr.layer} #${String(rr.id).slice(0, 8)} ${Number(rr.score || 0).toFixed(3)}（候选池 ${rr.nCandidates} 条，扩写 ${rr.expansions} 条${rr.withProfile ? "，带画像" : ""}）`);
+                    diag(`语义重排候选：${rr.layer} #${String(rr.id).slice(0, 8)} ${Number(rr.score || 0).toFixed(3)}（候选池 ${rr.nCandidates} 条，扩写 ${rr.expansions} 条${rr.withProfile ? "，带画像" : ""}，用时 ${Number(rr.ms || 0)}ms / 扩写 ${Number(rr.expandMs || 0)}ms）`);
                   }
                 } else {
                   diag("语义重排候选跳过：拿不到 llm 服务或模型路由");

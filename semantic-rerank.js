@@ -23,7 +23,7 @@ export const SEMANTIC_RERANK_DEFAULTS = {
   threshold: 0.8,
   endpoint: "http://127.0.0.1:52097/v1/embeddings",
   timeoutMs: 1200,
-  expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 900 },
+  expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 2400 },
   withProfile: true,
   poolMax: 12,
   rerankTimeoutMs: 30000,
@@ -96,19 +96,78 @@ export function buildRerankPrompt(opts) {
   return parts.join("\n\n");
 }
 
+function braceObjects(text) {
+  const out = [];
+  const s = String(text || "");
+  for (let start = 0; start < s.length; start += 1) {
+    if (s[start] !== "{") continue;
+    let depth = 0;
+    let inStr = false;
+    let esc = false;
+    for (let i = start; i < s.length; i += 1) {
+      const ch = s[i];
+      if (inStr) {
+        if (esc) { esc = false; continue; }
+        if (ch === "\\") { esc = true; continue; }
+        if (ch === '"') inStr = false;
+        continue;
+      }
+      if (ch === '"') { inStr = true; continue; }
+      if (ch === "{") depth += 1;
+      else if (ch === "}") {
+        depth -= 1;
+        if (depth === 0) { out.push(s.slice(start, i + 1)); start = i; break; }
+      }
+    }
+  }
+  return out;
+}
+
+function expansionsOfParsed(obj) {
+  if (!obj) return null;
+  if (Array.isArray(obj)) return obj;
+  if (Array.isArray(obj.expansions)) return obj.expansions;
+  return null;
+}
+
 export function parseExpansions(raw, maxCount) {
   const cap = Number.isFinite(Number(maxCount)) && Number(maxCount) > 0 ? Number(maxCount) : 8;
   let t = String(raw || "").trim();
-  t = t.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
-  const m = t.match(/\{[\s\S]*\}/);
-  let obj = null;
-  try { obj = JSON.parse(m ? m[0] : t); } catch {}
-  const arr = obj && Array.isArray(obj.expansions) ? obj.expansions : [];
+  // 2027-01-02 打磨：容错——代码围栏可能不在开头/结尾；模型可能在 JSON 前后带话；可能回纯数组或带尾逗号。
+  t = t.replace(/\x60{3}[A-Za-z0-9_-]*/g, "").trim();
+  const tryText = function (txt) {
+    let obj = null;
+    try { obj = JSON.parse(txt); } catch {}
+    let got = expansionsOfParsed(obj);
+    if (got) return got;
+    try {
+      const fixed = String(txt).replace(/,\s*([\]}])/g, "$1");
+      obj = JSON.parse(fixed);
+      got = expansionsOfParsed(obj);
+      if (got) return got;
+    } catch {}
+    return null;
+  };
+  let arr = tryText(t);
+  if (!arr) {
+    const objs = braceObjects(t);
+    for (let i = 0; i < objs.length; i += 1) {
+      const got = tryText(objs[i]);
+      if (got && got.length) { arr = got; break; }
+    }
+  }
+  if (!arr) {
+    const m = t.match(/\[[\s\S]*\]/);
+    if (m) { const got = tryText(m[0]); if (got) arr = got; }
+  }
   const out = [];
-  for (const x of arr) {
-    const s = String(x == null ? "" : x).trim();
-    if (!s || s.length > 120) continue;
-    if (!out.includes(s)) out.push(s);
+  for (const x of (arr || [])) {
+    let v = "";
+    if (typeof x === "string") v = x;
+    else if (x && typeof x === "object") v = String(x.query || x.q || x.text || x.expansion || "");
+    v = v.trim();
+    if (!v || v.length > 120) continue;
+    if (!out.includes(v)) out.push(v);
     if (out.length >= cap) break;
   }
   return out;
@@ -160,6 +219,7 @@ export async function semanticRerankForTurn(args) {
   const fetchImpl = a.fetchImpl || fetch;
   const err = typeof a.onError === "function" ? a.onError : function () {};
   const note = typeof a.onNote === "function" ? a.onNote : function () {};
+  const tStart = Date.now();
   // 2027-01-02：短句闸（同 semanticSource.auto 的 minQueryChars 口径）——「重启好了」「好的」「在吗」这种先不跑。
   const plainChars = text.toLowerCase().replace(/[\s\p{P}\p{S}]+/gu, "").length;
   const minQ = Number.isFinite(Number(c.minQueryChars)) && Number(c.minQueryChars) > 0 ? Number(c.minQueryChars) : 6;
@@ -173,12 +233,21 @@ export async function semanticRerankForTurn(args) {
   const pool = new Map();
   for (const h of base) pool.set(h.id, h);
   let expansions = [];
+  let expandMs = 0;
   if (c.expand && c.expand.enabled !== false) {
+    const tExp = Date.now();
     try {
       const rawExp = await a.chat(buildExpansionPrompt(text), { maxTokens: c.expand.maxTokens, timeoutMs: c.expand.timeoutMs });
+      expandMs = Date.now() - tExp;
       expansions = parseExpansions(rawExp, c.expand.count).filter(function (x) { return x !== text; });
-      if (!expansions.length) note("扩写没有拿到可用结果，只用向量候选");
-    } catch (e) { try { err(e); } catch {} }
+      if (!expansions.length) {
+        const rawStr = String(rawExp == null ? "" : rawExp);
+        const preview = rawStr.replace(/\s+/g, " ").trim().slice(0, 120);
+        note("扩写没有拿到可用结果（原始回复 " + rawStr.length + " 字：" + (preview || "（空）") + "；" + expandMs + "ms），只用向量候选");
+      } else {
+        note("扩写 " + expansions.length + " 条（" + expandMs + "ms）");
+      }
+    } catch (e) { expandMs = Date.now() - tExp; try { err(e); } catch {} }
   }
   if (expansions.length) {
     for (const ex of expansions) {
@@ -205,8 +274,8 @@ export async function semanticRerankForTurn(args) {
     rawPick = await a.chat(buildRerankPrompt({ query: text, candidates: cands, profile: profileText }), { maxTokens: c.rerankMaxTokens, timeoutMs: c.rerankTimeoutMs });
   } catch (e) { try { err(e); } catch {} return null; }
   const pick = parseRerankPick(rawPick, cands.length);
-  if (pick === null) { note("模型输出无法解析为重排序号，这轮不带"); return null; }
-  if (pick === 0) { note("重排认为 " + cands.length + " 条候选都不相关，这轮不带"); return null; }
+  if (pick === null) { note("模型输出无法解析为重排序号，这轮不带（总 " + (Date.now() - tStart) + "ms）"); return null; }
+  if (pick === 0) { note("重排认为 " + cands.length + " 条候选都不相关，这轮不带（总 " + (Date.now() - tStart) + "ms）"); return null; }
   const hit = cands[pick - 1];
   if (!hit) return null;
   return {
@@ -219,6 +288,8 @@ export async function semanticRerankForTurn(args) {
     nCandidates: cands.length,
     expansions: expansions.length,
     withProfile: Boolean(profileText),
+    expandMs: expandMs,
+    ms: Date.now() - tStart,
     block: formatRerankedCandidate(hit, { maxChars: c.maxChars }),
   };
 }

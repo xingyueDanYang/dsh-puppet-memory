@@ -86,9 +86,12 @@ const fetchImpl = async (url, opts) => {
   ok("重排输出无法解析：不带、不炸", r === null && notes.some((m) => m.includes("无法解析")), notes.join("|"));
 }
 {
-  const chat = chatOf(["不是JSON", J({ pick: 1 })]);
-  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true }, chat, fetchImpl });
+  const notes = [];
+  const chat = chatOf(["不是JSON，模型随便说了点东西", J({ pick: 1 })]);
+  const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true }, chat, fetchImpl, onNote: (m) => notes.push(String(m)) });
   ok("扩写输出坏了：退回纯向量候选仍能重排", !!r && r.id === "u000000000000002" && r.expansions === 0, r && r.id);
+  ok("扩写失败：diag 记了原始回复长度+片段+耗时", notes.some((m) => m.includes("原始回复") && m.includes("不是JSON") && /\d+ms/.test(m)), notes.join(" | "));
+  ok("返回带耗时字段 ms / expandMs", typeof r.ms === "number" && typeof r.expandMs === "number" && r.ms >= 0, JSON.stringify({ ms: r.ms, expandMs: r.expandMs }));
 }
 {
   const r = await rr.semanticRerankForTurn({ memDir: TMP, text: "那个东西叫什么来着", cfg: { enabled: true }, fetchImpl });
@@ -106,6 +109,15 @@ const fetchImpl = async (url, opts) => {
   ok("parseExpansions 去重并截到 count", ex.length === 2 && ex[0] === "a" && ex[1] === "b", JSON.stringify(ex));
   const b = rr.formatRerankedCandidate({ layer: "user", id: "u000000000000001", text: "饮食：不能吃辣" }, { maxChars: 320 });
   ok("formatRerankedCandidate 带层标签/hash/提示", b.includes("[用户档案]") && b.includes("#u0000000") && b.includes("不是字面命中"));
+}
+
+{
+  const fence = "好的，以下是扩写：\n\x60\x60\x60json\n" + J({ expansions: ["a", "b"] }) + "\n\x60\x60\x60\n希望有用";
+  ok("解析容错：前后带话+代码围栏", JSON.stringify(rr.parseExpansions(fence, 8)) === JSON.stringify(["a", "b"]), JSON.stringify(rr.parseExpansions(fence, 8)));
+  ok("解析容错：纯数组", JSON.stringify(rr.parseExpansions(J(["x", "y"]), 8)) === JSON.stringify(["x", "y"]));
+  ok("解析容错：尾逗号", JSON.stringify(rr.parseExpansions('{"expansions":["c","d",]}', 8)) === JSON.stringify(["c", "d"]));
+  ok("解析容错：废话里夹对象", JSON.stringify(rr.parseExpansions('说明 {不是json} 然后 {"expansions":["e"]}', 8)) === JSON.stringify(["e"]));
+  ok("解析容错：截断 JSON 返回空不抛错", JSON.stringify(rr.parseExpansions('{"expansions":["f","g"', 8)) === JSON.stringify([]));
 }
 
 if (fails.length) { console.error("✗ semantic-rerank：" + pass + " 通过，" + fails.length + " 失败"); for (const f of fails) console.error("  - " + f); process.exit(1); }
