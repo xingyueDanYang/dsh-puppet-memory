@@ -1,0 +1,219 @@
+// semantic-rerank.js — 2027-01-02 语义候选重排（独立可选组件；默认关）
+//
+// 每轮新用户消息（pre-step）：
+//   1) 原问法向量 topK（复用 semantic-recall.js 的现行索引 + 生效行过滤）；
+//   2) 可选：让模型把用户的话扩写（口语→书面、纠错、指代补全、关键词），把扩写命中的候选并进池子；
+//   3) 把候选（标题 + 正文前 200 字）连同用户画像交给模型重排，只选 1 条；选 0 = 不相关，这轮不带；
+//   4) 返回「【记忆·语义候选·重排】」一块候选提示（只是候选，不是字面命中）。
+//
+// 只有 config.semanticRerank.enabled === true 时，主插件 pre-step 才会动态 import 这个模块并调用。
+// 关着：不加载、不读索引、不发请求、不调模型。不改原条目 / 索引 / 工具表 / 记忆 schema。
+//
+// 2027-01-02 实验（43 条自写问法，非盲测；口径见 docs/语义召回.md）：
+//   原问法向量 top1 39/43；带画像重排 43/43；综合（top5 ∪ 扩写候选 → 带画像重排）43/43；
+//   负样 12 条重排都选 0。模型是 deepseek-chat（实际 deepseek-flash），temperature 0。
+
+import { semanticActiveRows, semanticQueryUnits, embedText, rankSemanticDocs } from "./semantic-recall.js";
+import { readUserProfile } from "./lib/user-profile.js";
+
+export const SEMANTIC_RERANK_DEFAULTS = {
+  enabled: false,
+  topK: 5,
+  threshold: 0.8,
+  endpoint: "http://127.0.0.1:52097/v1/embeddings",
+  timeoutMs: 1200,
+  expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 900 },
+  withProfile: true,
+  poolMax: 12,
+  rerankTimeoutMs: 30000,
+  rerankMaxTokens: 80,
+  maxChars: 320,
+  model: null,
+};
+
+export function mergeRerankConfig(raw) {
+  const d = SEMANTIC_RERANK_DEFAULTS;
+  const r = raw && typeof raw === "object" ? raw : {};
+  const e = r.expand && typeof r.expand === "object" ? r.expand : (r.expand === false ? { enabled: false } : {});
+  return { ...d, ...r, expand: { ...d.expand, ...e } };
+}
+
+const LAYER_LABEL = { user: "用户档案", memo: "便签", lorebook: "书签", sayings: "常言", circle: "圈子印象" };
+
+export function formatRerankedCandidate(hit, opts) {
+  const o = opts || {};
+  const maxChars = Number.isFinite(Number(o.maxChars)) && Number(o.maxChars) > 0 ? Number(o.maxChars) : 320;
+  const label = LAYER_LABEL[hit.layer] || hit.layer || "记忆";
+  const t = String(hit.text || "").replace(/\s+/g, " ").trim();
+  const short = String(hit.id || "").slice(0, 8);
+  const snip = t.length > maxChars ? t.slice(0, maxChars) + "…" : t;
+  return [
+    "【记忆·语义候选·重排】按用户的话，从向量候选里重排挑出 1 条（只是候选，可能不相关；不是字面命中）：",
+    "- [" + label + "] " + snip + "（#" + short + "）",
+    "（不相关就忽略；要核对原文用 memory_read mode=locate hash=" + short + "）",
+  ].join("\n");
+}
+
+export function buildExpansionPrompt(text) {
+  const lines = [
+    "你是中文语义检索的查询扩写助手。用户会用日常口语、网络流行语，可能有错别字、同音字、缩写、别名、指代或省略。",
+    "你要把用户这句话扩写成一组用于「语义向量检索」的中文查询，帮他从旧记忆里找回相关内容。",
+    "",
+    "请给出 6 到 10 条扩写，按下面方向各写一些：",
+    "A. 同义改写：口语换成标准中文书面说法，给 2 到 3 条不同措辞。",
+    "B. 纠错：错别字、同音字、拼音缩写、网络流行词改成常见写法或全称；不确定的保留原词。",
+    "C. 补全与预测：原话里的「那个」「这事」等指代，用最可能的指代对象替换（可以是常见叫法或同类词）；原话没说的例子、相关说法、常见表达，按常识补 1 到 2 条。",
+    "D. 关键词：把核心概念拆成 2 到 8 个字的短语，可以写成一条用空格分开的关键词串。",
+    "",
+    "每条要能独立拿去检索；保留原话的专名、否定、数字；不要编造人名、数字、日期；不要解释。",
+    '只输出一行 JSON：{"expansions":["...", "..."]}，不要代码块。',
+    "",
+    "用户原话：「" + String(text || "").trim() + "」",
+  ];
+  return lines.join("\n");
+}
+
+export function buildRerankPrompt(opts) {
+  const o = opts || {};
+  const query = String(o.query || "").trim();
+  const cands = Array.isArray(o.candidates) ? o.candidates : [];
+  const profile = String(o.profile || "").trim();
+  const parts = [
+    "你是记忆检索的重排员。用户用一句口语或简写的话，想找回他以前说过的某条内容。下面是从记忆库里初步找出的候选，按相似度从高到低排，可能不对题，也可能只是字面像。",
+    "请结合用户的话和候选内容，判断用户最可能想找的是哪一条。注意区分主题相近但不对题的条目：用户问的具体事情和候选里写的是否真对得上。",
+    "如果候选里没有一条真的对得上用户的话，不要硬选，pick 填 0。",
+  ];
+  if (profile) parts.push("【用户画像·供参考】\n" + profile);
+  parts.push("【用户的话】\n" + query);
+  const candLines = cands.map(function (c, i) {
+    const title = String(c.title || "").trim() || "（无标题）";
+    const text = String(c.text || "").replace(/\s+/g, " ").slice(0, 200);
+    return "[" + (i + 1) + "] 标题：" + title + " ｜ 内容：" + text;
+  });
+  parts.push("【候选】\n" + candLines.join("\n"));
+  parts.push('只输出一行 JSON：{"pick": 序号}。序号填你选的那条；都不相关就填 0。');
+  return parts.join("\n\n");
+}
+
+export function parseExpansions(raw, maxCount) {
+  const cap = Number.isFinite(Number(maxCount)) && Number(maxCount) > 0 ? Number(maxCount) : 8;
+  let t = String(raw || "").trim();
+  t = t.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
+  const m = t.match(/\{[\s\S]*\}/);
+  let obj = null;
+  try { obj = JSON.parse(m ? m[0] : t); } catch {}
+  const arr = obj && Array.isArray(obj.expansions) ? obj.expansions : [];
+  const out = [];
+  for (const x of arr) {
+    const s = String(x == null ? "" : x).trim();
+    if (!s || s.length > 120) continue;
+    if (!out.includes(s)) out.push(s);
+    if (out.length >= cap) break;
+  }
+  return out;
+}
+
+export function parseRerankPick(raw, n) {
+  const total = Math.max(0, Number(n) || 0);
+  let t = String(raw || "").trim();
+  t = t.replace(/^\s*```(?:json)?\s*/i, "").replace(/\s*```\s*$/, "").trim();
+  let pick = null;
+  const m = t.match(/\{[\s\S]*?\}/);
+  if (m) { try { const o = JSON.parse(m[0]); if (Number.isInteger(o.pick)) pick = o.pick; } catch {} }
+  if (pick === null) { const k = t.match(/"pick"\s*:\s*(\d+)/); if (k) pick = Number(k[1]); }
+  if (pick === null) { const only = t.match(/^\s*(\d+)\s*$/); if (only) pick = Number(only[1]); }
+  if (pick === null || !Number.isInteger(pick) || pick < 0 || pick > total) return null;
+  return pick;
+}
+
+export async function semanticRerankCandidates(args) {
+  const a = args || {};
+  const c = mergeRerankConfig(a.cfg || {});
+  const rows = Array.isArray(a.rows) ? a.rows : [];
+  const fetchImpl = a.fetchImpl || fetch;
+  const err = typeof a.onError === "function" ? a.onError : function () {};
+  const units = semanticQueryUnits(a.text || "");
+  const byId = new Map();
+  for (const unit of units) {
+    let vec;
+    try { vec = await embedText(unit, { endpoint: c.endpoint, timeoutMs: c.timeoutMs, fetchImpl: fetchImpl }); }
+    catch (e) { try { err(e); } catch {} continue; }
+    const per = Math.max(1, Number(c.topK) || 5, 8);
+    for (const hit of rankSemanticDocs(rows, vec, per, { threshold: c.threshold })) {
+      if (!hit || !hit.id) continue;
+      const prev = byId.get(hit.id);
+      if (!prev || hit.score > prev.score) byId.set(hit.id, { ...hit });
+    }
+  }
+  return [...byId.values()].sort(function (x, y) { return y.score - x.score; }).slice(0, Math.max(1, Number(c.topK) || 5));
+}
+
+export async function semanticRerankForTurn(args) {
+  const a = args || {};
+  const c = mergeRerankConfig(a.cfg || {});
+  if (c.enabled !== true) return null;
+  if (typeof a.chat !== "function") return null;
+  const memDir = a.memDir;
+  const text = String(a.text || "").trim();
+  if (!text) return null;
+  const fetchImpl = a.fetchImpl || fetch;
+  const err = typeof a.onError === "function" ? a.onError : function () {};
+  const note = typeof a.onNote === "function" ? a.onNote : function () {};
+  const rows = semanticActiveRows(memDir);
+  if (!rows.length) return null;
+  let base = [];
+  try { base = await semanticRerankCandidates({ rows, text: text, cfg: c, fetchImpl: fetchImpl, onError: err }); }
+  catch (e) { try { err(e); } catch {} return null; }
+  if (!base.length) return null;
+  const pool = new Map();
+  for (const h of base) pool.set(h.id, h);
+  let expansions = [];
+  if (c.expand && c.expand.enabled !== false) {
+    try {
+      const rawExp = await a.chat(buildExpansionPrompt(text), { maxTokens: c.expand.maxTokens, timeoutMs: c.expand.timeoutMs });
+      expansions = parseExpansions(rawExp, c.expand.count).filter(function (x) { return x !== text; });
+      if (!expansions.length) note("扩写没有拿到可用结果，只用向量候选");
+    } catch (e) { try { err(e); } catch {} }
+  }
+  if (expansions.length) {
+    for (const ex of expansions) {
+      for (const unit of semanticQueryUnits(ex)) {
+        let vec;
+        try { vec = await embedText(unit, { endpoint: c.endpoint, timeoutMs: c.timeoutMs, fetchImpl: fetchImpl }); }
+        catch (e) { continue; }
+        for (const hit of rankSemanticDocs(rows, vec, 1, { threshold: c.threshold })) {
+          if (hit && hit.id && !pool.has(hit.id)) pool.set(hit.id, { ...hit });
+        }
+      }
+    }
+  }
+  const cands = [...pool.values()].slice(0, Math.max(1, Number(c.poolMax) || 12));
+  let profileText = "";
+  if (c.withProfile !== false) {
+    if (typeof a.profile === "string") profileText = a.profile;
+    else {
+      try { const up = readUserProfile(memDir); profileText = String((up && up.text) || ""); } catch {}
+    }
+  }
+  let rawPick = "";
+  try {
+    rawPick = await a.chat(buildRerankPrompt({ query: text, candidates: cands, profile: profileText }), { maxTokens: c.rerankMaxTokens, timeoutMs: c.rerankTimeoutMs });
+  } catch (e) { try { err(e); } catch {} return null; }
+  const pick = parseRerankPick(rawPick, cands.length);
+  if (pick === null) { note("模型输出无法解析为重排序号，这轮不带"); return null; }
+  if (pick === 0) { note("重排认为 " + cands.length + " 条候选都不相关，这轮不带"); return null; }
+  const hit = cands[pick - 1];
+  if (!hit) return null;
+  return {
+    layer: hit.layer,
+    id: hit.id,
+    title: hit.title,
+    text: hit.text,
+    score: hit.score,
+    pick: pick,
+    nCandidates: cands.length,
+    expansions: expansions.length,
+    withProfile: Boolean(profileText),
+    block: formatRerankedCandidate(hit, { maxChars: c.maxChars }),
+  };
+}

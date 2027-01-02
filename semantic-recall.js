@@ -286,18 +286,14 @@ export function formatSemanticCandidate(hit, { maxChars = 320 } = {}) {
   ].join("\n");
 }
 
-/** 每轮 pre-step 用：读索引 → 嵌当前这句话 → 取 top1 → 过阈值才返回候选。 */
-export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl = fetch, onError = null } = {}) {
-  const c = { ...SEMANTIC_DEFAULTS, ...cfg };
-  if (c.enabled !== true) return null;
-  const units = semanticQueryUnits(text);
-  if (!units.length) return null;
+// 2027-01-02：生效行过滤抽成共用函数（semantic-rerank.js 也取同一份现行索引行）。
+export function semanticActiveRows(memDir) {
   const activeDocs = semanticDocs(memDir);
-  if (!activeDocs.length) return null;
+  if (!activeDocs.length) return [];
   // 2026-12-21 小狐狸复审：索引是上一次 build 的快照。已删/已标废/已停用的行不能再冒出来；
   // 文字改过的行也跳过（向量还是旧文本的），等下一次 build。
   const active = new Map(activeDocs.map((d) => [d.layer + "\u0000" + d.id, d]));
-  const rows = loadSemanticIndex(memDir).filter((r) => {
+  return loadSemanticIndex(memDir).filter((r) => {
     if (!r || !Array.isArray(r.vec) || !r.vec.length) return false;
     const d = active.get(r.layer + "\u0000" + r.id);
     if (!d) return false;
@@ -308,6 +304,15 @@ export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl 
     }
     return r.truncated ? d.text.startsWith(r.text) : d.text === r.text;
   });
+}
+
+/** 每轮 pre-step 用：读索引 → 嵌当前这句话 → 取 top1 → 过阈值才返回候选。 */
+export async function semanticRecallForTurn({ memDir, text, cfg = {}, fetchImpl = fetch, onError = null } = {}) {
+  const c = { ...SEMANTIC_DEFAULTS, ...cfg };
+  if (c.enabled !== true) return null;
+  const units = semanticQueryUnits(text);
+  if (!units.length) return null;
+  const rows = semanticActiveRows(memDir);
   if (!rows.length) return null;
   const timeoutMs = Number.isFinite(Number(c.timeoutMs)) && Number(c.timeoutMs) > 0 ? Number(c.timeoutMs) : SEMANTIC_DEFAULTS.timeoutMs;
   const threshold = Number.isFinite(Number(c.threshold)) && Number(c.threshold) > 0 ? Number(c.threshold) : SEMANTIC_DEFAULTS.threshold;

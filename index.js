@@ -1145,6 +1145,11 @@ function defaultConfig() {
     semanticSource: { enabled: false, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 4000, topK: 8, minScore: 0, chunkChars: 240, chunkStep: 200, maxChars: 220, maxBlockChars: 2600,
       // 2026-12-29：每轮 pre-step 自动「顺手取回」一小条长期来源候选（默认关；topK 1 / 单条 120 字 / 阈值 0.78 / 整块 420 字 / 短句不算）
       auto: { enabled: false, topK: 1, minScore: 0.78, maxChars: 120, maxBlockChars: 420, minQueryChars: 6 } },
+    // 2027-01-02：语义候选重排（独立可选组件，默认关）。原问法向量 topK（可并扩写候选）→ 模型带用户画像重排 → pick 0 不带。
+    // 一次要调两回模型（扩写一轮、重排一轮）；关着不加载、不读索引、不调模型。实验见 docs/语义召回.md。
+    semanticRerank: { enabled: false, topK: 5, threshold: 0.8, endpoint: "http://127.0.0.1:52097/v1/embeddings", timeoutMs: 1200,
+      expand: { enabled: true, count: 8, timeoutMs: 30000, maxTokens: 900 },
+      withProfile: true, poolMax: 12, rerankTimeoutMs: 30000, rerankMaxTokens: 80, maxChars: 320, model: null },
     inject: {
       maxChars: DEFAULT_INJECT_MAX,
       // every-step=每个会话每步保证在上下文里（不变不重复追加）；first-step=完整摘要只注入一次
@@ -1341,6 +1346,8 @@ function loadConfig() {
   merged.semanticRecall = { ...defaultConfig().semanticRecall, ...(cfg.semanticRecall || {}) };
   merged.semanticSource = { ...defaultConfig().semanticSource, ...(cfg.semanticSource || {}) };
   merged.semanticSource.auto = { ...defaultConfig().semanticSource.auto, ...(((cfg.semanticSource || {}).auto) || {}) };
+  merged.semanticRerank = { ...defaultConfig().semanticRerank, ...(cfg.semanticRerank || {}) };
+  merged.semanticRerank.expand = { ...defaultConfig().semanticRerank.expand, ...(((cfg.semanticRerank || {}).expand) || {}) };
   merged.userMood = { ...defaultConfig().userMood, ...(cfg.userMood || {}) };
   merged.social = { ...defaultConfig().social, ...(cfg.social || {}) };
   merged.social.sceneKeys = { ...defaultConfig().social.sceneKeys, ...((cfg.social && cfg.social.sceneKeys) || {}) };
@@ -4793,6 +4800,7 @@ const FEATURE_TOGGLES = [
   { id: "relationExtract", label: "写入侧关系抽取", desc: "出现金额/日期/欠还/生日时，自动把事实抽成记录册（主词｜属性｜状态+确定性/来源/日期）；会多一次小模型调用", group: "relationExtract", def: false },
   { id: "social", label: "多人多群记忆", desc: "群聊与多人身份分区：同一人跨群识别、信息按群隔离（只跟一个人聊可以关）", group: "social", def: false },
   { id: "semanticRecall", label: "语义候选（实验）", desc: "按意思相近带 1 条候选（阈值 0.60）；要先跑 tools/semantic-index.mjs build 并起本地 bge embedding 服务", group: "semanticRecall", def: false },
+  { id: "semanticRerank", label: "语义候选重排（实验）", desc: "原问法向量 top5（可并扩写候选）让模型带画像重排，选不中就 0 不带；要多两轮模型调用，得先有语义索引", group: "semanticRerank", def: false },
 ];
 
 // 2026-11-23：顺手取回（强弱提示）的面板读写。之前这块没有 UI，只能靠 memory_admin 调。
@@ -13748,6 +13756,7 @@ function apply(ctx) {
         let lostDetailText = "";
         let dailyRecallText = "";
         let semanticText = "";
+        let rerankText = "";
         let sourceAutoText = "";
         try {
           // v0.42：每轮现读 config.json（几百字节，代价可忽略）——参数改完下一轮就生效，不用重启。
@@ -13916,6 +13925,36 @@ function apply(ctx) {
             } catch (err) {
               diag(`长期来源语义候选跳过：${err?.message || err}`);
             }
+            // 2027-01-02：语义重排候选（独立可选组件，默认关；见 docs/语义召回.md）。
+            // 原问法向量 top5（可并扩写候选）→ 模型带用户画像重排 → 只带 pick 的那一条；pick 0 / 解析失败 / 超时都静默跳过。
+            try {
+              const rrcfg = (cfgLive && cfgLive.semanticRerank) || {};
+              if (!cardsOnly && !suppressed.has("semantic") && rrcfg.enabled === true && userText
+                && phaseUserKey && lastUserInjected.get(sessionId) !== phaseUserKey) {
+                const rrMod = await import("./semantic-rerank.js");
+                const rrModel = rrcfg.model && typeof rrcfg.model === "object" ? rrcfg.model : null;
+                const rrCaller = createLlmCaller({ session: agent?.session || sessionRefs.get(sessionId) || null, model: rrModel });
+                if (rrCaller) {
+                  const rr = await rrMod.semanticRerankForTurn({
+                    memDir: MEM_DIR,
+                    text: hookText,
+                    cfg: rrcfg,
+                    chat: (prompt, opts) => rrCaller({ prompt, maxTokens: opts && opts.maxTokens, timeoutMs: opts && opts.timeoutMs }),
+                    onError: (err) => diag(`语义重排候选跳过：${err?.message || err}`),
+                    onNote: (msg) => diag(`语义重排候选：${msg}`),
+                  });
+                  const hayR = [recallText, semanticText, sayingText, loreText, circleText, sourceAutoText].join("\n");
+                  if (rr && rr.block && !hayR.includes(String(rr.id).slice(0, 8))) {
+                    rerankText = rr.block;
+                    diag(`语义重排候选：${rr.layer} #${String(rr.id).slice(0, 8)} ${Number(rr.score || 0).toFixed(3)}（候选池 ${rr.nCandidates} 条，扩写 ${rr.expansions} 条${rr.withProfile ? "，带画像" : ""}）`);
+                  }
+                } else {
+                  diag("语义重排候选跳过：拿不到 llm 服务或模型路由");
+                }
+              }
+            } catch (err) {
+              diag(`语义重排候选跳过：${err?.message || err}`);
+            }
           }
           // v0.38（B-86）：到期的欠着的事（默认关；一天最多推一条汇总，每条只推一次）
           // 首轮不构建到期块：buildDueInjection 默认 persist=true（会把提醒标成已推），
@@ -13993,7 +14032,7 @@ function apply(ctx) {
         if (cardsOnly) {
           text = ""; socialText = ""; recallText = ""; conflictText = ""; loreText = "";
           circleText = ""; sayingText = ""; dueText = ""; openingText = openingWeatherText;
-          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = ""; sourceAutoText = ""; imageMatchText = "";
+          lostDetailText = ""; nowText = ""; relCueText = ""; dailyRecallText = ""; semanticText = ""; rerankText = ""; sourceAutoText = ""; imageMatchText = "";
           diag(openingWeatherText ? "首轮注入常驻卡（三张卡 + 用户画像）+ 天气（其余块从第二轮起）" : "首轮只注入常驻卡（三张卡 + 用户画像；其余块从第二轮起）");
         }
         // 第 2 轮只补人设全文：这时候三张卡和其它注入都没得给，早退会让这一条永远轮不到
@@ -14058,8 +14097,8 @@ function apply(ctx) {
         } catch (err) { diag(`现在卡/记忆目录构建失败：${err?.message || err}`); }
         const nowBriefMessage = nowBriefText ? injectionMessage(nowBriefText) : null;
         const memDirMessage = memDirText ? injectionMessage(memDirText) : null;
-        if (!relCueText && !personaAnchorOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !sourceAutoText && !moodText && !nowBriefText && !memDirText) return decision;
-        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${sourceAutoText}\u0000${nowBriefText}\u0000${memDirText}`);
+        if (!relCueText && !personaAnchorOn && !text && !socialText && !handoffText && !recallText && !conflictText && !loreText && !circleText && !lostDetailText && !dueText && !openingText && !nowText && !visionTriggerText && !imageMatchText && !rulesForInject && !habitsForInject && !coreText && !coreStateForInject && !profileForInject && !resetNote && !selfProbeText && !selfProbeBg && !dailyReviewText && !semanticText && !rerankText && !sourceAutoText && !moodText && !nowBriefText && !memDirText) return decision;
+        const digest = sha1(`${relCueText}\u0000${text}\u0000${socialText}\u0000${handoffText}\u0000${recallText}\u0000${dueText}${openingText}\u0000${nowText}\u0000${conflictText}\u0000${loreText}\u0000${circleText}\u0000${lostDetailText}\u0000${dailyRecallText}\u0000${sayingText}\u0000${rulesForInject}\u0000${habitsForInject}\u0000${coreText}\u0000${coreStateForInject}\u0000${profileForInject}\u0000${resetNote}\u0000${visionTriggerText}\u0000${imageMatchText}\u0000${selfProbeText}\u0000${selfProbeBg}\u0000${dailyReviewText}\u0000${semanticText}\u0000${rerankText}\u0000${sourceAutoText}\u0000${nowBriefText}\u0000${memDirText}`);
         // v0.44.1：注入只跟着「用户说话」走——一条新用户消息只注入一次。
         // 触发源在外部（用户消息），注入本身不会再触发注入，也就不会自激循环。
         const userKey = lastUserText(decision.messages || []).key || "";
@@ -14165,6 +14204,7 @@ function apply(ctx) {
         const recallMessage = recallText ? injectionMessage(recallText) : null;
         const semanticMessage = semanticText ? injectionMessage(semanticText) : null;
         const sourceAutoMessage = sourceAutoText ? injectionMessage(sourceAutoText) : null;
+        const rerankMessage = rerankText ? injectionMessage(rerankText) : null;
         // mood 不进 digest：到点就单独放行一次，lastInjected 仍记普通 digest，下一轮不会跟着重发别人。
         const moodMessage = moodText ? injectionMessage(moodText) : null;
         const dueMessage = dueText ? injectionMessage(dueText) : null;
@@ -14311,6 +14351,7 @@ function apply(ctx) {
             ["recall", recallMessage],
             ["semantic", semanticMessage],
             ["semantic_source", sourceAutoMessage],
+            ["semantic_rerank", rerankMessage],
             ["now_brief", nowBriefMessage],
             ["mem_dir", memDirMessage],
             ["mood", moodMessage],
