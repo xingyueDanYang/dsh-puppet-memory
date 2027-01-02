@@ -135,6 +135,11 @@ const fetchImpl = async (url, opts) => {
   ok("判官说要：按顺序 判官→扩写→重排 三次调用", calls.length === 3 && calls[0].includes("该不该找") && calls[1].includes("扩写助手") && calls[2].includes("重排员"), "calls=" + calls.length);
   ok("判官放行后照常重排（pick0 不带）+ note 记要", r === null && notes.some((m) => m.includes("该不该找") && m.includes("要")), notes.join(" | ").slice(0, 150));
 }
+
+{
+  const p = rr.buildNeedJudgePrompt("我刚吃了个饭");
+  ok("判官口径含「新内容/时间近/别人新鲜事」补充（2027-01-02 宿主模型实测后收窄）", p.includes("该不该找") && p.includes("刚发生的新内容") && p.includes("时间很近的新消息") && p.includes("别人身上的新鲜事") && p.includes("旧梗、旧说法、关于某人的旧条目不算这一类"), p.slice(0, 80));
+}
 {
   calls.length = 0; embedCalls = 0;
   const notes = [];

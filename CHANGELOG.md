@@ -12,6 +12,8 @@
 
   - **语义候选重排组件改中文显示（2027-01-02）**：插件页「包含的组件」里 dsh-puppet-memory/semantic-rerank 原来显示英文包名/id。新增 `semantic-rerank/locale/zh.json`（title「语义候选重排」+ 中文说明：按意思找回旧记忆：先判该不该找，再扩写、重排；不用就整块关掉，关掉后不再带语义候选。）与 `en.json`（Semantic Rerank）；`package.json` exports/files 加 `./semantic-rerank/locale/*.json`（宿主按 `<specifier>/locale/{zh,en}.json` 读 meta）。测试 semantic-rerank-inject 16→19 项；全量 171/171。需重启后看插件页。
 
+  - **判官口径在宿主模型上收窄（2027-01-02）**：宿主会话模型 MiniMax DeepSeek-Flash 直连实测（85 条）比 deepseek-chat 松：v2 口径放行 37/43，却误放「推荐一首歌」与 rc2 长消息（后者 5 次里 3 次「要」）；改用 v4 收窄（「刚发生的新内容/时间很近的新消息/别人身上的新鲜事」三条）后 37/43、负样 0/12、真机 1/30（重跑 5 次均「不用」）。buildNeedJudgePrompt 已改用 v4 文字；测试 semantic-rerank 32→33、inject 19；全量 171/171。需重启。
+
 - **0.77.0（2027-01-01，正式版）**：0.76.0 之后攒的一批——对话区间屏蔽、用户画像两段式、重要节日零点、删取词器/提词器、审后修复、现在卡 + 笔记目录。细目见下。
 
   - **「现在」卡 + 记忆目录（2027-01-01）**：丹阳「笔记本用的不多、写得很多」「要灵活引用已经记录的各种内容」。新增 `lib/now-directory.js`：① `【现在】当前任务（自动）` —— 状态卡（带年龄，≥3 天没改标「可能过时」）＋未完成待办前 3 条＋最近工作日志 2 行＋最近一条笔记；第 2 轮起内容变了就补（首轮仍只给三张卡）。② `【笔记目录·常驻】`：丹阳说「你把你认为需要的笔记名字放上去，没法用名字/关键词触发的只能靠这个，不常用的放了也没用」——改为**雪风手挑**的名单 `behavior/note-index.jsonl`（`{hash,name}`，每轮在、内容变了才补，一行 `名字 #hash8`），不再自动按最新排；没列的可照旧 `memory_read mode=search`。新增 `test/now-directory.mjs`。
