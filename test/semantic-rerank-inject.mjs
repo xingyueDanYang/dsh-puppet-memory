@@ -112,6 +112,17 @@ await turn(a2, "热身一句");
 const got3 = await turn(a2, "那个东西叫什么来着");
 ok("关掉开关：不注入、不调模型、不嵌", !got3.includes("语义候选·重排") && llmPrompts.length === before2 && embedCalls === e2, "llm=" + llmPrompts.length);
 
+
+// 2027-01-02：组件在插件页「包含的组件」里的显示名/说明——宿主按 <specifier>/locale/{zh,en}.json 读
+{
+  const zh = JSON.parse(fs.readFileSync(new URL("../semantic-rerank/locale/zh.json", import.meta.url), "utf8"));
+  const en = JSON.parse(fs.readFileSync(new URL("../semantic-rerank/locale/en.json", import.meta.url), "utf8"));
+  const pkg = JSON.parse(fs.readFileSync(new URL("../package.json", import.meta.url), "utf8"));
+  ok("组件 locale：zh 有中文 title/description", zh.meta && zh.meta.title === "语义候选重排" && typeof zh.meta.description === "string" && zh.meta.description.length > 6, JSON.stringify(zh.meta));
+  ok("组件 locale：en 有英文 title/description", en.meta && en.meta.title === "Semantic Rerank" && typeof en.meta.description === "string" && en.meta.description.length > 10, JSON.stringify(en.meta));
+  ok("package.json：exports/files 都含 ./semantic-rerank/locale/*.json", pkg.exports["./semantic-rerank/locale/*.json"] === "./semantic-rerank/locale/*.json" && pkg.files.includes("semantic-rerank/locale/*.json"), String(pkg.exports["./semantic-rerank/locale/*.json"]));
+}
+
 if (fails.length) { console.error("✗ semantic-rerank-inject：" + pass + " 通过，" + fails.length + " 失败"); for (const f of fails) console.error("  - " + f); process.exit(1); }
 console.log("✓ semantic-rerank-inject：" + pass + " 项全部通过");
 process.exit(0);

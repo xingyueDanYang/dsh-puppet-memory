@@ -10,6 +10,8 @@
 
   - **semanticRerank 加「该不该找」判官门控（2027-01-02）**：先让模型判断这句话要不要翻旧记忆（needJudge，默认 true；needJudgeMaxTokens 500 / needJudgeTimeoutMs 20000）；不用就整轮不找（不嵌、不扩写、不重排）；解析不了/调用失败保守跳过。离线：43 条检索问法放行 27（62.8%）、12 条负样 0 误放、21 条真机噪句 0 误放。测试 semantic-rerank 32 项、inject 16 项；全量 171/171。需重启。
 
+  - **语义候选重排组件改中文显示（2027-01-02）**：插件页「包含的组件」里 dsh-puppet-memory/semantic-rerank 原来显示英文包名/id。新增 `semantic-rerank/locale/zh.json`（title「语义候选重排」+ 中文说明：按意思找回旧记忆：先判该不该找，再扩写、重排；不用就整块关掉，关掉后不再带语义候选。）与 `en.json`（Semantic Rerank）；`package.json` exports/files 加 `./semantic-rerank/locale/*.json`（宿主按 `<specifier>/locale/{zh,en}.json` 读 meta）。测试 semantic-rerank-inject 16→19 项；全量 171/171。需重启后看插件页。
+
 - **0.77.0（2027-01-01，正式版）**：0.76.0 之后攒的一批——对话区间屏蔽、用户画像两段式、重要节日零点、删取词器/提词器、审后修复、现在卡 + 笔记目录。细目见下。
 
   - **「现在」卡 + 记忆目录（2027-01-01）**：丹阳「笔记本用的不多、写得很多」「要灵活引用已经记录的各种内容」。新增 `lib/now-directory.js`：① `【现在】当前任务（自动）` —— 状态卡（带年龄，≥3 天没改标「可能过时」）＋未完成待办前 3 条＋最近工作日志 2 行＋最近一条笔记；第 2 轮起内容变了就补（首轮仍只给三张卡）。② `【笔记目录·常驻】`：丹阳说「你把你认为需要的笔记名字放上去，没法用名字/关键词触发的只能靠这个，不常用的放了也没用」——改为**雪风手挑**的名单 `behavior/note-index.jsonl`（`{hash,name}`，每轮在、内容变了才补，一行 `名字 #hash8`），不再自动按最新排；没列的可照旧 `memory_read mode=search`。新增 `test/now-directory.mjs`。

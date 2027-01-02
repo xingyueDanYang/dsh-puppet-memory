@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Semantic Rerank",
+    "description": "Finds old memories by meaning: gate, expand and rerank. Turn it off to skip the semantic candidate block."
+  }
+}
