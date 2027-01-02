@@ -19,6 +19,9 @@ import { readUserProfile } from "./lib/user-profile.js";
 export const SEMANTIC_RERANK_DEFAULTS = {
   enabled: true,
   minQueryChars: 6,
+  needJudge: true,
+  needJudgeMaxTokens: 500,
+  needJudgeTimeoutMs: 20000,
   topK: 5,
   threshold: 0.8,
   endpoint: "http://127.0.0.1:52097/v1/embeddings",
@@ -94,6 +97,58 @@ export function buildRerankPrompt(opts) {
   parts.push("【候选】\n" + candLines.join("\n"));
   parts.push('只输出一行 JSON：{"pick": 序号}。序号填你选的那条；都不相关就填 0。');
   return parts.join("\n\n");
+}
+
+// 2027-01-02：该不该找——先判这句要不要翻旧记忆；不用就整轮不找（不嵌、不扩写、不重排）。
+export function buildNeedJudgePrompt(text) {
+  const head = [
+    "你是记忆检索的「该不该找」判官。助手有一个旧记忆库：以前的对话、用户的偏好/约定/经历、人物，以及我们攒下来的梗/黑话/说法/出处/口径（常言）。",
+    "判断：用户这句话，值不值得去翻一下这个旧记忆库，看有没有相关的旧内容可以参考？",
+    "",
+    "值得找（need=true）：",
+    "1) 提到或问到用户自己的事：家乡、成长、喜好、口味、习惯、工作方式、约定、称呼、观点——即使是用陈述句说、像在提醒或抱怨；",
+    "2) 提到或问到我们以前攒过的东西：梗、黑话、缩写、外号、出处、说法、口径、人物、旧事；",
+    "3) 在问某个词/说法/梗是什么意思、从哪来、为什么。",
+    "",
+    "不值得找（need=false）：",
+    "- 打招呼、应答、确认（好的、行、ok、重启好了、可以、辛苦了）；",
+    "- 报状态、闲聊当下的生活（刚去吃饭了、我去睡了）；",
+    "- 聊当前任务/方案/代码/文件/测试/插件怎么改、下指令、问进度、汇报结果、讨论要不要做某个功能。",
+    "",
+    "注意：是「翻旧记忆」，不是联网搜索，也不是读当前文件。",
+    "拿不准：如果看起来是在聊当前这摊事，false；如果像是提到旧事/旧人/旧说法，true。",
+    '只输出一行 JSON：{"need": true 或 false, "reason": "不超过 20 字"}',
+  ];
+  return head.join("\n") + "\n\n用户的话：「" + String(text || "").trim().slice(0, 500) + "」";
+}
+
+export function parseNeedVerdict(raw) {
+  let t = String(raw || "").trim();
+  t = t.replace(/\x60{3}[A-Za-z0-9_-]*/g, "").trim();
+  const fromObj = function (o) {
+    if (!o || typeof o !== "object") return null;
+    if (typeof o.need === "boolean") return { need: o.need, reason: String(o.reason || "").slice(0, 60) };
+    if (o.need === "true" || o.need === "false") return { need: o.need === "true", reason: String(o.reason || "").slice(0, 60) };
+    if (o.need === 1 || o.need === 0) return { need: Boolean(o.need), reason: String(o.reason || "").slice(0, 60) };
+    return null;
+  };
+  const tryText = function (txt) {
+    let o = null;
+    try { o = JSON.parse(txt); } catch {}
+    let got = fromObj(o);
+    if (got) return got;
+    try { got = fromObj(JSON.parse(String(txt).replace(/,\s*([\]}])/g, "$1"))); } catch {}
+    return got || null;
+  };
+  let got = tryText(t);
+  if (got) return got;
+  const objs = braceObjects(t);
+  for (let i = 0; i < objs.length; i += 1) { got = tryText(objs[i]); if (got) return got; }
+  const m = t.match(/"need"\s*:\s*(true|false)/i);
+  if (m) return { need: m[1].toLowerCase() === "true", reason: "" };
+  if (/^\s*true\s*$/i.test(t)) return { need: true, reason: "" };
+  if (/^\s*false\s*$/i.test(t)) return { need: false, reason: "" };
+  return null;
 }
 
 function braceObjects(text) {
@@ -226,6 +281,17 @@ export async function semanticRerankForTurn(args) {
   if (plainChars < minQ) { note("太短（" + plainChars + " 个实字 < " + minQ + "），这轮不算"); return null; }
   const rows = semanticActiveRows(memDir);
   if (!rows.length) return null;
+  // 2027-01-02：该不该找——先判一句。不用就整轮不找；判官失败/解析不了 → 保守跳过（宁可不带）。
+  if (c.needJudge !== false) {
+    let rawJudge = "";
+    try {
+      rawJudge = await a.chat(buildNeedJudgePrompt(text), { maxTokens: c.needJudgeMaxTokens, timeoutMs: c.needJudgeTimeoutMs });
+    } catch (e) { try { err(e); } catch {} note("该不该找：判官调用失败，这轮不找"); return null; }
+    const nv = parseNeedVerdict(rawJudge);
+    if (!nv) { note("该不该找：判官输出无法解析，这轮不找"); return null; }
+    if (!nv.need) { note("该不该找：不用（" + (nv.reason || "") + "）"); return null; }
+    note("该不该找：要（" + (nv.reason || "") + "）");
+  }
   let base = [];
   try { base = await semanticRerankCandidates({ rows, text: text, cfg: c, fetchImpl: fetchImpl, onError: err }); }
   catch (e) { try { err(e); } catch {} return null; }

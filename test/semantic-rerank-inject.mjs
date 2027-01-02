@@ -31,7 +31,8 @@ async function* fakeStream(request) {
   const prompt = (request.messages || []).map((m) => (Array.isArray(m.content) ? m.content.map((c) => c.text || "").join("") : String(m.content || ""))).join("\n");
   llmPrompts.push(prompt);
   let text = "";
-  if (prompt.includes("扩写助手")) text = JSON.stringify({ expansions: ["吃不了辣的零食", "辣的都不能吃"] });
+  if (prompt.includes("该不该找")) text = JSON.stringify({ need: !prompt.includes("帮我把这个文件压缩"), reason: "测试判官" });
+  else if (prompt.includes("扩写助手")) text = JSON.stringify({ expansions: ["吃不了辣的零食", "辣的都不能吃"] });
   else if (prompt.includes("重排员")) text = prompt.includes("今天天气") ? JSON.stringify({ pick: 0 }) : JSON.stringify({ pick: 1 });
   yield { type: "text-delta", text };
   yield { type: "finish", reason: { kind: "stop" } };
@@ -87,17 +88,21 @@ ok("首轮 cardsOnly：不注入、不调嵌入、不调模型", !warm.includes(
 const got = await turn(a1, "那个东西叫什么来着");
 ok("新用户消息：注入【记忆·语义候选·重排】", got.includes("【记忆·语义候选·重排】"), got.slice(-300));
 ok("块里有正文与 hash、写明只是候选", got.includes("不能吃辣") && got.includes("#u0000000") && got.includes("只是候选") && got.includes("不是字面命中"));
-ok("先扩写再重排：这轮调两次模型", llmPrompts.length === 2, "llm=" + llmPrompts.length);
-ok("第一次是扩写（含原话），第二次是重排（带候选和画像）", llmPrompts[0].includes("扩写助手") && llmPrompts[0].includes("那个东西叫什么来着") && llmPrompts[1].includes("重排员") && llmPrompts[1].includes("【候选】") && llmPrompts[1].includes("[1] 标题：饮食") && llmPrompts[1].includes("【用户画像·供参考】") && llmPrompts[1].includes("不吃辣、不抽烟"), llmPrompts[1].slice(0, 160));
+ok("判官→扩写→重排：这轮调三次模型", llmPrompts.length === 3, "llm=" + llmPrompts.length);
+ok("第一判官、第二扩写（含原话）、第三重排（带候选和画像）", llmPrompts[0].includes("该不该找") && llmPrompts[0].includes("那个东西叫什么来着") && llmPrompts[1].includes("扩写助手") && llmPrompts[1].includes("那个东西叫什么来着") && llmPrompts[2].includes("重排员") && llmPrompts[2].includes("【候选】") && llmPrompts[2].includes("[1] 标题：饮食") && llmPrompts[2].includes("【用户画像·供参考】") && llmPrompts[2].includes("不吃辣、不抽烟"), llmPrompts[2].slice(0, 160));
 
 const before = llmPrompts.length;
 const got2 = await turn(a1, "今天天气挺好的呀");
 ok("重排选 0：这轮不带重排块", !got2.includes("语义候选·重排"));
-ok("选 0 那轮仍调了两次模型", llmPrompts.length === before + 2, "llm=" + llmPrompts.length);
+ok("选 0 那轮仍调了三次模型", llmPrompts.length === before + 3, "llm=" + llmPrompts.length);
 
 const beforeS = llmPrompts.length; const eS = embedCalls;
 const gotShort = await turn(a1, "重启好了");
 ok("短句闸：重启好了（4 实字）不跑、不调模型、不嵌", !gotShort.includes("语义候选·重排") && llmPrompts.length === beforeS && embedCalls === eS, "llm=" + llmPrompts.length + " emb=" + embedCalls);
+
+const beforeJ = llmPrompts.length; const eJ = embedCalls;
+const gotJ = await turn(a1, "帮我把这个文件压缩一下");
+ok("判官说不用：只调判官一次、不嵌、不带块", !gotJ.includes("语义候选·重排") && llmPrompts.length === beforeJ + 1 && embedCalls === eJ && llmPrompts[beforeJ].includes("该不该找"), "llm=" + llmPrompts.length + " emb=" + embedCalls);
 
 // 关掉开关 → 新会话不调、不注入
 const cfgPath = path.join(TMP, "config.json"); const c = JSON.parse(fs.readFileSync(cfgPath, "utf8")); c.semanticRerank.enabled = false; fs.writeFileSync(cfgPath, J(c), "utf8");
