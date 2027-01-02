@@ -94,6 +94,19 @@ window.__ModuleLoader__.load({
       '.pmb-day-arrow{font-size:11px;color:var(--dsw-alias-label-secondary);width:10px}',
       '.pmb-day-label{font-size:12px;font-weight:600;color:var(--dsw-alias-label-primary)}',
       '.pmb-day-body{display:flex;flex-direction:column;gap:8px;padding:2px 0 4px 10px;border-left:2px solid var(--dsw-alias-border-l1);margin-left:6px}',
+      // === 2027-01-02：每条用户消息动作栏里的「屏蔽」入口 + 确认弹窗 ===
+      '.pmb-mask-act{display:inline-flex;align-items:center;gap:3px;height:22px;padding:0 6px;margin:0;border:0;border-radius:6px;background:transparent;color:var(--dsw-alias-label-secondary);font:inherit;font-size:12px;line-height:22px;cursor:pointer;white-space:nowrap}',
+      '.pmb-mask-act:hover{background:var(--dsw-alias-interactive-bg-hover);color:var(--dsw-alias-label-primary)}',
+      '.pmb-mask-act:focus-visible{outline:2px solid var(--dsw-alias-brand-primary);outline-offset:1px}',
+      '.pmb-mask-quote{font-size:12px;line-height:1.55;color:var(--dsw-alias-label-secondary);border-left:2px solid var(--dsw-alias-border-l1);padding:2px 0 2px 8px;word-break:break-word;white-space:pre-wrap;max-height:72px;overflow:auto}',
+      '.pmb-mask-opt{display:flex;flex-direction:column;gap:2px;text-align:left;width:100%;box-sizing:border-box;padding:8px 10px;border-radius:8px;border:1px solid var(--dsw-alias-border-l1);background:var(--dsw-alias-bg-layer-1);color:var(--dsw-alias-label-primary);cursor:pointer;font:inherit}',
+      '.pmb-mask-opt:hover:not(:disabled){border-color:var(--dsw-alias-brand-primary)}',
+      '.pmb-mask-opt[data-on="1"]{border-color:var(--dsw-alias-brand-primary);box-shadow:0 0 0 1px var(--dsw-alias-brand-primary) inset;background:var(--dsw-alias-bg-layer-2)}',
+      '.pmb-mask-opt:disabled{opacity:.55;cursor:default}',
+      '.pmb-mask-opt-t{font-size:13px;font-weight:600}',
+      '.pmb-mask-opt-s{font-size:12px;line-height:1.5;color:var(--dsw-alias-label-secondary)}',
+      '.pmb-mask-fallback{position:fixed;inset:0;z-index:1000;display:flex;align-items:center;justify-content:center;padding:24px;background:rgba(0,0,0,.35)}',
+      '.pmb-mask-fallback-card{box-sizing:border-box;width:min(440px,100%);max-height:calc(100vh - 48px);overflow:auto;border-radius:16px;padding:18px 20px 16px;background:var(--dsw-alias-bg-layer-2);box-shadow:var(--dsw-elevation-prominent,0 12px 40px rgba(0,0,0,.25));display:flex;flex-direction:column;gap:12px;color:var(--dsw-alias-label-primary)}',
     ].join('\n')
 
     function fmtLocal(iso) {
@@ -3223,6 +3236,249 @@ window.__ModuleLoader__.load({
       return { apply: apply, inject: ['slots', 'locale', 'uiConversation'] }
     })(require)
 
+    // === 2027-01-02：每条用户消息旁的「屏蔽」入口 ===
+    // 宿主只给 conversation.chat.user-actions 槽传 messageId（没有 sessionId / seq）：
+    //   · conversation.chat.turnTail 是 session 作用域 → 挂一个渲染 null 的桥拿 sessionId；
+    //   · dialogue-view 的节点带 messageId（= event.data.id）→ 用它反查当前 surface 的 seq。
+    // 点「屏蔽」→ 核对「只遮这条 / 这条起全遮掉」的实际范围 → 确认 → 走原来的 dialogue-mask 接口。
+    var maskStore = { sessionId: null, view: null, listeners: new Set(), loadToken: 0, timer: null, pendingSid: null, pollTimer: null }
+
+    function maskNotify() {
+      maskStore.listeners.forEach(function (fn) { try { fn() } catch (err) { /* 单个订阅者失败不影响其他 */ } })
+    }
+
+    function maskSigOf(nodes) {
+      var parts = []
+      for (var i = 0; i < nodes.length; i += 1) {
+        var n = nodes[i] || {}
+        parts.push(String(n.seq) + '|' + String(n.type || '') + '|' + String(n.messageId || '') + '|' + (n.locked ? '1' : '0'))
+      }
+      return parts.join(',')
+    }
+
+    function maskSetSession(sid) {
+      var next = sid || null
+      if (maskStore.sessionId === next) return
+      maskStore.sessionId = next
+      maskStore.view = null
+      maskStore.loadToken += 1
+      if (maskStore.timer) { clearTimeout(maskStore.timer); maskStore.timer = null }
+      maskStore.pendingSid = null
+      maskNotify()
+      if (next) maskRefresh(next)
+    }
+
+    // 多个 turnTail 桥会在同一刻挂载/更新：150ms 内合成一次 dialogue-view
+    function maskRefresh(sid) {
+      var want = sid || maskStore.sessionId
+      if (!want) return
+      maskStore.pendingSid = want
+      if (maskStore.timer) return
+      maskStore.timer = setTimeout(function () {
+        maskStore.timer = null
+        var target = maskStore.pendingSid
+        maskStore.pendingSid = null
+        if (!target || target !== maskStore.sessionId) return
+        var token = ++maskStore.loadToken
+        callApi('dialogue-view', undefined, { session: target }).then(function (r) {
+          if (token !== maskStore.loadToken || target !== maskStore.sessionId) return
+          var ok = !!r && r.ok === true
+          var nodes = ok && Array.isArray(r.nodes) ? r.nodes : []
+          var live = ok && r.live === true
+          var byId = new Map()
+          for (var i = 0; i < nodes.length; i += 1) {
+            var n = nodes[i]
+            if (n && typeof n.messageId === 'string' && n.messageId !== '') byId.set(n.messageId, n)
+          }
+          var nextView = { live: live, nodes: nodes, byId: byId, error: ok ? '' : String((r && r.error) || '读取当前对话失败') }
+          var prev = maskStore.view
+          var nextSig = maskSigOf(nodes) + '|' + (live ? '1' : '0') + '|' + nextView.error
+          var prevSig = prev ? (maskSigOf(prev.nodes) + '|' + (prev.live ? '1' : '0') + '|' + prev.error) : null
+          if (nextSig !== prevSig) { maskStore.view = nextView; maskNotify() }
+        })
+      }, 150)
+    }
+
+    function MaskBridgeWithSession(props) {
+      var snapshotId = props.useSession(function (snapshot) {
+        return snapshot && typeof snapshot.sessionId === 'string' ? snapshot.sessionId : null
+      })
+      return h(MaskBridgeCore, Object.assign({}, props, { resolvedId: snapshotId }))
+    }
+
+    function MaskBridge(props) {
+      var direct = typeof props.sessionId === 'string' && props.sessionId !== '' ? props.sessionId : null
+      if (direct !== null) return h(MaskBridgeCore, Object.assign({}, props, { resolvedId: direct }))
+      if (typeof props.useSession === 'function') return h(MaskBridgeWithSession, props)
+      return h(MaskBridgeCore, Object.assign({}, props, { resolvedId: null }))
+    }
+
+    // 渲染 null：只为从 turnTail 的 session 作用域 props 里拿到当前会话 id
+    function MaskBridgeCore(props) {
+      var current = typeof props.resolvedId === 'string' && props.resolvedId !== '' ? props.resolvedId : null
+      var seq = Number.isInteger(props.seq) ? props.seq : null
+      React.useEffect(function () { maskSetSession(current) }, [current])
+      React.useEffect(function () { if (current !== null) maskRefresh(current) }, [current, seq])
+      return null
+    }
+
+    function useMaskTick() {
+      var st = React.useState(0)
+      var bump = st[1]
+      React.useEffect(function () {
+        var fn = function () { bump(function (n) { return n + 1 }) }
+        maskStore.listeners.add(fn)
+        return function () { maskStore.listeners.delete(fn) }
+      }, [])
+      return st[0]
+    }
+
+    function MaskActionButton(props) {
+      useMaskTick()
+      var st = React.useState(null) // { sid, messageId, seq, preview }
+      var opened = st[0]
+      var setOpened = st[1]
+      var messageId = typeof props.messageId === 'string' && props.messageId !== '' ? props.messageId : null
+      var sid = maskStore.sessionId
+      var view = maskStore.view
+      var node = messageId && sid && view && view.live && view.byId ? view.byId.get(messageId) : null
+      if (!node && !opened) return null
+      var EyeOff = primitives && primitives.IconEyeOffOutlineRegular
+      return h(React.Fragment, null,
+        node ? h('button', {
+          type: 'button',
+          className: 'pmb-mask-act',
+          'data-puppet-mask-action': '1',
+          title: '屏蔽这条消息（模型以后看不到，原文仍在）',
+          'aria-label': '屏蔽这条消息',
+          onClick: function (ev) {
+            ev.preventDefault()
+            ev.stopPropagation()
+            setOpened({ sid: sid, messageId: messageId, seq: node.seq, preview: node.preview || '' })
+            maskRefresh(sid)
+          },
+        }, EyeOff ? h(EyeOff, { size: 14 }) : null, h('span', null, '屏蔽')) : null,
+        opened ? h(MaskConfirmDialog, { target: opened, onClose: function () { setOpened(null) } }) : null)
+    }
+
+    function MaskConfirmDialog(props) {
+      var target = props.target
+      var onClose = props.onClose
+      var stagePair = React.useState('checking') // checking | pick | done | error
+      var stage = stagePair[0], setStage = stagePair[1]
+      var errPair = React.useState(''), err = errPair[0], setErr = errPair[1]
+      var prePair = React.useState(null), pre = prePair[0], setPre = prePair[1]
+      var pickPair = React.useState(''), choice = pickPair[0], setChoice = pickPair[1]
+      var reasonPair = React.useState(''), reason = reasonPair[0], setReason = reasonPair[1]
+      var busyPair = React.useState(false), busy = busyPair[0], setBusy = busyPair[1]
+      var donePair = React.useState(null), done = donePair[0], setDone = donePair[1]
+      var req = React.useRef(0)
+      var alive = React.useRef(true)
+
+      React.useEffect(function () {
+        alive.current = true
+        var my = ++req.current
+        ;(async function () {
+          var v = await callApi('dialogue-view', undefined, { session: target.sid })
+          if (my !== req.current) return
+          if (!v || v.ok !== true) { setErr(String((v && v.error) || '读取当前对话失败')); setStage('error'); return }
+          if (v.live !== true) { setErr('这个会话现在没有活在宿主里（没打开，或不是当前窗口）。切回那个会话再试。'); setStage('error'); return }
+          var nodes = Array.isArray(v.nodes) ? v.nodes : []
+          var me = null
+          for (var i = 0; i < nodes.length; i += 1) if (nodes[i] && nodes[i].messageId === target.messageId) { me = nodes[i]; break }
+          if (!me) { setErr('这条消息已经不在模型当前的上下文里了（可能被压缩或屏蔽过）。'); setStage('error'); return }
+          var last = nodes[nodes.length - 1]
+          var one = await callApi('dialogue-mask-preview', { session: target.sid, fromSeq: me.seq, toSeq: me.seq })
+          if (my !== req.current) return
+          var rest = last
+            ? await callApi('dialogue-mask-preview', { session: target.sid, fromSeq: me.seq, toSeq: last.seq })
+            : { ok: false, error: '当前上下文里没有其他记录了' }
+          if (my !== req.current) return
+          setPre({ one: one, rest: rest, preview: me.preview || target.preview || '' })
+          if (!one || one.ok !== true) { setErr(String((one && one.error) || '没法计算屏蔽范围')); setStage('error'); return }
+          setStage('pick')
+        })().catch(function (e) { if (my === req.current) { setErr(String((e && e.message) || e || '预览失败')); setStage('error') } })
+        return function () { alive.current = false; req.current += 1 }
+      }, [])
+
+      function close() { if (busy) return; onClose() }
+
+      function confirm() {
+        if (busy || !choice || !pre) return
+        var p = pre[choice]
+        if (!p || p.ok !== true) return
+        setBusy(true)
+        setErr('')
+        callApi('dialogue-mask', { session: target.sid, fromSeq: p.fromSeq, toSeq: p.toSeq, reason: String(reason || '').trim() }).then(function (r) {
+          if (!alive.current) return
+          setBusy(false)
+          if (!r || r.ok !== true) { setErr(String((r && r.error) || '屏蔽失败')); return }
+          setDone({ shadowedCount: r.shadowedCount, fromSeq: r.fromSeq, toSeq: r.toSeq, aligned: r.aligned === true })
+          setStage('done')
+          maskRefresh(target.sid)
+        })
+      }
+
+      var parts = []
+      if (stage === 'checking') parts.push(h('div', { key: 'wait', className: 'pmb-line-note' }, '正在核对模型现在看得到的对话…'))
+      if (stage === 'error') parts.push(h('div', { key: 'err', className: 'pmb-err' }, err || '出错了'))
+      if (stage === 'pick' && pre) {
+        var quoteText = pre.preview || '（没有文字）'
+        var oneOk = !!(pre.one && pre.one.ok === true)
+        var restOk = !!(pre.rest && pre.rest.ok === true)
+        parts.push(h('div', { key: 'q', className: 'pmb-mask-quote' }, quoteText))
+        parts.push(h('div', { key: 'n', className: 'pmb-line-note' }, '屏蔽只改「发给模型的历史」：原文还在界面和会话日志里；之后模型看不到这段，也引用不到；不能恢复。'))
+        parts.push(h('div', { key: 'opts', role: 'radiogroup', 'aria-label': '屏蔽范围', style: { display: 'flex', flexDirection: 'column', gap: '8px' } },
+          h('button', { type: 'button', role: 'radio', 'aria-checked': choice === 'one', className: 'pmb-mask-opt', 'data-on': choice === 'one' ? '1' : '0', disabled: !oneOk || busy, onClick: function () { setChoice('one'); setErr('') } },
+            h('span', { className: 'pmb-mask-opt-t' }, '只遮这条'),
+            h('span', { className: 'pmb-mask-opt-s' }, oneOk ? ('把这条消息换成一行占位（' + String(pre.one.shadowedCount) + ' 条记录）。') : '这条现在没法屏蔽。')),
+          h('button', { type: 'button', role: 'radio', 'aria-checked': choice === 'rest', className: 'pmb-mask-opt', 'data-on': choice === 'rest' ? '1' : '0', disabled: !restOk || busy, onClick: function () { setChoice('rest'); setErr('') } },
+            h('span', { className: 'pmb-mask-opt-t' }, '这条起全遮掉'),
+            h('span', { className: 'pmb-mask-opt-s' }, restOk ? ('从这条一直到当前上下文末尾，换成一行占位（共 ' + String(pre.rest.shadowedCount) + ' 条记录）。') : ('这条往后的范围现在没法遮' + (pre.rest && pre.rest.error ? '：' + pre.rest.error : '。'))))))
+        if (choice) {
+          parts.push(h('input', {
+            key: 'reason', type: 'text', className: 'pmb-input', value: reason, maxLength: 200,
+            placeholder: '原因（可不填，只记在本会话留痕里）', 'aria-label': '屏蔽原因（可不填）',
+            style: { width: '100%', boxSizing: 'border-box' },
+            onChange: function (ev) { setReason(ev.target.value) },
+          }))
+        }
+        if (err) parts.push(h('div', { key: 'err2', className: 'pmb-err' }, err))
+      }
+      if (stage === 'done') {
+        parts.push(h('div', { key: 'ok', className: 'pmb-ok' }, '已把 ' + String(done ? done.shadowedCount : '') + ' 条记录从模型上下文里换成占位。'))
+        parts.push(h('div', { key: 'dn', className: 'pmb-line-note' }, '之后的请求不再带这段，模型也引用不到。原文仍然留在界面和会话日志里。'))
+      }
+
+      var footer
+      if (stage === 'done') {
+        footer = h('button', { type: 'button', className: 'pmb-btn pmb-btn-primary', onClick: close }, '关闭')
+      } else if (stage === 'pick') {
+        footer = h(React.Fragment, null,
+          h('button', { type: 'button', className: 'pmb-btn', disabled: busy, onClick: close }, '取消'),
+          h('button', { type: 'button', className: 'pmb-btn pmb-btn-primary', disabled: busy || !choice, onClick: confirm }, busy ? '屏蔽中…' : '确认屏蔽'))
+      } else {
+        footer = h('button', { type: 'button', className: 'pmb-btn', onClick: close }, stage === 'checking' ? '取消' : '关闭')
+      }
+
+      var title = stage === 'done' ? '已屏蔽' : '屏蔽这条对话？'
+      var body = h('div', { style: { display: 'flex', flexDirection: 'column', gap: '10px', minWidth: 0 } }, parts)
+      var Modal = primitives && primitives.Modal
+      if (typeof Modal === 'function') {
+        return h(Modal, {
+          open: true, onClose: close, title: title, closeLabel: '关闭',
+          tone: stage === 'done' || stage === 'error' ? undefined : 'warning',
+          footer: footer,
+        }, body)
+      }
+      // 宿主原语不可用时退回一个自带遮罩（没有 primitives 也能用）
+      return h('div', { className: 'pmb-mask-fallback', onMouseDown: function (ev) { if (ev.target === ev.currentTarget) close() } },
+        h('div', { className: 'pmb-mask-fallback-card', role: 'dialog', 'aria-modal': 'true', 'aria-label': title },
+          h('div', { className: 'pmb-title' }, title),
+          body,
+          h('div', { style: { display: 'flex', justifyContent: 'flex-end', gap: '8px' } }, footer)))
+    }
+
     function apply(ctx) {
       if (typeof document !== 'undefined') {
         const style = document.createElement('style')
@@ -3267,6 +3523,32 @@ window.__ModuleLoader__.load({
           ))
         })
       })
+      // 2027-01-02：每条用户消息动作栏的「屏蔽」入口（conversation.chat.* 是 session 作用域的宿主槽）
+      try {
+        slots.inject('conversation.chat.turnTail', () => slots.register(
+          { name: 'conversation.chat.turnTail', id: 'puppet-memory-mask-bridge', order: 80, label: '对话屏蔽' },
+          MaskBridge,
+        ))
+        slots.inject('conversation.chat.user-actions', () => slots.register(
+          { name: 'conversation.chat.user-actions', id: 'puppet-memory-mask', order: 80, label: '屏蔽' },
+          MaskActionButton,
+        ))
+      } catch (err) { console.error('[dsh-puppet-memory] 对话屏蔽入口注册失败:', err) }
+      // 兜底刷新：新回合进来时 turnTail 挂载会触发一次；再加一个低频轮询，界面可见时才对一次节点表
+      if (typeof window !== 'undefined' && typeof document !== 'undefined') {
+        if (maskStore.pollTimer) clearInterval(maskStore.pollTimer)
+        maskStore.pollTimer = setInterval(function () {
+          if (document.visibilityState === 'hidden') return
+          if (maskStore.sessionId) maskRefresh(maskStore.sessionId)
+        }, 5000)
+        if (typeof ctx.effect === 'function') {
+          ctx.effect(function () {
+            return function () {
+              if (maskStore.pollTimer) { clearInterval(maskStore.pollTimer); maskStore.pollTimer = null }
+            }
+          }, 'dsh-puppet-memory: 对话屏蔽按钮刷新')
+        }
+      }
       try { if (ctx.locale && typeof ctx.locale.bind === 'function' && ctx.uiConversation) __viewedImagesExtension.apply(ctx) } catch (err) { console.error('[dsh-puppet-memory] viewed-images client 挂载失败:', err) }
     }
 

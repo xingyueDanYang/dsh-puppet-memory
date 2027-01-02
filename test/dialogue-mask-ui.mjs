@@ -55,11 +55,11 @@ const SID = 'session-dmask-test'
 const surface = { nodes: [10, 20, 30, 40, 50, 60] }
 const events = new Map([
   [10, { seq: 10, type: 'system/message', data: { message: { content: [{ type: 'text', text: '系统提示词' }] } } }],
-  [20, { seq: 20, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第一句提问' }] } }],
+  [20, { seq: 20, type: 'user/message', data: { id: 'msg-20', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '第一句提问' }] } }],
   [30, { seq: 30, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '我来调用工具' }] } } }],
   [40, { seq: 40, type: 'tool/result', data: { message: { content: [{ type: 'text', text: '工具结果内容' }] } } }],
   [50, { seq: 50, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: '最终回答' }] } } }],
-  [60, { seq: 60, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '谢谢' }] } }],
+  [60, { seq: 60, type: 'user/message', data: { id: 'msg-60', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: '谢谢' }] } }],
 ])
 let seqNow = 100
 const appended = []
@@ -110,6 +110,7 @@ try {
   ok('dialogue-view 标出系统提示不可选', v1.json.nodes[0].locked === true && v1.json.nodes[1].locked === false)
   ok('dialogue-view 给中文标签', v1.json.nodes[1].label === '你' && v1.json.nodes[2].label === '雪风' && v1.json.nodes[3].label === '工具结果', JSON.stringify(v1.json.nodes.map((n) => n.label)))
   ok('dialogue-view 带预览文字', String(v1.json.nodes[1].preview).includes('第一句提问') && String(v1.json.nodes[3].preview).includes('工具结果内容'))
+  ok('dialogue-view 给用户消息带 messageId（= event.data.id），助手/工具节点不带', v1.json.nodes[1].messageId === 'msg-20' && v1.json.nodes[5].messageId === 'msg-60' && v1.json.nodes[2].messageId === undefined && v1.json.nodes[3].messageId === undefined, JSON.stringify(v1.json.nodes.map((n) => [n.seq, n.messageId])))
   const vEmpty = await call(handler, { method: 'GET', url: '/dsh-puppet-memory-api?action=dialogue-view&session=session-nope', headers: H })
   ok('没有活句柄的会话：live=false、不报错', vEmpty.status === 200 && vEmpty.json?.ok === true && vEmpty.json?.live === false && vEmpty.json?.nodes?.length === 0)
 
@@ -131,6 +132,7 @@ try {
   const v2 = await call(handler, { method: 'GET', url: '/dsh-puppet-memory-api?action=dialogue-view&session=' + SID, headers: H })
   ok('屏蔽后 surface 变短、原节点不在列表里', v2.json?.count === 5 && !v2.json.nodes.some((n) => n.seq === 30 || n.seq === 40), JSON.stringify(v2.json?.nodes?.map((n) => n.seq)))
   ok('占位节点标成「已屏蔽占位」', v2.json?.nodes?.some((n) => n.seq === 100 && n.label === '已屏蔽占位' && n.placeholder === true), JSON.stringify(v2.json?.nodes?.map((n) => [n.seq, n.label])))
+  ok('占位节点不带 messageId（占位行上不会长出快捷按钮）；没被遮的用户消息仍带', v2.json?.nodes?.find((n) => n.seq === 100)?.messageId === undefined && v2.json.nodes.find((n) => n.seq === 20)?.messageId === 'msg-20' && v2.json.nodes.find((n) => n.seq === 60)?.messageId === 'msg-60', JSON.stringify(v2.json.nodes.map((n) => [n.seq, n.messageId])))
 
   const noLive = await call(handler, { method: 'POST', url: '/dsh-puppet-memory-api?action=dialogue-mask', headers: H, body: { session: 'session-nope', fromSeq: 20, toSeq: 20 } })
   ok('没活句柄时拒绝屏蔽（409）', noLive.status === 409 && noLive.json?.ok === false, JSON.stringify(noLive.json))
@@ -152,9 +154,9 @@ try {
   let wnodes = [1, 2, 3, 4]
   const wevs = new Map([
     [1, { seq: 1, type: 'system/message', data: { message: { content: [{ type: 'text', text: 'sys' }] } } }],
-    [2, { seq: 2, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } }],
+    [2, { seq: 2, type: 'user/message', data: { id: 'msg-hi', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'hi' }] } }],
     [3, { seq: 3, type: 'assistant/message', data: { message: { content: [{ type: 'text', text: 'yo' }] } } }],
-    [4, { seq: 4, type: 'user/message', data: { role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] } }],
+    [4, { seq: 4, type: 'user/message', data: { id: 'msg-next', role: 'user', source: { kind: 'user' }, content: [{ type: 'text', text: 'next' }] } }],
   ])
   const wireSess = {
     header: { id: WIRE_SID },
@@ -187,6 +189,7 @@ try {
   if (wh) {
     const wv = await call(wh, { method: 'GET', url: '/dsh-puppet-memory-api?action=dialogue-view&session=' + WIRE_RAW, headers: H })
     ok('dialogue-view 拿短 id 也能找到带 session- 前缀的活会话', wv.status === 200 && wv.json?.live === true && wv.json?.count === 4, JSON.stringify(wv.json).slice(0, 200))
+    ok('全链路：节点带 messageId，快捷入口能反查 seq', wv.json?.nodes?.find((n) => n.seq === 2)?.messageId === 'msg-hi' && wv.json.nodes.find((n) => n.seq === 4)?.messageId === 'msg-next', JSON.stringify(wv.json?.nodes?.map((n) => [n.seq, n.messageId])))
     ok('lookup 试过带前缀的真实 key', lookups.includes(WIRE_SID), JSON.stringify(lookups))
     const wm = await call(wh, { method: 'POST', url: '/dsh-puppet-memory-api?action=dialogue-mask', headers: H, body: { session: WIRE_RAW, fromSeq: 2, toSeq: 2 } })
     ok('全链路：dialogue-mask 成功走 surface replace', wm.status === 200 && wm.json?.ok === true && wm.json?.seq === 100, JSON.stringify(wm.json).slice(0, 200))

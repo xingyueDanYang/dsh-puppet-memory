@@ -14,6 +14,8 @@
 
   - **判官口径在宿主模型上收窄（2027-01-02）**：宿主会话模型 MiniMax DeepSeek-Flash 直连实测（85 条）比 deepseek-chat 松：v2 口径放行 37/43，却误放「推荐一首歌」与 rc2 长消息（后者 5 次里 3 次「要」）；改用 v4 收窄（「刚发生的新内容/时间很近的新消息/别人身上的新鲜事」三条）后 37/43、负样 0/12、真机 1/30（重跑 5 次均「不用」）。buildNeedJudgePrompt 已改用 v4 文字；测试 semantic-rerank 32→33、inject 19；全量 171/171。需重启。
 
+  - **每条用户消息旁的「屏蔽」入口（2027-01-02）**：丹阳「2吧，明显一些，好像也能实现dsh-comfort的类似功能」——对话屏蔽是防外审/违规信息，只改发给模型的历史，不是会话撤回。`dialogue-view` 给标准用户消息节点补 `messageId`（= 宿主 `event.data.id`；占位行不带）。`client.js` 新增：`conversation.chat.turnTail` 桥拿 sessionId（`props.sessionId`，缺了走 `props.useSession` 快照）；`conversation.chat.user-actions` 注册「屏蔽」按钮（id `puppet-memory-mask`，order 80，图标 `IconEyeOffOutlineRegular` + 文字），只在消息仍在当前 surface 时出现（messageId→seq 由 dialogue-view 反查；150ms 合并刷新，新回合/换会话/5s 可见轮询更节点表，节点签名不变不重渲染）。点开走宿主 `Modal`（`primitives.Modal` 不可用时退回自带遮罩）：先 `dialogue-mask-preview` 给出两个范围的实际条数——「只遮这条」或「这条起全遮掉」（从这条到当前 surface 末尾）；选范围后可填原因 →「确认屏蔽」→ 原 `dialogue-mask` 接口（surface replace，工具回合同样自动对齐）；成功态写明换了多少条占位、「原文仍在界面与会话日志里、之后模型看不到也引用不到、不能恢复」。原「设置 → 记忆设置 → 会话记忆 → 对话屏蔽」卡保留（任意区间）。测试：`dialogue-mask-ui` 37→40 项（messageId 映射、占位行不带 messageId）；新增 `dialogue-mask-action` 22 项（槽注册、按钮门控、换回合/换会话/useSession 兜底、两种范围的 POST 参数、未选禁用、成功态）；全量 171→172/172。**需重启后真机验收**（未重启前界面不会出现按钮）。
+
 - **0.77.0（2027-01-01，正式版）**：0.76.0 之后攒的一批——对话区间屏蔽、用户画像两段式、重要节日零点、删取词器/提词器、审后修复、现在卡 + 笔记目录。细目见下。
 
   - **「现在」卡 + 记忆目录（2027-01-01）**：丹阳「笔记本用的不多、写得很多」「要灵活引用已经记录的各种内容」。新增 `lib/now-directory.js`：① `【现在】当前任务（自动）` —— 状态卡（带年龄，≥3 天没改标「可能过时」）＋未完成待办前 3 条＋最近工作日志 2 行＋最近一条笔记；第 2 轮起内容变了就补（首轮仍只给三张卡）。② `【笔记目录·常驻】`：丹阳说「你把你认为需要的笔记名字放上去，没法用名字/关键词触发的只能靠这个，不常用的放了也没用」——改为**雪风手挑**的名单 `behavior/note-index.jsonl`（`{hash,name}`，每轮在、内容变了才补，一行 `名字 #hash8`），不再自动按最新排；没列的可照旧 `memory_read mode=search`。新增 `test/now-directory.mjs`。

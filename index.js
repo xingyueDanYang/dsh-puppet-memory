@@ -5506,6 +5506,9 @@ function dialogueSurfaceView(session) {
       chars: text.length,
       locked: i === 0,
       placeholder,
+      // 2027-01-02：用户消息的动作栏按钮（conversation.chat.user-actions）只带 messageId，
+      // 宿主那边就是 event.data.id；面板靠它把「哪条界面上可见的消息」对回 surface 的 seq。
+      ...(type === 'user/message' && !placeholder && typeof data?.id === 'string' && data.id ? { messageId: data.id } : {}),
     });
   }
   return out;
