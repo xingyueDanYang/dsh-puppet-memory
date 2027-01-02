@@ -17,6 +17,8 @@ const rows = [
   { keyword: "已废的人名", meaning: "不参与", tags: ["称呼"], hash: "r5", voided: { reason: "test" } },
 ];
 fs.writeFileSync(path.join(TMP, "behavior", "relations.jsonl"), rows.map((r) => JSON.stringify(r)).join("\n") + "\n", "utf8");
+fs.mkdirSync(path.join(TMP, "behavior", "diary"), { recursive: true });
+fs.writeFileSync(path.join(TMP, "behavior", "diary", "2026-12-19.jsonl"), JSON.stringify({ kind: "turn", ts: "2026-12-19T00:00:00.000Z", user: "上次聊到克劳德，说他是个好同事", assistant: "嗯", hash: "d-prev" }) + "\n", "utf8");
 
 const { buildRelationCue, buildRelationCueWithCooldown, commitPendingSideEffects } = await import(new URL("../index.js", import.meta.url).href);
 
@@ -27,7 +29,7 @@ const ok = (n, c, x = "") => (c ? (pass += 1) : fails.push(`${n}${x ? `（${x}�
 const a = buildRelationCue("我和克劳德聊了会");
 ok("人名命中", a.includes("克劳德"), a);
 ok("人物提到触发带红线以上：简单介绍", a.includes("简单介绍：百合 CP 那位"), a);
-ok("人物提到触发带红线以上：最近提到（一条）", a.split("\n").filter((x) => x.startsWith("最近提到：")).length === 1 && a.includes("最近提到：我和克劳德聊了会"), a);
+ok("最近提到取的是上一次日记里的那条，不是刚发的这句", a.split("\n").filter((x) => x.startsWith("最近提到：")).length === 1 && a.includes("最近提到：") && a.includes("上次聊到克劳德") && !a.includes("最近提到：我和克劳德聊了会"), a);
 const b = buildRelationCue("雪风大人在吗");
 ok("noCue 的雪风不触发", b === "", b);
 const aliasHit = buildRelationCue("克劳德大佬在吗");

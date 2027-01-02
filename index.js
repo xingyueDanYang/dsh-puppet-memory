@@ -3697,8 +3697,9 @@ function relationCueMessage(hits, userText = "") {
     const rel = String(p.relation || "").trim();
     // 别名不是这轮触发的词就只是展示用：不往提示里塞全部别名。
     const intro = String(p.intro || "").replace(/[；;，,]\s*别名[：:][^。]*。?/g, "；").trim();
-    const nowMention = personMentionExcerpt(String(userText || ""), personCardTerms(row));
-    const mention = nowMention || (p.lastMention && p.lastMention.text ? String(p.lastMention.text) : "");
+    // 2027-01-02 丹阳：「最近提到」提的不是上次的，是刚发的。
+    // 这句该是「上一次提到」（日记里扫到的上一条），不是眼前这句话的摘要。
+    const mention = p.lastMention && p.lastMention.text ? String(p.lastMention.text) : "";
     const b = ["【" + (h.name || h.word) + "】"];
     if (rel) b.push("关系：" + rel);
     if (intro) b.push("简单介绍：" + intro);
